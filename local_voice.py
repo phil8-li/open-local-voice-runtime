@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from dataclasses import dataclass, replace
+from inspect import getattr_static
 import json
 import struct
 from pathlib import Path
@@ -156,8 +157,22 @@ def _pcm_buffer(chunk: bytes | bytearray | memoryview) -> bytes | memoryview:
     raise InvalidAudioError("Expected bytes-like PCM chunks")
 
 
-def _process(recognizer: Recognizer, data: bytes) -> None:
-    process_view = getattr(recognizer, "process_view", None)
+def _view_sink(recognizer: Recognizer) -> Callable[[memoryview], None] | None:
+    # Probe once per utterance, without synthesizing a method through __getattr__
+    # (e.g. a forwarding adapter or Mock) or evaluating an unrelated property.
+    declared = getattr_static(recognizer, "process_view", None)
+    if declared is None or isinstance(declared, property):
+        return None
+    try:
+        method = object.__getattribute__(recognizer, "process_view")
+    except AttributeError:
+        return None
+    return method if callable(method) else None
+
+
+def _process(
+    recognizer: Recognizer, data: bytes, process_view: Callable[[memoryview], None] | None,
+) -> None:
     if process_view is None:
         recognizer.process_raw(data, False, False)
     else:
@@ -184,6 +199,7 @@ def decode(
     pending = b""
     total_bytes = 0
     try:
+        process_view = _view_sink(recognizer)
         for raw_chunk in chunks:
             buf = _pcm_buffer(raw_chunk)
             try:
@@ -204,7 +220,7 @@ def decode(
                 pending = chunk[-1:]
                 chunk = chunk[:-1]
             if chunk:
-                _process(recognizer, chunk)
+                _process(recognizer, chunk, process_view)
         if pending:
             raise InvalidAudioError("Expected complete 16-bit PCM samples")
     except BaseException as error:
@@ -287,6 +303,7 @@ class DecodeSession:
         try:
             recognizer.start_utt()
             self._started = True
+            self._process_view = _view_sink(recognizer)
         except BaseException as error:
             self._terminate("error", primary_error=error)
             raise
@@ -402,6 +419,7 @@ class DecodeSession:
                 _attach_secondary_note(failure, "end_utt()", error)
         finally:
             self._recognizer = None
+            self._process_view = None
             try:
                 if self._on_release is not None:
                     self._on_release()
@@ -549,7 +567,7 @@ class DecodeSession:
                 if chunk:
                     assert self._recognizer is not None
                     self._process_calls += 1
-                    _process(self._recognizer, chunk)
+                    _process(self._recognizer, chunk, self._process_view)
                     self._bytes_processed += len(chunk)
                 if (self._paused and not self.closed and self._low_water is not None
                         and self._buffered_bytes <= self._low_water):

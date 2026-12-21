@@ -13,6 +13,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 import wave
 
 from local_voice import (
@@ -967,6 +968,35 @@ class StreamingTests(unittest.TestCase):
             self.assertFalse(session.feed(RevokeOnBorrow(b"ab")))
             self.assertEqual(session.outcome.status, "revoked")
             self.assertEqual(session.buffered_bytes, 0)
+
+    def test_view_opt_in_requires_an_explicit_callable(self):
+        class Legacy(Fake):
+            process_view = False
+
+        class UnrelatedProperty(Fake):
+            @property
+            def process_view(self):
+                raise AssertionError("Not a recognizer extension")
+
+        for streaming in (False, True):
+            for engine in (Legacy(), UnrelatedProperty(), Mock()):
+                if streaming:
+                    session = DecodeSession(engine)
+                    session.feed(b"ab")
+                    session.finish()
+                else:
+                    decode([b"ab"], engine)
+                if isinstance(engine, Mock):
+                    engine.process_raw.assert_called_once_with(b"ab", False, False)
+                    engine.process_view.assert_not_called()
+                else:
+                    self.assertEqual(engine.data, b"ab")
+
+        engine = Fake()
+        engine.process_view = lambda view: engine.data.extend(view)
+        decode([b"xy"], engine)
+        self.assertEqual(engine.data, b"xy")
+        self.assertEqual(engine.process_calls, [])
 
     def test_view_protocol_zero_copy_and_queue_snapshot(self):
         views, originals = [], []
