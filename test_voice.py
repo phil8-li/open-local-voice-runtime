@@ -255,6 +255,23 @@ class Tests(unittest.TestCase):
                 self.assertIsInstance(ctx.exception, ValueError)
                 self.assertEqual(engine.start_calls, 0)
 
+    def test_corrupt_riff_subchunk_oversize_normalized_to_invalid_audio_error(self):
+        # Python's wave module raises bare RuntimeError when a subchunk exceeds RIFF size.
+        corrupt = b"RIFF" + struct.pack("<I", 12) + b"WAVEJUNK" + struct.pack("<I", 200)
+        self.wav.write_bytes(corrupt)
+        engine = Fake()
+        with self.assertRaises(InvalidAudioError) as ctx:
+            transcribe(self.wav, engine)
+        self.assertIsInstance(ctx.exception, ValueError)
+        self.assertEqual(engine.start_calls, 0)
+
+        # Ensure recognizer RuntimeError is NOT converted to InvalidAudioError.
+        self.write(16000, data=b"\x01\x02" * 50)
+        failing_engine = Fake(fail_process=RuntimeError("decoder engine crash"))
+        with self.assertRaises(RuntimeError) as err_ctx:
+            transcribe(self.wav, failing_engine)
+        self.assertNotIsInstance(err_ctx.exception, InvalidAudioError)
+
     def test_truncated_wav_data_normalized_to_invalid_audio_error(self):
         self.write(16000, data=b"\x01\x02" * 50)
         full_bytes = self.wav.read_bytes()
@@ -715,6 +732,122 @@ class DecodeSessionTests(unittest.TestCase):
         self.assertEqual(len(releases), 1)
         self.assertEqual(len(terminals), 1)
         self.assertEqual(terminals[0].status, "error")
+
+    def test_session_reentrant_on_release_close_feed_finish_emits_single_terminal(self):
+        # Re-entrant close/cancel/revoke/feed/finish from on_release across normal & error paths.
+        for mode in ("finish", "cancel", "revoke", "process_error", "end_utt_error"):
+            with self.subTest(mode=mode):
+                terminals: list[SessionOutcome] = []
+                releases: list[int] = []
+                holder: list[DecodeSession] = []
+                reentrant_feed_results: list[bool] = []
+
+                def on_release():
+                    releases.append(1)
+                    sess = holder[0]
+                    sess.close()
+                    sess.cancel("reentrant-cancel")
+                    sess.revoke("reentrant-revoke")
+                    reentrant_feed_results.append(sess.feed(b"zz"))
+                    sess.finish()
+
+                if mode == "process_error":
+                    engine = Fake(fail_process=RuntimeError("boom"))
+                elif mode == "end_utt_error":
+                    engine = Fake(fail_end=RuntimeError("end boom"))
+                else:
+                    engine = Fake(hyp_text="clean")
+
+                session = DecodeSession(
+                    engine,
+                    on_terminal=terminals.append,
+                    on_release=on_release,
+                )
+                holder.append(session)
+                session.feed(b"ab")
+
+                if mode == "finish":
+                    self.assertEqual(session.finish(), "clean")
+                    expected_status = "completed"
+                elif mode == "cancel":
+                    self.assertEqual(session.cancel("user").status, "cancelled")
+                    expected_status = "cancelled"
+                elif mode == "revoke":
+                    self.assertEqual(session.revoke().status, "revoked")
+                    expected_status = "revoked"
+                elif mode == "process_error":
+                    with self.assertRaises(RuntimeError):
+                        session.drain()
+                    expected_status = "error"
+                else:
+                    with self.assertRaises(RuntimeError):
+                        session.finish()
+                    expected_status = "error"
+
+                self.assertTrue(session.closed)
+                self.assertEqual(reentrant_feed_results, [False])
+                self.assertEqual(engine.end_calls, 1)
+                self.assertEqual(len(releases), 1)
+                self.assertEqual(len(terminals), 1)
+                self.assertEqual(terminals[0].status, expected_status)
+
+    def test_session_reentrant_end_utt_emits_single_terminal(self):
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+        holder: list[DecodeSession] = []
+
+        class ReentrantEndEngine(Fake):
+            def end_utt(self):
+                super().end_utt()
+                holder[0].close()
+                holder[0].feed(b"zz")
+                holder[0].finish()
+
+        engine = ReentrantEndEngine(hyp_text="done")
+        session = DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        )
+        holder.append(session)
+        session.feed(b"ab")
+        self.assertEqual(session.finish(), "done")
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "completed")
+
+    def test_session_hypstr_property_raising_closes_releases_and_notifies(self):
+        hyp_err = RuntimeError("hypstr failed")
+
+        class BadHyp:
+            @property
+            def hypstr(self):
+                raise hyp_err
+
+        class BadHypEngine(Fake):
+            def hyp(self):
+                return BadHyp()
+
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+        engine = BadHypEngine()
+        session = DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        )
+        session.feed(b"ab")
+        with self.assertRaises(RuntimeError) as ctx:
+            session.finish()
+
+        self.assertIs(ctx.exception, hyp_err)
+        self.assertTrue(session.closed)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+        self.assertIs(terminals[0].error, hyp_err)
 
 
 if __name__ == "__main__":

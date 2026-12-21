@@ -28,6 +28,7 @@ export type VoiceTranscriptEvent = Extract<VoiceStreamEvent, {
     type: "transcript";
 }>;
 export type VoiceStreamTranscriptReducerOptions = {
+    recordingId?: string;
     maxSegments?: number;
     onOverflow?: "drop" | "throw";
 };
@@ -93,7 +94,11 @@ export declare const VOICE_STREAM_MAX_LANGUAGE_LENGTH = 64;
 export declare const DEFAULT_MAX_SEGMENTS = 4096;
 export declare const DEFAULT_MAX_BUFFERED_EVENTS = 256;
 export declare function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null;
-/** Each server text replaces its segment's provisional text. A final commits once, forever. */
+/**
+ * Each server text replaces its segment's provisional text. A final commits once, forever.
+ * When `recordingId` is configured, events with a missing or mismatched `recordingId` are ignored
+ * so late finals from another recording cannot mutate this reducer.
+ */
 export declare function createVoiceStreamTranscriptReducer(options?: VoiceStreamTranscriptReducerOptions): VoiceStreamTranscriptReducer;
 /**
  * Bounded voice streaming session with recording isolation, backpressure,

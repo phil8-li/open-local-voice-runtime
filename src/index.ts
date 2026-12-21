@@ -30,6 +30,7 @@ export type VoiceStreamEvent =
 export type VoiceTranscriptEvent = Extract<VoiceStreamEvent, { type: "transcript" }>
 
 export type VoiceStreamTranscriptReducerOptions = {
+  recordingId?: string
   maxSegments?: number
   onOverflow?: "drop" | "throw"
 }
@@ -206,16 +207,27 @@ export function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null {
   return validateVoiceStreamEventObject(parsed)
 }
 
-/** Each server text replaces its segment's provisional text. A final commits once, forever. */
+/**
+ * Each server text replaces its segment's provisional text. A final commits once, forever.
+ * When `recordingId` is configured, events with a missing or mismatched `recordingId` are ignored
+ * so late finals from another recording cannot mutate this reducer.
+ */
 export function createVoiceStreamTranscriptReducer(
   options: VoiceStreamTranscriptReducerOptions = {},
 ): VoiceStreamTranscriptReducer {
+  const recordingId = options.recordingId
+  if (!isValidOptionalId(recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
+    throw new RangeError(
+      `recordingId must be a non-empty string up to ${VOICE_STREAM_MAX_RECORDING_ID_LENGTH} UTF-8 bytes`,
+    )
+  }
   const maxSegments = options.maxSegments ?? DEFAULT_MAX_SEGMENTS
   assertPositiveSafeInteger(maxSegments, "maxSegments")
   const onOverflow = options.onOverflow ?? "drop"
 
   const segments = new Map<string, { revision: number; final: boolean }>()
   return (event: VoiceTranscriptEvent): VoiceTranscript | null => {
+    if (recordingId !== undefined && event.recordingId !== recordingId) return null
     const previous = segments.get(event.segmentId)
     if (previous?.final || (previous && event.revision <= previous.revision)) return null
     if (!previous && segments.size >= maxSegments) {

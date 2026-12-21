@@ -83,8 +83,8 @@ const transcripts = session.drain()
 
 - **Inputs**:
   - `parseVoiceStreamEvent(raw)` validates UTF-8 wire JSON up to `65,536` UTF-8 bytes (`ready`, `end`, `error`, or `transcript` with `segmentId` <= 128 bytes, non-negative safe integer `revision`, `text` <= `32,768` UTF-8 bytes, boolean `isFinal`, optional `detectedLanguage` <= 64 bytes, optional `recordingId` <= 128 bytes). Unknown fields are stripped.
-  - `createVoiceStreamTranscriptReducer({ maxSegments = 4096, onOverflow = "drop" })` merges provisional revisions in strictly increasing order and locks a segment once `isFinal: true`.
-  - `createVoiceSession({ recordingId, maxSegments, maxBufferedEvents, onTerminal, onReleaseDevice })` accepts raw wire JSON or event objects via `push(rawOrEvent)`, exposes `drain(maxEvents?)`, `cancel(reason?)`, `revoke(reason?)`, and defensive snapshots via `state()`.
+  - `createVoiceStreamTranscriptReducer({ recordingId, maxSegments = 4096, onOverflow = "drop" })` merges provisional revisions in strictly increasing order and locks a segment once `isFinal: true`. Configure a unique `recordingId` per recording (and tag wire events with it) to reject late finals from previous recordings on a shared transport; omitting `recordingId` preserves legacy single-stream behavior.
+  - `createVoiceSession({ recordingId, maxSegments, maxBufferedEvents, onTerminal, onReleaseDevice })` accepts raw wire JSON or event objects via `push(rawOrEvent)`, exposes `drain(maxEvents?)`, `cancel(reason?)`, `revoke(reason?)`, and defensive snapshots via `state()`. Configure a unique `recordingId` per recording to enforce cross-recording isolation on a shared transport.
 - **Outputs**:
   - `parseVoiceStreamEvent` returns a validated `VoiceStreamEvent` or `null`.
   - `createVoiceStreamTranscriptReducer` returns a `VoiceTranscript` or `null` (when stale, duplicate final, or over `maxSegments` in `"drop"` mode).

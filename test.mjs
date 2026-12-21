@@ -314,9 +314,9 @@ test("duplicate finals, equal revisions, and segment overflow handled without cr
 
 // --- P0/P1 Acceptance scenario: cancelled recording A late final never affects recording B ---
 
-test("standalone reducers isolate cancelled recording A from recording B", () => {
-  const reducerA = createVoiceStreamTranscriptReducer()
-  const reducerB = createVoiceStreamTranscriptReducer()
+test("standalone reducers with recordingId reject late finals from cancelled recording A", () => {
+  const reducerA = createVoiceStreamTranscriptReducer({ recordingId: "rec-A" })
+  const reducerB = createVoiceStreamTranscriptReducer({ recordingId: "rec-B" })
 
   const firstDraft = reducerA(
     parseVoiceStreamEvent(
@@ -332,7 +332,7 @@ test("standalone reducers isolate cancelled recording A from recording B", () =>
   )
   assert.deepEqual(firstDraft, { text: "first draft", isFinal: false, recordingId: "rec-A" })
 
-  // Recording A is cancelled; host routes late events for rec-A to discarded reducerA (or drops by recordingId).
+  // Recording A is cancelled; a late final for rec-A arrives on the shared transport and is delivered to reducer B.
   const lateFinalA = parseVoiceStreamEvent(
     JSON.stringify({
       type: "transcript",
@@ -343,9 +343,21 @@ test("standalone reducers isolate cancelled recording A from recording B", () =>
       isFinal: true,
     }),
   )
-  assert.equal(lateFinalA.recordingId, "rec-A")
-  assert.equal(reducerA(lateFinalA)?.isFinal, true)
-  // Recording B's reducer stays completely unaffected and accepts its own segment "one" rev 1.
+  assert.equal(reducerB(lateFinalA), null)
+
+  // Untagged late events are also rejected when recordingId is configured on reducer B.
+  const untaggedLate = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "one",
+      revision: 2,
+      text: "untagged late final",
+      isFinal: true,
+    }),
+  )
+  assert.equal(reducerB(untaggedLate), null)
+
+  // Recording B's segment "one" stays unlocked and accepts its own revision 1 cleanly.
   const secondDraft = reducerB(
     parseVoiceStreamEvent(
       JSON.stringify({
@@ -363,6 +375,31 @@ test("standalone reducers isolate cancelled recording A from recording B", () =>
     isFinal: true,
     recordingId: "rec-B",
   })
+
+  // Unconfigured reducer preserves legacy behavior (accepts untagged and tagged events).
+  const unconfigured = createVoiceStreamTranscriptReducer()
+  assert.deepEqual(unconfigured(untaggedLate), { text: "untagged late final", isFinal: true })
+  assert.deepEqual(
+    unconfigured(
+      parseVoiceStreamEvent(
+        JSON.stringify({
+          type: "transcript",
+          recordingId: "rec-A",
+          segmentId: "two",
+          revision: 0,
+          text: "legacy tagged",
+          isFinal: true,
+        }),
+      ),
+    ),
+    { text: "legacy tagged", isFinal: true, recordingId: "rec-A" },
+  )
+
+  assert.throws(() => createVoiceStreamTranscriptReducer({ recordingId: "" }), RangeError)
+  assert.throws(
+    () => createVoiceStreamTranscriptReducer({ recordingId: "r".repeat(129) }),
+    RangeError,
+  )
 })
 
 test("acceptance scenario: late final from cancelled recording A never affects recording B", () => {

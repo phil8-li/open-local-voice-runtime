@@ -176,8 +176,11 @@ class DecodeSession:
         self._bytes_processed = 0
         self._dropped_chunks = 0
         self._started = False
+        self._closing = False
         self._ended = False
         self._released = False
+        self._notified = False
+        self._pending_outcome: SessionOutcome | None = None
         self._outcome: SessionOutcome | None = None
 
         try:
@@ -193,7 +196,7 @@ class DecodeSession:
 
     @property
     def closed(self) -> bool:
-        return self._outcome is not None
+        return self._outcome is not None or self._closing
 
     @property
     def outcome(self) -> SessionOutcome | None:
@@ -232,7 +235,7 @@ class DecodeSession:
         exc_val: BaseException | None,
         exc_tb: object,
     ) -> Literal[False]:
-        if self._outcome is None:
+        if not self.closed:
             if exc_val is not None:
                 self._terminate(
                     "error",
@@ -274,8 +277,9 @@ class DecodeSession:
         outcome: SessionOutcome,
         primary_error: BaseException | None,
     ) -> BaseException | None:
-        if self._on_terminal is None:
+        if self._notified or self._on_terminal is None:
             return None
+        self._notified = True
         try:
             self._on_terminal(outcome)
         except Exception as callback_error:
@@ -284,6 +288,23 @@ class DecodeSession:
                 return None
             return callback_error
         return None
+
+    def _complete_closing_error(self, primary_error: BaseException) -> None:
+        """Finalize an already-claimed closing transition after a primary error."""
+        self._queue.clear()
+        self._pending = b""
+        self._end_utt_once(primary_error)
+        self._release_once(primary_error)
+        outcome = SessionOutcome(
+            status="error",
+            text="",
+            reason=str(primary_error) or type(primary_error).__name__,
+            error=primary_error,
+            bytes_processed=self._bytes_processed,
+        )
+        self._outcome = outcome
+        self._pending_outcome = outcome
+        self._notify_terminal_once(outcome, primary_error)
 
     def _terminate(
         self,
@@ -295,7 +316,22 @@ class DecodeSession:
     ) -> tuple[SessionOutcome, BaseException | None]:
         if self._outcome is not None:
             return self._outcome, None
+        if self._closing:
+            fallback = self._pending_outcome or SessionOutcome(
+                status=status,
+                reason=reason,
+                bytes_processed=self._bytes_processed,
+            )
+            return fallback, None
 
+        self._closing = True
+        self._pending_outcome = SessionOutcome(
+            status=status,
+            text="",
+            reason=reason,
+            error=primary_error,
+            bytes_processed=self._bytes_processed,
+        )
         self._queue.clear()
         self._pending = b""
 
@@ -317,6 +353,7 @@ class DecodeSession:
             bytes_processed=self._bytes_processed,
         )
         self._outcome = outcome
+        self._pending_outcome = outcome
 
         callback_error = self._notify_terminal_once(outcome, deferred_error)
         if deferred_error is None and callback_error is not None:
@@ -332,7 +369,7 @@ class DecodeSession:
         case BackpressureError is raised while keeping the session open so the caller
         can drain() and retry).
         """
-        if self._outcome is not None:
+        if self.closed:
             return False
         if not isinstance(chunk, (bytes, bytearray, memoryview)):
             error = InvalidAudioError("Expected bytes-like PCM chunks")
@@ -360,12 +397,12 @@ class DecodeSession:
 
     def drain(self, max_chunks: int | None = None) -> int:
         """Decode up to max_chunks buffered chunks (or all buffered chunks if None)."""
-        if self._outcome is not None:
+        if self.closed:
             return 0
         if max_chunks is not None:
             _validate_positive_int(max_chunks, "max_chunks")
         drained = 0
-        while self._queue and (max_chunks is None or drained < max_chunks):
+        while not self.closed and self._queue and (max_chunks is None or drained < max_chunks):
             chunk = self._queue.popleft()
             if self._pending:
                 chunk = self._pending + chunk
@@ -383,7 +420,8 @@ class DecodeSession:
                         primary_error=error,
                     )
                     raise
-                self._bytes_processed += len(chunk)
+                if not self.closed:
+                    self._bytes_processed += len(chunk)
             drained += 1
         return drained
 
@@ -391,32 +429,44 @@ class DecodeSession:
         """Drain buffered audio, end the utterance, release device, and return text."""
         if self._outcome is not None:
             return self._outcome.text
+        if self._closing:
+            return self._pending_outcome.text if self._pending_outcome is not None else ""
         self.drain()
+        if self._outcome is not None:
+            return self._outcome.text
+        if self._closing:
+            return self._pending_outcome.text if self._pending_outcome is not None else ""
         if self._pending:
             error = InvalidAudioError("Expected complete 16-bit PCM samples")
             self._terminate("error", reason=str(error), primary_error=error)
             raise error
 
+        # Claim the terminal transition before any external teardown callbacks so
+        # re-entrant close/cancel/revoke/feed/finish calls cannot emit a second terminal.
+        self._closing = True
+        self._pending_outcome = SessionOutcome(
+            status="completed",
+            text="",
+            bytes_processed=self._bytes_processed,
+        )
+
         end_error = self._end_utt_once(None)
         if end_error is not None:
-            self._terminate(
-                "error",
-                reason=str(end_error) or type(end_error).__name__,
-                primary_error=end_error,
-            )
+            self._complete_closing_error(end_error)
             raise end_error
 
         try:
             result = self._recognizer.hyp()
+            text = result.hypstr if result else ""
         except BaseException as error:
-            self._terminate(
-                "error",
-                reason=str(error) or type(error).__name__,
-                primary_error=error,
-            )
+            self._complete_closing_error(error)
             raise
 
-        text = result.hypstr if result else ""
+        self._pending_outcome = SessionOutcome(
+            status="completed",
+            text=text,
+            bytes_processed=self._bytes_processed,
+        )
         release_error = self._release_once(None)
         if release_error is not None:
             outcome = SessionOutcome(
@@ -426,6 +476,7 @@ class DecodeSession:
                 bytes_processed=self._bytes_processed,
             )
             self._outcome = outcome
+            self._pending_outcome = outcome
             self._notify_terminal_once(outcome, release_error)
             raise release_error
 
@@ -435,6 +486,7 @@ class DecodeSession:
             bytes_processed=self._bytes_processed,
         )
         self._outcome = outcome
+        self._pending_outcome = outcome
         callback_error = self._notify_terminal_once(outcome, None)
         if callback_error is not None:
             raise callback_error
@@ -458,6 +510,8 @@ class DecodeSession:
         """Close the session idempotently (cancels if not already terminal)."""
         if self._outcome is not None:
             return self._outcome
+        if self._closing and self._pending_outcome is not None:
+            return self._pending_outcome
         return self.cancel("closed")
 
 
@@ -476,7 +530,7 @@ def transcribe(path: str | Path, recognizer: Recognizer | None = None) -> str:
                 if frames > MAX_CLIP_FRAMES:
                     raise InvalidAudioError("Expected a non-empty clip up to five minutes")
                 data = audio.readframes(frames) if frames > 0 else b""
-        except (wave.Error, EOFError) as error:
+        except (wave.Error, EOFError, RuntimeError, struct.error) as error:
             raise InvalidAudioError(str(error) or "Invalid WAV") from error
         data_chunk_size = _find_wav_data_chunk_size(raw_file)
 
