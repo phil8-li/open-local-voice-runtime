@@ -34,3 +34,9 @@ Run `python -m unittest -v` for model-independent tests. PocketSphinx and its mo
 ## License
 
 Released under the [MIT License](LICENSE).
+
+## Maintainer handoff
+
+The offline Python decoder and the optional TypeScript event parser are independent. Call parseVoiceStreamEvent on wire text. Create a reducer per recording. A revision replaces its preview and a final locks its segment.
+
+Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md) and [test guide](docs/TESTING.md).

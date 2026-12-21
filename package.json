@@ -1,0 +1,34 @@
+{
+  "name": "@phil8-li/open-local-voice-runtime",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test.mjs",
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "description": "Validate live transcript events and merge speech revisions.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phil8-li/open-local-voice-runtime.git"
+  },
+  "homepage": "https://github.com/phil8-li/open-local-voice-runtime#readme",
+  "bugs": {
+    "url": "https://github.com/phil8-li/open-local-voice-runtime/issues"
+  }
+}
