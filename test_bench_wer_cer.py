@@ -1,4 +1,10 @@
+import itertools
 import json
+import os
+import random
+from tempfile import TemporaryDirectory
+import wave
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +18,8 @@ from bench_wer_cer import (
     normalize_chinese_chars,
     normalize_english_words,
     run_synthetic_benchmark,
+    run_manifest,
+    _pcm_chunks,
     word_error_rate,
 )
 
@@ -131,6 +139,92 @@ class WerCerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         parsed = json.loads(proc.stdout)
         self.assertEqual(len(parsed["runtime_benchmarks"]), 3)
+
+
+class StressHarnessTests(unittest.TestCase):
+    @staticmethod
+    def reference(a, b):
+        # Unbanded tuple oracle with the original tie ordering.
+        prev = [(j, 0, 0, j) for j in range(len(b) + 1)]
+        for i, x in enumerate(a, 1):
+            curr = [(i, 0, i, 0)]
+            for j, y in enumerate(b, 1):
+                if x == y:
+                    curr.append(prev[j - 1])
+                    continue
+                pe, ps, pd, pi = prev[j - 1]
+                de, ds, dd, di = prev[j]
+                ie, is_, id_, ii = curr[-1]
+                curr.append(min((pe + 1, ps + 1, pd, pi), (de + 1, ds, dd + 1, di),
+                                (ie + 1, is_, id_, ii + 1)))
+            prev = curr
+        return prev[-1][1:]
+
+    def test_affixes_ties_widening_and_full_fallback_against_oracle(self):
+        short = [p for n in range(6) for p in itertools.product("ab", repeat=n)]
+        for a, b in itertools.product(short, repeat=2):
+            self.assertEqual(align_edit_ops(a, b), self.reference(a, b))
+        rng = random.Random(42)
+        for _ in range(250):
+            a, b = (rng.choices("abcde", k=rng.randrange(1, 65)) for _ in range(2))
+            self.assertEqual(align_edit_ops(a, b), self.reference(a, b))
+        self.assertEqual(align_edit_ops("ab", "ba"), (0, 1, 1))
+        self.assertEqual(align_edit_ops("x" * 257, "y" * 257), (257, 0, 0))
+
+    def test_lazy_fixture_and_self_checks_detect_bad_results(self):
+        for size in (1, 3, 11, 3200):
+            self.assertEqual(b"".join(_pcm_chunks(120, size)), bytes.fromhex("1000f0ff") * 30)
+        with patch("bench_wer_cer.decode", return_value=""):
+            with self.assertRaisesRegex(AssertionError, "byte count"):
+                run_synthetic_benchmark([1])
+        with patch("bench_wer_cer.corpus_cer", return_value=None):
+            with self.assertRaisesRegex(AssertionError, "counts"):
+                run_synthetic_benchmark([1])
+
+    def test_manifest_cli_groups_local_fixtures_and_hides_transcripts(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with wave.open(str(root / "clip.wav"), "wb") as audio:
+                audio.setparams((1, 2, 16000, 0, "NONE", ""))
+                audio.writeframes(bytes(32000))
+            (root / "fixture_engine.py").write_text('''
+from types import SimpleNamespace
+class Engine:
+    def __init__(self, language, model):
+        self.text = "secret phrase" if language == "en" else "中文"
+    def start_utt(self): pass
+    def process_raw(self, data, no_search, full_utt): assert full_utt
+    def end_utt(self): pass
+    def hyp(self): return SimpleNamespace(hypstr=self.text)
+''', encoding="utf-8")
+            manifest = root / "cases.json"
+            row = dict(wav="clip.wav", language="en", device="phone", noise="quiet",
+                       model="test-v1", reference="secret phrase")
+            rows = [row, dict(row, reference="secret phrase missing"),
+                    dict(row, language="zh", reference="中午"), dict(row, device="laptop"),
+                    dict(row, noise="street"), dict(row, model="test-v2")]
+            manifest.write_text(json.dumps(rows), encoding="utf-8")
+            result = subprocess.run([sys.executable, str(REPO_ROOT / "bench_wer_cer.py"),
+                                     "--manifest", str(manifest), "--json", "--recognizer", "fixture_engine:Engine"],
+                                    cwd=tmp, env={**os.environ, "PYTHONPATH": tmp}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("secret", result.stdout)
+            self.assertNotIn("中文", result.stdout)
+            groups = json.loads(result.stdout)["groups"]
+            self.assertEqual(len(groups), 5)
+            self.assertEqual(groups[0]["rate"], 1 / 5)
+            self.assertEqual(groups[0]["metric"], "wer")
+            self.assertEqual(groups[0]["audio_seconds"], 2)
+            self.assertGreater(groups[1]["real_time_factor"], 0)
+            self.assertEqual(groups[1]["metric"], "cer")
+            self.assertEqual(groups[1]["rate"], 1 / 2)
+            manifest.write_text(json.dumps([rows[2]]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Mandarin"):
+                run_manifest(manifest)
+            for invalid in [[], {}, [None], [{}], [dict(row, language="fr")]]:
+                manifest.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    run_manifest(manifest)
 
 
 if __name__ == "__main__":

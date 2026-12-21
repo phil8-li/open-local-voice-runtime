@@ -10,20 +10,26 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+import hashlib
+from importlib import import_module
 import json
+import math
 from pathlib import Path
 import re
 import resource
+import runpy
+import statistics
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 import tracemalloc
 from types import SimpleNamespace
-from typing import Sequence
+from typing import Callable, Iterator, Sequence
 import unicodedata
 import wave
 
-from local_voice import DecodeSession, SAMPLE_RATE, SAMPLE_WIDTH, decode, transcribe
+from local_voice import DecodeSession, Recognizer, SAMPLE_RATE, SAMPLE_WIDTH, decode, transcribe
 
 _ENGLISH_TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
 
@@ -67,26 +73,45 @@ def normalize_chinese_chars(text: str) -> list[str]:
 
 def align_edit_ops(ref: Sequence[str], hyp: Sequence[str]) -> tuple[int, int, int]:
     """Return (substitutions, deletions, insertions) for minimum Levenshtein distance."""
-    m = len(ref)
-    n = len(hyp)
-    prev: list[tuple[int, int, int, int]] = [(j, 0, 0, j) for j in range(n + 1)]
-    for i in range(1, m + 1):
-        ref_tok = ref[i - 1]
-        curr: list[tuple[int, int, int, int]] = [(i, 0, i, 0)]
-        for j in range(1, n + 1):
-            if ref_tok == hyp[j - 1]:
-                curr.append(prev[j - 1])
-            else:
-                pe, ps, pd, pi = prev[j - 1]
-                sub = (pe + 1, ps + 1, pd, pi)
-                de, ds, dd, di = prev[j]
-                delete = (de + 1, ds, dd + 1, di)
-                ie, is_, id_, ii = curr[j - 1]
-                insert = (ie + 1, is_, id_, ii + 1)
-                curr.append(min(sub, delete, insert))
-        prev = curr
-    _, subs, dels, ins = prev[n]
-    return subs, dels, ins
+    # Equal borders can be matched for free. Inside the band, encode the
+    # lexicographic cost (edits, substitutions) in one integer: at cell i,j,
+    # D-I=i-j and D+I=edits-S, so no further tie-breaker is necessary.
+    start, m, n = 0, len(ref), len(hyp)
+    while start < min(m, n) and ref[start] == hyp[start]:
+        start += 1
+    while m > start and n > start and ref[m - 1] == hyp[n - 1]:
+        m -= 1
+        n -= 1
+    m -= start
+    n -= start
+    if not m or not n:
+        return 0, m, n
+    unit = max(m, n) + 1
+    unreachable = unit * unit
+    prev = [unreachable] * (n + 1)
+    curr = prev.copy()
+    band = max(8, abs(m - n))
+    while True:
+        for j in range(min(n, band + 1) + 1):
+            prev[j] = j * unit if j <= band else unreachable
+        for i in range(1, m + 1):
+            left, right = max(1, i - band), min(n, i + band)
+            curr[left - 1] = i * unit if i <= band else unreachable
+            if right < n:
+                curr[right + 1] = unreachable
+            token = ref[start + i - 1]
+            for j in range(left, right + 1):
+                if token == hyp[start + j - 1]:
+                    curr[j] = prev[j - 1]
+                else:
+                    curr[j] = unit + min(prev[j - 1] + 1, prev[j], curr[j - 1])
+            prev, curr = curr, prev
+        edits, substitutions = divmod(prev[n], unit)
+        # Paths outside the band require more than `band` insertions/deletions.
+        if edits <= band:
+            deletions = (edits - substitutions + m - n) // 2
+            return substitutions, deletions, edits - substitutions - deletions
+        band *= 2  # Includes the entire matrix in the quadratic worst case.
 
 
 def _make_error_rate(
@@ -193,71 +218,81 @@ def _max_rss_kib() -> int:
     return int(usage)
 
 
+def _pcm_chunks(size: int, chunk_bytes: int) -> Iterator[bytes]:
+    pattern = bytes.fromhex("1000f0ff")
+    block = pattern * (min(size, chunk_bytes) // 4 + 2)
+    for offset in range(0, size, chunk_bytes):
+        phase = offset % len(pattern)
+        yield block[phase:phase + min(chunk_bytes, size - offset)]
+
+
+def _profile(run: Callable[[], int], expected: int) -> tuple[float, float]:
+    start = time.perf_counter()
+    processed = run()
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    tracemalloc.start()
+    try:
+        measured = run()
+        peak_kib = tracemalloc.get_traced_memory()[1] / 1024
+    finally:
+        tracemalloc.stop()
+    if processed != expected or measured != expected:
+        raise AssertionError("Incorrect PCM byte count")
+    return elapsed_ms, peak_kib
+
+
 def run_synthetic_benchmark(
     durations_seconds: Sequence[int] = (1, 10, 60),
     *,
     chunk_bytes: int = 3200,
 ) -> dict[str, object]:
-    """Benchmark Python WAV/PCM/session runtime overhead on synthetic audio fixtures."""
+    """Measure runtime and traced memory in separate runs with lazy PCM inputs."""
     if chunk_bytes <= 0:
         raise ValueError("chunk_bytes must be a positive integer")
-
     pcm_results: list[dict[str, object]] = []
-    tracemalloc.start()
-    try:
-        with TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            for seconds in durations_seconds:
-                if seconds <= 0:
-                    raise ValueError("durations_seconds entries must be positive")
-                byte_count = seconds * SAMPLE_RATE * SAMPLE_WIDTH
-                # Synthetic 16-bit pattern (non-zero deterministic fixture).
-                pcm = (b"\x10\x00\xf0\xff" * (byte_count // 4 + 1))[:byte_count]
-                wav_path = root / f"synthetic_{seconds}s.wav"
-                with wave.open(str(wav_path), "wb") as audio:
-                    audio.setparams((1, SAMPLE_WIDTH, SAMPLE_RATE, 0, "NONE", ""))
-                    audio.writeframes(pcm)
+    peak_kib = 0.0
+    with TemporaryDirectory() as tmpdir:
+        wav_path = Path(tmpdir) / "synthetic.wav"
+        for seconds in durations_seconds:
+            if seconds <= 0:
+                raise ValueError("durations_seconds entries must be positive")
+            byte_count = seconds * SAMPLE_RATE * SAMPLE_WIDTH
+            with wave.open(str(wav_path), "wb") as audio:
+                audio.setparams((1, SAMPLE_WIDTH, SAMPLE_RATE, byte_count // SAMPLE_WIDTH, "NONE", ""))
+                for chunk in _pcm_chunks(byte_count, 32768):
+                    audio.writeframesraw(chunk)
 
-                # 1. Whole-WAV transcribe()
-                t0 = time.perf_counter()
-                transcribe(wav_path, _BenchmarkRecognizer())
-                wav_ms = (time.perf_counter() - t0) * 1000.0
+            def whole_wav() -> int:
+                engine = _BenchmarkRecognizer()
+                transcribe(wav_path, engine)
+                return engine.total_bytes
 
-                # 2. Raw chunked decode()
-                chunks = [pcm[i : i + chunk_bytes] for i in range(0, len(pcm), chunk_bytes)]
-                t1 = time.perf_counter()
-                decode(chunks, _BenchmarkRecognizer())
-                decode_ms = (time.perf_counter() - t1) * 1000.0
+            def raw_pcm() -> int:
+                engine = _BenchmarkRecognizer()
+                decode(_pcm_chunks(byte_count, chunk_bytes), engine)
+                return engine.total_bytes
 
-                # 3. Bounded DecodeSession (drain periodically to avoid backpressure)
-                t2 = time.perf_counter()
-                with DecodeSession(
-                    _BenchmarkRecognizer(),
-                    max_bytes=byte_count,
-                    max_buffered_chunks=64,
-                ) as session:
-                    for chunk in chunks:
+            def buffered() -> int:
+                engine = _BenchmarkRecognizer()
+                with DecodeSession(engine, max_bytes=byte_count) as session:
+                    for chunk in _pcm_chunks(byte_count, chunk_bytes):
                         if not session.feed(chunk):
                             session.drain()
-                            session.feed(chunk)
+                            if not session.feed(chunk):
+                                raise AssertionError("Cannot retry after drain")
                     session.finish()
-                session_ms = (time.perf_counter() - t2) * 1000.0
+                    if session.bytes_processed != engine.total_bytes:
+                        raise AssertionError("Session accounting mismatch")
+                return engine.total_bytes
 
-                mb = byte_count / (1024 * 1024)
-                pcm_results.append(
-                    {
-                        "duration_seconds": seconds,
-                        "audio_bytes": byte_count,
-                        "transcribe_ms": round(wav_ms, 3),
-                        "decode_ms": round(decode_ms, 3),
-                        "session_ms": round(session_ms, 3),
-                        "decode_throughput_mb_s": round(mb / max(decode_ms / 1000.0, 1e-9), 1),
-                        "session_throughput_mb_s": round(mb / max(session_ms / 1000.0, 1e-9), 1),
-                    }
-                )
-        _, peak_bytes = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+            row = {"duration_seconds": seconds, "audio_bytes": byte_count}
+            for name, run in [("transcribe", whole_wav), ("decode", raw_pcm), ("session", buffered)]:
+                ms, kib = _profile(run, byte_count)
+                peak_kib = max(peak_kib, kib)
+                row[name + "_ms"] = round(ms, 3)
+                row[name + "_peak_kib"] = round(kib, 1)
+                row[name + "_throughput_mb_s"] = round(byte_count / 2**20 / max(ms / 1000, 1e-9), 1)
+            pcm_results.append(row)
 
     en_validation = corpus_wer(
         [
@@ -272,8 +307,12 @@ def run_synthetic_benchmark(
         ]
     )
 
+    valid = (en_validation == _make_error_rate(0, 1, 0, 9, 8)
+             and zh_validation == _make_error_rate(1, 0, 0, 10, 10))
+    if not valid:
+        raise AssertionError("Unexpected WER/CER self-check counts")
     return {
-        "synthetic_harness_validation": True,
+        "synthetic_harness_validation": valid,
         "note": (
             "Measures Python runtime overhead on synthetic PCM/WAV fixtures plus "
             "metric-harness self-checks. Real multi-device/noise-level English WER "
@@ -282,7 +321,7 @@ def run_synthetic_benchmark(
         ),
         "sample_rate_hz": SAMPLE_RATE,
         "chunk_bytes": chunk_bytes,
-        "tracemalloc_peak_kib": round(peak_bytes / 1024.0, 1),
+        "tracemalloc_peak_kib": round(peak_kib, 1),
         "process_max_rss_kib": _max_rss_kib(),
         "runtime_benchmarks": pcm_results,
         "metric_self_check": {
@@ -292,14 +331,177 @@ def run_synthetic_benchmark(
     }
 
 
+BASELINE = "f3bc3ce7e507650ae07c416dfa2cddaecc220c82"
+
+
+def _timings(run: Callable[[], None], trials: int) -> dict[str, float]:
+    samples = []
+    for _ in range(trials):
+        start = time.perf_counter()
+        run()
+        samples.append((time.perf_counter() - start) * 1000)
+    return {"median_ms": statistics.median(samples), "p95_ms": sorted(samples)[math.ceil(.95 * trials) - 1]}
+
+
+class _CountingEngine(_BenchmarkRecognizer):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+        self.digest = hashlib.sha256()
+
+    def process_raw(self, data: bytes, no_search: bool, full_utt: bool) -> None:
+        self.total_bytes += len(data)
+        self.calls += 1
+        self.digest.update(data)
+
+
+def run_stress(baseline: Path | None = None, trials: int = 3) -> dict[str, object]:
+    """Compare the checked-out runtime with a trusted checkout or pinned Git tree."""
+    if trials < 1:
+        raise ValueError("Use at least one trial")
+    with TemporaryDirectory() as tmp:
+        root = baseline or Path(tmp)
+        if baseline is None:
+            for filename in ("local_voice.py", "bench_wer_cer.py"):
+                (root / filename).write_bytes(subprocess.check_output(
+                    ["git", "show", f"{BASELINE}:{filename}"], cwd=Path(__file__).parent))
+        old_session = runpy.run_path(str(root / "local_voice.py"))["DecodeSession"]
+        old_align = runpy.run_path(str(root / "bench_wer_cer.py"))["align_edit_ops"]
+    ref = list(map(str, range(4096)))
+    hyp = ref.copy()
+    hyp[256::512] = ["changed"] * 8
+    expected = hashlib.sha256()
+    for block in _pcm_chunks(9_600_000, 65536):
+        expected.update(block)
+    runs = {}
+    for name, align, session_type, frame in [("before", old_align, old_session, {}),
+                                             ("after", align_edit_ops, DecodeSession, {"frame_bytes": 640})]:
+        def alignment() -> None:
+            if align(ref, hyp) != (8, 0, 0):
+                raise AssertionError("Incorrect alignment")
+
+        def stream() -> None:
+            engine = _CountingEngine()
+            with session_type(engine, **frame) as session:
+                for i, chunk in enumerate(_pcm_chunks(9_600_000, 32), 1):
+                    if not session.feed(chunk):
+                        raise AssertionError("Unexpected pressure")
+                    if i % 40 == 0:
+                        session.drain()
+                session.finish()
+            if (session.bytes_processed != 9_600_000 or engine.total_bytes != 9_600_000
+                    or engine.digest.digest() != expected.digest() or engine.calls != calls):
+                raise AssertionError("Incorrect byte stream or decoder call count")
+
+        for _ in range(3):
+            align(ref[:512], hyp[:512])
+        calls = 15000 if frame else 300000
+        align_time = _timings(alignment, trials)
+        pcm_time = _timings(stream, trials)
+        runs[name] = {"alignment": align_time, "pcm": pcm_time, "decoder_calls": calls,
+                      "tokens_per_second": round(4096000 / align_time["median_ms"]),
+                      "pcm_mib_per_second": 9_600_000 / 2**20 * 1000 / pcm_time["median_ms"]}
+    before, after = runs["before"], runs["after"]
+    return {"baseline": str(baseline or BASELINE), "trials": trials, "tokens": len(ref),
+            "pcm_bytes": 9_600_000, **runs,
+            "alignment_speedup": before["alignment"]["median_ms"] / after["alignment"]["median_ms"],
+            "pcm_speedup": before["pcm"]["median_ms"] / after["pcm"]["median_ms"],
+            "decoder_call_reduction": before["decoder_calls"] / after["decoder_calls"],
+            "process_max_rss_kib": _max_rss_kib()}
+
+
+class _MeasuredRecognizer:
+    """Collect actual validated WAV duration without a second metadata scan."""
+
+    def __init__(self, engine: Recognizer):
+        self.start_utt = engine.start_utt
+        self.end_utt = engine.end_utt
+        self.hyp = engine.hyp
+        self._process = engine.process_raw
+        self.samples = 0
+
+    def process_raw(self, data: bytes, no_search: bool, full_utt: bool) -> None:
+        self.samples += len(data) // SAMPLE_WIDTH
+        self._process(data, no_search, full_utt)
+
+
+def run_manifest(path: Path, factory: Callable[[str, str], Recognizer] | None = None) -> dict[str, object]:
+    """Evaluate licensed local WAVs, emitting grouped aggregates only."""
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Expected a non-empty manifest array")
+    fields = ("language", "device", "noise", "model")
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in (*fields, "wav")) or not isinstance(row.get("reference"), str):
+            raise ValueError("Each fixture needs language, device, noise, model, wav and reference strings")
+        if row["language"] not in ("en", "zh"):
+            raise ValueError("Supported languages: en, zh")
+        if factory is None and (row["language"] != "en" or row["model"] != "pocketsphinx-en-us"):
+            raise ValueError("Supply --recognizer module:factory for Mandarin or non-default models")
+    groups = {}
+    for row in rows:
+        key = tuple(row[k] for k in fields)
+        start = time.perf_counter()
+        if factory is None:
+            from pocketsphinx import Decoder
+            recognizer = Decoder(samprate=SAMPLE_RATE)
+        else:
+            recognizer = factory(row["language"], row["model"])
+        engine = _MeasuredRecognizer(recognizer)
+        hypothesis = transcribe(path.parent / row["wav"], engine)
+        elapsed = time.perf_counter() - start
+        metric = word_error_rate if row["language"] == "en" else character_error_rate
+        score = metric(row["reference"], hypothesis)
+        totals = groups.setdefault(key, {"clips": 0, "samples": 0, "seconds": 0.0, "counts": [0] * 5})
+        totals["clips"] += 1
+        totals["samples"] += engine.samples
+        totals["seconds"] += elapsed
+        for i, value in enumerate((score.substitutions, score.deletions, score.insertions,
+                                   score.reference_length, score.hypothesis_length)):
+            totals["counts"][i] += value
+    results = []
+    for key, group in groups.items():
+        duration = group["samples"] / SAMPLE_RATE
+        results.append({**dict(zip(fields, key)), "clips": group["clips"], "audio_seconds": duration,
+                        "real_time_factor": group["seconds"] / duration,
+                        "metric": "wer" if key[0] == "en" else "cer",
+                        **asdict(_make_error_rate(*group["counts"]))})
+    return {"groups": results, "process_max_rss_kib": _max_rss_kib()}
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Run synthetic runtime throughput/memory benchmark and WER/CER metric self-check."
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON report.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stress", action="store_true", help="Compare alignment and PCM to a pinned baseline")
+    mode.add_argument("--manifest", type=Path, help="Local licensed JSON fixture list")
+    parser.add_argument("--baseline", type=Path, help="Trusted baseline checkout for --stress")
+    parser.add_argument("--trials", type=int, default=3, help="Number of stress trials")
+    parser.add_argument("--recognizer", help="Trusted local module:factory(language, model) for --manifest")
     args = parser.parse_args(argv)
-    report = run_synthetic_benchmark()
-    if args.json:
+    if args.recognizer and not args.manifest:
+        parser.error("--recognizer requires --manifest")
+    if args.baseline and not args.stress:
+        parser.error("--baseline requires --stress")
+    try:
+        if args.manifest:
+            factory = None
+            if args.recognizer:
+                module, name = args.recognizer.split(":", 1)
+                factory = getattr(import_module(module), name)
+                if not callable(factory):
+                    parser.error("Expected callable module:factory")
+            report = run_manifest(args.manifest, factory)
+        else:
+            report = run_synthetic_benchmark()
+            if args.stress:
+                report["stress"] = run_stress(args.baseline, args.trials)
+    except (ImportError, AttributeError, ValueError, OSError) as error:
+        parser.error(str(error))
+    if args.json or args.manifest or args.stress:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
 
