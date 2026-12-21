@@ -1,6 +1,10 @@
 # Open Local Voice Runtime
 
-Transcribe short WAV files on CPU. The command reads one local file and writes a JSON object with a text field. The default PocketSphinx model recognizes US English. After installation it runs offline. No microphone permissions, web service or API key are required.
+Transcribe WAV files offline with Python and PocketSphinx. Run on a CPU, stream PCM audio, or plug in your own speech recognizer.
+
+[![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [MIT License](LICENSE)
+
+The default model recognizes US English. After installation the CLI runs locally and prints a JSON object with a `text` field.
 
 ## Quickstart
 
@@ -14,8 +18,19 @@ ffmpeg -f s16le -ar 16000 -i goforward.raw example.wav
 local-voice example.wav
 ```
 
+The sample should produce `{"text": "go forward ten meters"}` with PocketSphinx 5.0.4.
+
 ## Integrate
 
-Use `from local_voice import transcribe` and call `transcribe("clip.wav")`. Supply a fresh Recognizer instance as a second argument to substitute another offline model. For raw PCM streams call decode with an iterator of little-endian 16-bit mono chunks at 16 kHz. The host controls duration and endpoint detection for raw input. No audio or transcripts are saved by the library.
+```python
+from local_voice import transcribe
+print(transcribe("example.wav"))
+```
+
+Supply a fresh Recognizer instance as a second argument to substitute another offline model. For raw PCM streams call decode with an iterator of little-endian 16-bit mono chunks at 16 kHz. The host controls duration and endpoint detection for raw input. No audio or transcripts are saved by the library.
 
 Run `python -m unittest -v` for model-independent tests. PocketSphinx and its models are separate dependencies with their own licenses.
+
+## License
+
+Released under the [MIT License](LICENSE).

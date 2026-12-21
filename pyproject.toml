@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-local-voice-runtime"
-description = "Local offline WAV transcription with a pluggable streaming decoder"
+description = "Transcribe WAV files offline with Python and PocketSphinx. Run on a CPU, stream PCM audio, or plug in your own speech recognizer."
 version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = ["pocketsphinx>=5.0.4,<6"]
@@ -16,3 +16,7 @@ local-voice = "local_voice:main"
 
 [tool.setuptools]
 py-modules = ["local_voice"]
+
+[project.urls]
+Repository = "https://github.com/phil8-li/open-local-voice-runtime"
+Issues = "https://github.com/phil8-li/open-local-voice-runtime/issues"
