@@ -10,28 +10,32 @@ User outcome: a speaker cancels dictation and starts again. A late final from th
 
 ## Latest verification record
 
-- **Branch**: `agent/open-local-voice-runtime`
-- **Verified implementation commit**: `840a846767c2b56c468c045a280ba5cfeb94ba5d` (built on `3b12e48`)
-- **Operating system**: Linux x86_64 (`Debian`, kernel `7.1.6-1rodete1-amd64`)
-- **Toolchains**: Node `v24.23.0`, npm `11.21.3`, TypeScript `5.9.3`, Python `3.13.18` (stdlib only — no `pip`/`setuptools`/`pocketsphinx` installed on host)
-- **Commands executed & results**:
-  - `npm run typecheck` — passed (0 errors)
-  - `npm test` (`tsc && node --test test.mjs`) — 11 / 11 tests passed (up from 2)
-  - `python3 -m unittest -v` (`test_voice.py` + `test_bench_wer_cer.py`) — 51 / 51 tests passed (up from 5: 43 in `test_voice.py` + 8 in `test_bench_wer_cer.py`)
-  - `python3 local_voice.py --help` — passed (exit 0)
-  - `python3 bench_wer_cer.py` — passed; synthetic 60 s / 1.92 MB clip: `transcribe` `~1.2 ms`, `decode` `~1.6 ms` (`>1,100 MB/s`), `DecodeSession` `~3.6 ms`, peak Python allocation `~4.3 MiB`, process max RSS (`VmHWM`) `~21 MiB`
-  - `npm pack --dry-run` + clean `/tmp` tarball install & public export smoke test (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer({ recordingId })`, `createVoiceSession({ recordingId })`) — passed
-  - Clean `/tmp` standalone `local_voice.py` import & CLI `--help` smoke test + `tomllib` validation of `pyproject.toml` — passed
-  - `test -z "$(git status --porcelain -- dist)"` after fresh `npm run build` — verified `dist/` matches compiled `src/index.ts`
+Implementation `9b9353d` compared to `f3bc3ce` on Linux x86_64, Node 24.23.0, npm 11.21.3, TypeScript 5.9.3, Python 3.13.18. No new runtime dependencies.
 
-## Unverified on this host (limitations)
+- `npm run build && npm run typecheck && npm test` — 17/17 Node tests (previously 11); fresh `git diff --exit-code dist/` clean. A forced-GC check found release/notification callbacks and the router collectible with terminated session handles still live.
+- `python3 -m unittest -v` — 67/67 Python tests (previously 51). Extended run passed 100,000 seeded lifecycles and 1,677,722 pairs of 319/321-byte chunks (over 1 GiB), identical stream digest, 64 KiB queue budget and under 2 MiB incremental traced peak.
+- `npm pack --dry-run`, tarball install in an empty directory, strict TypeScript consumer (`--exactOptionalPropertyTypes --noUncheckedIndexedAccess`), and ESM invocation of all four public factories/parser passed. Standalone Python import, CLI help and TOML script mapping passed. CI YAML and shell syntax checked locally.
 
-The following items could **not** be verified on this Linux host and must not be claimed complete without running in an appropriate environment:
+### Synthetic measurements, not acoustic performance
 
-1. **Python wheel installation (`pip install .` & `local-voice` console script)**: `pip` and `setuptools` are not installed in this Linux environment. `pyproject.toml` (PEP 639 `license = "MIT"`, `license-files = ["LICENSE"]`, `setuptools>=77`) was validated structurally via `tomllib` and wired into `.github/workflows/test.yml` for CI verification.
-2. **Real PocketSphinx acoustic model inference**: `pocketsphinx` is not installed and external audio (`goforward.raw`) was not downloaded offline. Python tests verify WAV/PCM framing, session lifecycles, and CLI JSON/error paths using deterministic synthetic fixtures and stub recognizers.
-3. **Licensed multi-device & multi-noise-level English WER / Chinese CER**: `bench_wer_cer.py` implements and tests the standard WER/CER metrics and synthetic runtime throughput/RSS benchmark, but real accuracy benchmarks by device and noise level require external licensed English/Chinese audio datasets, physical microphones, and an offline Mandarin model.
-4. **Physical hardware microphone capture & OS permission revocation**: device acquisition and OS revocation events belong to the host; verified here through `DecodeSession` (`on_release`, `revoke()`) and `createVoiceSession` (`onReleaseDevice`, `revoke()`) contract tests only.
+[Reproduction instructions](TESTING.md#stress-and-comparative-measurements). Both baseline and candidate used the same machine, five timed trials per implementation and workload, separate memory profiling, and identical inputs. These are observed medians under shared CPU load, not guaranteed ratios. We used an explicit trusted baseline checkout and also verified the pinned Git comparison commands.
+
+| Workload | Baseline | Candidate | Interpretation |
+| --- | ---: | ---: | --- |
+| Queue 65,536 64-byte revisions | 155.489 ms | 29.552 ms | Admission only |
+| Drain that queue one event at a time | 7,085.120 ms | 5.829 ms | 1,215.45×; 9,250 → 11,242,655 events/s |
+| 4,096-token exact alignment, eight substitutions | 6,571.553 ms | 15.033 ms | 437.14×; identical S/D/I |
+| 300 s PCM in 32-byte chunks; drain every 40 | 300,000 calls | 15,000 calls | 20× fewer engine calls with 640-byte frames |
+| Same PCM, digest-counting stub | 294.375 ms | 344.135 ms | **0.86×**, slower; batching does not guarantee lower wall time |
+
+The FIFO stores full event metadata: forced-GC queued heap delta grew from 4,289,728 to 5,780,520 bytes excluding input strings. With 4,096 segments and 256 events buffered, 1/2/4/8 million replays took 477/1,078/2,018/4,119 ms with 280 bytes net observed post-GC growth after warmup. Python process high-water RSS was 27,688 KiB including stress; separate traced peaks on 60 seconds were 1,880.3 KiB whole WAV, 10.2 KiB chunked decode, 212.3 KiB buffered session.
+
+## Integration cautions and outstanding checks
+
+- Callers choose fresh, unique recording IDs; terminal registrations are removed, not tombstoned. Keep the session if you need to drain already queued revisions after `end` or `error`. Never treat routing as authentication. `stats()` deliberately omits transcript content.
+- Python sessions are single-owner. Callbacks are detached at teardown; original failures may retain tracebacks in the outcome by design. Retain `stats()` instead, or call `discard_error()` after handling an error. Batching is opt-in and changes recognizer call boundaries.
+- Neither `pip` nor PocketSphinx was available locally. Clean wheel installation with dependencies and a synthetic silence CLI smoke test are configured in CI, not verified here. A licensed known-answer speech recording, physical capture and OS permission handling remain unverified.
+- The manifest CLI is tested with synthetic WAVs and a host-supplied deterministic factory. Real English WER / Mandarin CER grouped by device, noise and model require licensed corpora and appropriate local models. No acoustic accuracy, inference speed or device claims follow from these tests.
 
 ## Related library
 

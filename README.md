@@ -45,16 +45,24 @@ with DecodeSession(
     recognizer,
     max_bytes=9_600_000,
     max_buffered_chunks=64,
+    max_buffered_bytes=65_536,
+    frame_bytes=640,  # opt in to batching ~20 ms of tiny chunks
     on_release=release_microphone,
     on_terminal=handle_outcome,
 ) as session:
-    if not session.feed(chunk):
-        session.drain()  # Apply backpressure, then retry
-        session.feed(chunk)
+    for chunk in chunks:  # each chunk fits the byte budget
+        if not session.feed(chunk):
+            session.drain()
+            if not session.feed(chunk):
+                raise RuntimeError("Capture stopped or chunk too large")
     text = session.finish()
 ```
 
-- Enforces bounded queue depth (`max_buffered_chunks`) and total byte cap (`max_bytes`).
+- `max_bytes` bounds the whole recording (default 9,600,000; `None` for long streams). `max_buffered_chunks` (64) and optional `max_buffered_bytes` independently bound the queue. `buffered_bytes` excludes the current frame and up to one carried sample byte. Drain and retry on pressure; split chunks larger than the byte budget.
+- To pause/resume capture, set `high_water_bytes` (defaults to the byte budget) and `low_water_bytes` (defaults to half the high mark). `on_high_water(n)` and `on_low_water(n)` receive queued bytes once per crossing, at or above high / at or below low. Use these callbacks to signal the producer, not to call `feed()` or `drain()` recursively. A callback failure terminates the session.
+- Use a single owner thread. Recursive `feed`, `drain` and `finish` during processing do no work. `cancel`/`revoke` latch immediately and defer teardown until the active call returns; the final `outcome` accounts for its successful bytes. Engines and callbacks are detached at teardown. Keep `stats()` for text-free accounting, not `outcome` (which includes text and the original exception); `discard_error()` detaches a stored exception/traceback from the session without changing previously delivered outcomes.
+- `frame_bytes=0` preserves legacy calls. An even positive target batches small whole chunks within each drain; `drain` and `finish` flush short frames without discarding split samples. Immutable `bytes` are retained directly; mutable inputs are copied only after admission. A recognizer can additionally implement `process_view(view)` for streaming: consume the read-only `memoryview` synchronously, never retain it. Whole WAV always uses `process_raw(..., False, True)`.
+- WAV validation checks RIFF length, padding, PCM format, rate, alignment, raw bits, and a single data chunk before recognizer startup. A maximum of 1,024 chunks bounds metadata scans.
 - Guarantees `on_release()` and `recognizer.end_utt()` execute at most once on completion, `cancel(reason)`, `revoke()`, `close()`, or engine/input error, never masking a primary exception.
 - Guarantees `on_terminal(outcome)` fires **exactly once** (`completed`, `cancelled`, `revoked`, or `error`); late chunks and repeated lifecycle calls after a terminal state are ignored cleanly.
 
@@ -90,11 +98,28 @@ const transcripts = session.drain()
   - `createVoiceStreamTranscriptReducer` returns a `VoiceTranscript` or `null` (when stale, duplicate final, or over `maxSegments` in `"drop"` mode).
   - `createVoiceSession.push` returns `{ status: "accepted", ... }`, `{ status: "ignored", reason }`, or `{ status: "backpressure", bufferedEvents, maxBufferedEvents }`.
 
+### Route concurrent recordings
+
+```ts
+import { createRecordingRouter } from "@phil8-li/open-local-voice-runtime"
+
+const router = createRecordingRouter({ maxRecordings: 16, maxBufferedEvents: 256 })
+const recording = router.register("unique-42", { onReleaseDevice: releaseMic })
+router.push({ type: "transcript", recordingId: "unique-42", segmentId: "s",
+  revision: 1, text: "hello", isFinal: true })
+router.push({ type: "end", recordingId: "unique-42" })
+const revisions = recording.drainEvents() // includes type, segmentId and revision
+```
+
+`register(id, sessionOptions?)` returns a session. The active map (default capacity 256) rejects duplicate registrations and unregisters before release callbacks, including direct cancel/revoke. **Use a new, never-recycled recording ID.** Missing, unknown and closed tags are ignored; the router does not keep historical IDs. A tag is not authentication.
+
+`drain()` and `drainEvents(maxEvents?)` consume the **same** circular FIFO. The latter returns full `VoiceTranscriptEvent` objects. Both support partial drains and remain available after `end`/`error`; revoke/cancel discard queued text. `state()` still makes a defensive copy. `stats()` on sessions and routers returns independent constant-time counts without IDs, text or reasons. Session `releaseStatus` distinguishes absent hooks, success and failure. Object events must use own data properties for recognized fields, not getters. JSON parsing stays string-only.
+
 ## Errors and recovery
 
 - **Python library**:
   - `InvalidAudioError` (subclass of `ValueError`): raised for corrupt/truncated WAV headers, truncated WAV payloads, odd WAV `data` chunk lengths, wrong format/sample rate/channels/bit depth, empty or >5-minute WAVs, trailing odd PCM bytes at EOF, non-bytes chunks, or exceeding `max_bytes`. Recovery: reject or re-encode the input (e.g. mono 16 kHz `pcm_s16le`), or start a new recording with a fresh recognizer.
-  - `BackpressureError` (subclass of `RuntimeError`): raised by `DecodeSession.feed()` only when `raise_on_backpressure=True` and the buffer reaches `max_buffered_chunks` (by default `feed()` returns `False`). The session stays open; recovery: call `session.drain()` before feeding again, or call `session.cancel()` if capture lags too far behind.
+  - `BackpressureError` (subclass of `RuntimeError`): raised by `DecodeSession.feed()` only when `raise_on_backpressure=True` and either queue budget would be exceeded (by default `feed()` returns `False`). The session stays open; recovery: call `session.drain()` before feeding again, or call `session.cancel()` if capture lags too far behind.
   - `OSError`: unreadable or missing WAV file path in `transcribe()`.
   - Recognizer exceptions (`RuntimeError`, `ImportError`, etc.): `decode()`, `transcribe()`, and `DecodeSession` still invoke `end_utt()` (and `on_release()` / `on_terminal()` in `DecodeSession`) once without masking the primary exception. Recovery: discard the failed recognizer and construct a fresh one for the next utterance.
 - **Python CLI (`local-voice`)**:
@@ -103,14 +128,25 @@ const transcripts = session.drain()
 - **TypeScript library**:
   - `parseVoiceStreamEvent` returns `null` on malformed JSON, non-object/array payloads, invalid fields, or UTF-8 byte-limit violations; callers should drop invalid frames and log counts only (never raw transcripts).
   - `createVoiceStreamTranscriptReducer` returns `null` on stale revisions, duplicate finals, or unseen segments past `maxSegments` (default `"drop"` mode never crashes callers; pass `{ onOverflow: "throw" }` only if you explicitly want an exception).
-  - `createVoiceSession`: on `{ status: "backpressure" }`, call `drain()` to consume buffered transcripts and retry `push()` (control events `end` and `error` are never blocked by backpressure). On cancel, permission revocation, or error, `onReleaseDevice` fires once before `onTerminal`, and all late events (including late finals from a cancelled recording sent to a new recording's `recordingId`) are ignored cleanly.
+  - `createVoiceSession`: on `{ status: "backpressure" }`, call `drain()` to consume buffered transcripts and retry `push()` (control events `end` and `error` are never blocked by backpressure). On cancel, permission revocation, or error, `onReleaseDevice` fires once before `onTerminal`, and late events tagged with a different recording ID are ignored cleanly.
 
 ## Resource and model requirements
 
 - **Audio bandwidth & bounds**: 16 kHz mono 16-bit PCM is `32,000` bytes/s (~`1.83 MiB/min`); the built-in 5-minute WAV cap is `9,600,000` bytes (~`9.16 MiB`).
 - **Offline CPU model**: The default Python dependency (`pocketsphinx>=5.0.4,<6`) runs locally on CPU with a bundled US English acoustic/language model (~30–40 MiB installed, ~50–150 MiB RAM depending on beam/decoder settings). PocketSphinx and its models are separate dependencies with their own licenses.
 - **Chinese (Mandarin) CER**: Not bundled by default. Evaluating Chinese CER requires plugging in a separate offline Mandarin acoustic/language model via the `Recognizer` protocol and external licensed Chinese audio fixtures.
-- **Runtime overhead & WER/CER harness**: Run `python3 bench_wer_cer.py` (zero external dependencies) to compute English WER / Chinese CER alignment metrics and benchmark local Python framing throughput and RSS on synthetic clips (on Linux x86_64 Python 3.13: ~`1.2 ms` `transcribe` and >`1,100 MB/s` `decode` framing on a 60 s / 1.92 MB synthetic clip, ~`21 MiB` process high-water RSS without acoustic model weights). Real multi-device and multi-noise-level WER/CER benchmarks require external licensed audio datasets and physical hardware.
+- **Synthetic performance**: run `npm run build && node --expose-gc bench_stream.mjs` and `python3 bench_wer_cer.py --stress --json` in a full Git checkout. See [measurements and caveats](docs/HANDOFF.md) and [reproduction steps](docs/TESTING.md). These measure FIFO drains, metric computation and PCM framing, not acoustic inference.
+
+### Evaluate licensed local recordings
+
+```json
+[
+  {"wav":"example.wav", "reference":"go forward ten meters", "language":"en",
+   "device":"handset", "noise":"quiet", "model":"pocketsphinx-en-us"}
+]
+```
+
+Run `python3 bench_wer_cer.py --manifest fixtures.json --json`. WAV paths resolve relative to the manifest. The default engine only handles `en` with `pocketsphinx-en-us`. For `zh` (Mandarin) or other models, pass `--recognizer your_module:factory` to explicitly load **trusted** local Python code. `factory(language, model)` must return a fresh offline recognizer for that pair. The aggregate report includes micro-WER (`en`) or micro-CER (`zh`) grouped by language/device/noise/model, real-time factor including model construction and WAV I/O, and process high-water RSS. It excludes references and hypotheses. Use non-sensitive labels, verify dataset licenses and keep fixtures outside the repository. No real-world accuracy results are claimed.
 
 ## Consumer boundary
 
