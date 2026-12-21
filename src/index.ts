@@ -102,18 +102,18 @@ const VOICE_ERROR_CODES: readonly VoiceErrorCode[] = [
 
 const utf8Encoder = new TextEncoder()
 
-function utf8ByteLength(value: string): number {
-  return utf8Encoder.encode(value).byteLength
+// No encoded bytes escape this synchronous size check. encodeInto never writes a
+// partial code point, so a short read also catches split surrogate-pair limits.
+const scratch = new Uint8Array(VOICE_STREAM_MAX_WIRE_BYTES)
+function fits(value: string, limit: number): boolean {
+  if (value.length > limit) return false
+  if (value.length * 3 <= limit) return true
+  const { read, written } = utf8Encoder.encodeInto(value, scratch)
+  return read === value.length && written <= limit
 }
 
-function isValidOptionalId(value: unknown, maxLength: number): value is string | undefined {
-  if (value === undefined) return true
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maxLength &&
-    utf8ByteLength(value) <= maxLength
-  )
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && fits(value, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)
 }
 
 function assertPositiveSafeInteger(value: number, name: string): void {
@@ -122,284 +122,333 @@ function assertPositiveSafeInteger(value: number, name: string): void {
   }
 }
 
+// Use only own data properties. Unknown fields needn't even be enumerated.
+function field(raw: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(raw, key)
+  if (!descriptor) return undefined
+  if (!Object.hasOwn(descriptor, "value")) throw new TypeError("Unexpected accessor")
+  return descriptor.value
+}
+
 function validateVoiceStreamEventObject(raw: unknown): VoiceStreamEvent | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
-  const value = raw as Record<string, unknown>
-
-  if (!isValidOptionalId(value.recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
+  try {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+    const type = field(raw, "type")
+    const recordingId = field(raw, "recordingId")
+    if (recordingId !== undefined && !isId(recordingId)) return null
+    const tag = recordingId !== undefined ? { recordingId } : {}
+    if (type === "ready" || type === "end") return { type, ...tag }
+    if (type === "error") {
+      const code = field(raw, "code") as VoiceErrorCode
+      return VOICE_ERROR_CODES.includes(code) ? { type, code, ...tag } : null
+    }
+    if (type !== "transcript") return null
+    const segmentId = field(raw, "segmentId")
+    const revision = field(raw, "revision")
+    const text = field(raw, "text")
+    const isFinal = field(raw, "isFinal")
+    const detectedLanguage = field(raw, "detectedLanguage")
+    if (
+      typeof segmentId !== "string" || !segmentId || !fits(segmentId, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) ||
+      typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
+      typeof text !== "string" || !fits(text, VOICE_STREAM_MAX_TEXT_BYTES) ||
+      typeof isFinal !== "boolean" ||
+      (detectedLanguage !== undefined &&
+        (typeof detectedLanguage !== "string" || !fits(detectedLanguage, VOICE_STREAM_MAX_LANGUAGE_LENGTH)))
+    ) return null
+    return {
+      type, segmentId, revision, text, isFinal,
+      ...(detectedLanguage !== undefined ? { detectedLanguage } : {}), ...tag,
+    }
+  } catch {
+    // Revoked proxies and descriptor traps can throw, even from Array.isArray.
     return null
   }
-  const recordingIdField =
-    value.recordingId !== undefined ? { recordingId: value.recordingId } : {}
+}
 
-  if (value.type === "ready" || value.type === "end") {
-    return { type: value.type, ...recordingIdField }
-  }
-
-  if (value.type === "error") {
-    return typeof value.code === "string" &&
-      VOICE_ERROR_CODES.includes(value.code as VoiceErrorCode)
-      ? { type: "error", code: value.code as VoiceErrorCode, ...recordingIdField }
-      : null
-  }
-
-  if (
-    value.type !== "transcript" ||
-    typeof value.segmentId !== "string" ||
-    !value.segmentId ||
-    value.segmentId.length > VOICE_STREAM_MAX_SEGMENT_ID_LENGTH ||
-    utf8ByteLength(value.segmentId) > VOICE_STREAM_MAX_SEGMENT_ID_LENGTH ||
-    !Number.isSafeInteger(value.revision) ||
-    (value.revision as number) < 0 ||
-    typeof value.text !== "string" ||
-    value.text.length > VOICE_STREAM_MAX_TEXT_BYTES ||
-    utf8ByteLength(value.text) > VOICE_STREAM_MAX_TEXT_BYTES ||
-    typeof value.isFinal !== "boolean"
-  ) {
-    return null
-  }
-
-  if (
-    value.detectedLanguage !== undefined &&
-    (typeof value.detectedLanguage !== "string" ||
-      value.detectedLanguage.length > VOICE_STREAM_MAX_LANGUAGE_LENGTH ||
-      utf8ByteLength(value.detectedLanguage) > VOICE_STREAM_MAX_LANGUAGE_LENGTH)
-  ) {
-    return null
-  }
-
-  return {
-    type: "transcript",
-    segmentId: value.segmentId,
-    revision: value.revision as number,
-    text: value.text,
-    isFinal: value.isFinal,
-    ...(typeof value.detectedLanguage === "string"
-      ? { detectedLanguage: value.detectedLanguage }
-      : {}),
-    ...recordingIdField,
-  }
+function tagOf(event: VoiceStreamEvent): string | undefined {
+  return Object.hasOwn(event, "recordingId") ? event.recordingId : undefined
 }
 
 function buildTranscript(event: VoiceTranscriptEvent): VoiceTranscript {
-  return {
-    text: event.text,
-    isFinal: event.isFinal,
-    ...(event.detectedLanguage !== undefined ? { detectedLanguage: event.detectedLanguage } : {}),
-    ...(event.recordingId !== undefined ? { recordingId: event.recordingId } : {}),
-  }
+  const result: VoiceTranscript = { text: event.text, isFinal: event.isFinal }
+  if (Object.hasOwn(event, "detectedLanguage")) result.detectedLanguage = event.detectedLanguage
+  if (Object.hasOwn(event, "recordingId")) result.recordingId = event.recordingId
+  return result
 }
 
 export function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null {
-  if (
-    typeof raw !== "string" ||
-    raw.length > VOICE_STREAM_MAX_WIRE_BYTES ||
-    utf8ByteLength(raw) > VOICE_STREAM_MAX_WIRE_BYTES
-  ) {
-    return null
-  }
-  let parsed: unknown
+  if (typeof raw !== "string" || !fits(raw, VOICE_STREAM_MAX_WIRE_BYTES)) return null
   try {
-    parsed = JSON.parse(raw)
+    return validateVoiceStreamEventObject(JSON.parse(raw))
   } catch {
     return null
   }
-  return validateVoiceStreamEventObject(parsed)
 }
 
-/**
- * Each server text replaces its segment's provisional text. A final commits once, forever.
- * When `recordingId` is configured, events with a missing or mismatched `recordingId` are ignored
- * so late finals from another recording cannot mutate this reducer.
- */
+function snapshot(raw: unknown): VoiceStreamEvent | null {
+  return typeof raw === "string" ? parseVoiceStreamEvent(raw) : validateVoiceStreamEventObject(raw)
+}
+
+function revisions(recordingId: string | undefined, limit: number) {
+  if (recordingId !== undefined && !isId(recordingId)) {
+    throw new RangeError(`recordingId must be a non-empty string up to ${VOICE_STREAM_MAX_RECORDING_ID_LENGTH} UTF-8 bytes`)
+  }
+  assertPositiveSafeInteger(limit, "maxSegments")
+  const segments = new Map<string, { revision: number; final: boolean }>()
+  return {
+    admit(event: VoiceTranscriptEvent, full: boolean) {
+      const previous = segments.get(event.segmentId)
+      if (previous?.final || (previous && event.revision <= previous.revision)) return "stale-or-duplicate"
+      if (!previous && segments.size >= limit) return "segment-limit"
+      if (full) return "backpressure" // Retrying this revision remains legal.
+      segments.set(event.segmentId, { revision: event.revision, final: event.isFinal })
+      return null
+    },
+    clear: () => segments.clear(),
+  }
+}
+
+/** A final commits once. Tag shared transports with a fresh ID per recording. */
 export function createVoiceStreamTranscriptReducer(
   options: VoiceStreamTranscriptReducerOptions = {},
 ): VoiceStreamTranscriptReducer {
-  const recordingId = options.recordingId
-  if (!isValidOptionalId(recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
-    throw new RangeError(
-      `recordingId must be a non-empty string up to ${VOICE_STREAM_MAX_RECORDING_ID_LENGTH} UTF-8 bytes`,
-    )
-  }
-  const maxSegments = options.maxSegments ?? DEFAULT_MAX_SEGMENTS
-  assertPositiveSafeInteger(maxSegments, "maxSegments")
-  const onOverflow = options.onOverflow ?? "drop"
-
-  const segments = new Map<string, { revision: number; final: boolean }>()
-  return (event: VoiceTranscriptEvent): VoiceTranscript | null => {
-    if (recordingId !== undefined && event.recordingId !== recordingId) return null
-    const previous = segments.get(event.segmentId)
-    if (previous?.final || (previous && event.revision <= previous.revision)) return null
-    if (!previous && segments.size >= maxSegments) {
-      if (onOverflow === "throw") {
-        throw new Error("Too many voice transcript segments")
-      }
-      return null
-    }
-    segments.set(event.segmentId, { revision: event.revision, final: event.isFinal })
-    return buildTranscript(event)
+  const { recordingId, onOverflow } = options
+  const ledger = revisions(recordingId, options.maxSegments ?? DEFAULT_MAX_SEGMENTS)
+  return (raw) => {
+    const event = validateVoiceStreamEventObject(raw)
+    if (event?.type !== "transcript" || (recordingId !== undefined && tagOf(event) !== recordingId)) return null
+    const reason = ledger.admit(event, false)
+    if (reason === "segment-limit" && onOverflow === "throw") throw new Error("Too many voice transcript segments")
+    return reason ? null : buildTranscript(event)
   }
 }
 
-/**
- * Bounded voice streaming session with recording isolation, backpressure,
- * single terminal notification, and single device-release callback.
- *
- * `onReleaseDevice` is invoked once on any terminal transition (`end`, `error`,
- * `cancelled`, `revoked`) immediately before `onTerminal`.
- */
-export function createVoiceSession(options: VoiceSessionOptions = {}): VoiceSession {
-  const recordingId = options.recordingId
-  if (!isValidOptionalId(recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
-    throw new RangeError(
-      `recordingId must be a non-empty string up to ${VOICE_STREAM_MAX_RECORDING_ID_LENGTH} UTF-8 bytes`,
-    )
+class EventQueue {
+  private slots: (VoiceTranscriptEvent | undefined)[] = []
+  private head = 0
+  size = 0
+
+  constructor(private readonly limit: number) {}
+
+  private at(index: number): VoiceTranscriptEvent {
+    return this.slots[(this.head + index) % this.slots.length]!
   }
-  const maxSegments = options.maxSegments ?? DEFAULT_MAX_SEGMENTS
-  assertPositiveSafeInteger(maxSegments, "maxSegments")
+
+  // The ledger checks capacity before committing each revision.
+  push(event: VoiceTranscriptEvent): void {
+    if (this.size === this.slots.length) {
+      const next = new Array(Math.min(this.limit, Math.max(8, this.size * 2)))
+      for (let i = 0; i < this.size; i++) next[i] = this.at(i)
+      this.slots = next
+      this.head = 0
+    }
+    this.slots[(this.head + this.size) % this.slots.length] = event
+    this.size++
+  }
+
+  read<T>(maxEvents: number | undefined, project: (item: VoiceTranscriptEvent) => T, consume = true): T[] {
+    if (maxEvents !== undefined) assertPositiveSafeInteger(maxEvents, "maxEvents")
+    const count = Math.min(maxEvents ?? this.size, this.size)
+    const result = new Array<T>(count)
+    for (let i = 0; i < count; i++) {
+      result[i] = project(this.at(i))
+      if (consume) this.slots[(this.head + i) % this.slots.length] = undefined
+    }
+    if (consume && count) {
+      this.head = (this.head + count) % this.slots.length
+      this.size -= count
+    }
+    return result
+  }
+
+  clear(): void {
+    this.slots = []
+    this.head = this.size = 0
+  }
+}
+
+type IgnoredReason = Extract<VoiceSessionPushResult, { status: "ignored" }>["reason"]
+function rejectionCounts() {
+  return { invalid: 0, terminal: 0, "recording-mismatch": 0, "stale-or-duplicate": 0, "segment-limit": 0, backpressure: 0 }
+}
+
+export type VoiceSessionStats = {
+  status: VoiceSessionStatus
+  acceptedEvents: number
+  bufferedEvents: number
+  peakBufferedEvents: number
+  rejections: Record<IgnoredReason | "backpressure", number>
+  releaseStatus: "pending" | "not-configured" | "succeeded" | "failed"
+}
+
+// Keep the legacy structural type usable by existing host implementations.
+export type BufferedVoiceSession = VoiceSession & {
+  drainEvents(maxEvents?: number): VoiceTranscriptEvent[]
+  stats(): VoiceSessionStats
+}
+
+/** Bounded single-recording session. Device release precedes terminal notification. */
+export function createVoiceSession(options: VoiceSessionOptions = {}): BufferedVoiceSession {
+  const recordingId = options.recordingId
+  const ledger = revisions(recordingId, options.maxSegments ?? DEFAULT_MAX_SEGMENTS)
   const maxBufferedEvents = options.maxBufferedEvents ?? DEFAULT_MAX_BUFFERED_EVENTS
   assertPositiveSafeInteger(maxBufferedEvents, "maxBufferedEvents")
-
-  const onTerminal = options.onTerminal
-  const onReleaseDevice = options.onReleaseDevice
-
-  const segments = new Map<string, { revision: number; final: boolean }>()
-  const pendingTranscripts: VoiceTranscript[] = []
+  const queue = new EventQueue(maxBufferedEvents)
+  let { onTerminal, onReleaseDevice } = options
   let status: VoiceSessionStatus = "idle"
   let terminal: VoiceSessionTerminalEvent | null = null
-  let deviceReleased = false
-  let droppedEvents = 0
+  let releaseStatus: VoiceSessionStats["releaseStatus"] = onReleaseDevice ? "pending" : "not-configured"
+  let acceptedEvents = 0
+  let peakBufferedEvents = 0
+  const rejections = rejectionCounts()
 
   function transition(next: VoiceSessionTerminalEvent): VoiceSessionTerminalEvent {
     if (terminal !== null) return { ...terminal }
-    terminal = { ...next }
+    terminal = next
     status = next.status
-    deviceReleased = true
-    if (next.status === "cancelled" || next.status === "revoked") {
-      pendingTranscripts.length = 0
-    }
-
+    ledger.clear()
+    if (status === "cancelled" || status === "revoked" || !queue.size) queue.clear()
+    const release = onReleaseDevice
+    const notify = onTerminal
+    onReleaseDevice = onTerminal = undefined
     let releaseError: unknown
-    let hasReleaseError = false
-    if (onReleaseDevice) {
+    if (release) {
       try {
-        onReleaseDevice({ ...terminal })
-      } catch (err) {
-        releaseError = err
-        hasReleaseError = true
+        release({ ...next })
+        releaseStatus = "succeeded"
+      } catch (error) {
+        releaseStatus = "failed"
+        releaseError = error
       }
     }
-
-    if (onTerminal) {
-      try {
-        onTerminal({ ...terminal })
-      } catch (err) {
-        if (!hasReleaseError) throw err
-      }
+    try {
+      notify?.({ ...next })
+    } finally {
+      if (releaseStatus === "failed") throw releaseError
     }
-
-    if (hasReleaseError) throw releaseError
-    return { ...terminal }
+    return { ...next }
   }
 
-  function resolveRecordingField(eventRecordingId?: string): { recordingId?: string } {
-    const id = recordingId ?? eventRecordingId
-    return id !== undefined ? { recordingId: id } : {}
+  function ignore(reason: IgnoredReason): VoiceSessionPushResult {
+    rejections[reason]++
+    return { status: "ignored", reason }
+  }
+
+  function drain<T>(limit: number | undefined, project: (item: VoiceTranscriptEvent) => T): T[] {
+    const items = queue.read(limit, project)
+    if (terminal && !queue.size) queue.clear()
+    return items
   }
 
   return {
-    push(rawOrEvent: unknown): VoiceSessionPushResult {
-      if (terminal !== null) {
-        return { status: "ignored", reason: "terminal" }
-      }
-      const event =
-        typeof rawOrEvent === "string"
-          ? parseVoiceStreamEvent(rawOrEvent)
-          : validateVoiceStreamEventObject(rawOrEvent)
-      if (!event) {
-        return { status: "ignored", reason: "invalid" }
-      }
-      if (recordingId !== undefined && event.recordingId !== recordingId) {
-        return { status: "ignored", reason: "recording-mismatch" }
-      }
-
-      if (event.type === "ready") {
-        if (status === "idle") status = "ready"
-        return { status: "accepted", event }
-      }
-
-      if (event.type === "end") {
-        transition({ status: "end", ...resolveRecordingField(event.recordingId) })
-        return { status: "accepted", event }
-      }
-
-      if (event.type === "error") {
-        transition({
-          status: "error",
-          code: event.code,
-          ...resolveRecordingField(event.recordingId),
-        })
-        return { status: "accepted", event }
-      }
-
-      const previous = segments.get(event.segmentId)
-      if (previous?.final || (previous && event.revision <= previous.revision)) {
-        return { status: "ignored", reason: "stale-or-duplicate" }
-      }
-      if (!previous && segments.size >= maxSegments) {
-        return { status: "ignored", reason: "segment-limit" }
-      }
-      if (pendingTranscripts.length >= maxBufferedEvents) {
-        droppedEvents += 1
-        return {
-          status: "backpressure",
-          bufferedEvents: pendingTranscripts.length,
-          maxBufferedEvents,
+    push(raw): VoiceSessionPushResult {
+      if (terminal) return ignore("terminal")
+      const event = snapshot(raw)
+      // A proxy descriptor trap may have synchronously revoked this recording.
+      if (terminal) return ignore("terminal")
+      if (!event) return ignore("invalid")
+      const id = tagOf(event)
+      if (recordingId !== undefined && id !== recordingId) return ignore("recording-mismatch")
+      if (event.type === "transcript") {
+        const reason = ledger.admit(event, queue.size >= maxBufferedEvents)
+        if (reason === "backpressure") {
+          rejections.backpressure++
+          return { status: "backpressure", bufferedEvents: queue.size, maxBufferedEvents }
         }
+        if (reason) return ignore(reason)
+        queue.push(event)
+        acceptedEvents++
+        peakBufferedEvents = Math.max(peakBufferedEvents, queue.size)
+        return { status: "accepted", event: { ...event }, transcript: buildTranscript(event) }
       }
-
-      segments.set(event.segmentId, { revision: event.revision, final: event.isFinal })
-      const transcript = buildTranscript(event)
-      pendingTranscripts.push(transcript)
-      return { status: "accepted", event, transcript: { ...transcript } }
+      acceptedEvents++
+      const tag = id !== undefined ? { recordingId: id } : {}
+      if (event.type === "ready") status = "ready"
+      else if (event.type === "end") transition({ status: "end", ...tag })
+      else transition({ status: "error", code: event.code, ...tag })
+      return { status: "accepted", event }
     },
+    drain: (limit) => drain(limit, buildTranscript),
+    drainEvents: (limit) => drain(limit, (event) => event),
+    cancel: (reason) => transition({
+      status: "cancelled", ...(reason !== undefined ? { reason } : {}),
+      ...(recordingId !== undefined ? { recordingId } : {}),
+    }),
+    revoke: (reason = "permission-revoked") => transition({
+      status: "revoked", reason, ...(recordingId !== undefined ? { recordingId } : {}),
+    }),
+    stats: () => ({
+      status, acceptedEvents, bufferedEvents: queue.size, peakBufferedEvents,
+      rejections: { ...rejections }, releaseStatus,
+    }),
+    state: () => ({
+      ...(recordingId !== undefined ? { recordingId } : {}),
+      status, terminal: terminal ? { ...terminal } : null,
+      deviceReleased: terminal !== null, bufferedEvents: queue.size,
+      droppedEvents: rejections.backpressure, transcripts: queue.read(undefined, buildTranscript, false),
+    }),
+  }
+}
 
-    drain(maxEvents?: number): VoiceTranscript[] {
-      if (maxEvents !== undefined) {
-        assertPositiveSafeInteger(maxEvents, "maxEvents")
-        return pendingTranscripts.splice(0, maxEvents).map((item) => ({ ...item }))
-      }
-      const items = pendingTranscripts.map((item) => ({ ...item }))
-      pendingTranscripts.length = 0
-      return items
-    },
+export type RecordingRouterOptions = Pick<VoiceSessionOptions, "maxSegments" | "maxBufferedEvents"> & {
+  maxRecordings?: number
+}
 
-    cancel(reason?: string): VoiceSessionTerminalEvent {
-      return transition({
-        status: "cancelled",
-        ...(reason !== undefined ? { reason } : {}),
-        ...(recordingId !== undefined ? { recordingId } : {}),
+/** Only active IDs are retained. Hosts must never recycle a recording ID. */
+export function createRecordingRouter(options: RecordingRouterOptions = {}) {
+  const { maxRecordings = 256, maxSegments = DEFAULT_MAX_SEGMENTS, maxBufferedEvents = DEFAULT_MAX_BUFFERED_EVENTS } = options
+  assertPositiveSafeInteger(maxRecordings, "maxRecordings")
+  assertPositiveSafeInteger(maxSegments, "maxSegments")
+  assertPositiveSafeInteger(maxBufferedEvents, "maxBufferedEvents")
+  const sessions = new Map<string, BufferedVoiceSession>()
+  const rejections = rejectionCounts()
+  let peakActive = 0
+  let routedEvents = 0
+  let terminated = 0
+  let releaseFailures = 0
+  return {
+    register(recordingId: string, overrides: Omit<VoiceSessionOptions, "recordingId"> = {}): BufferedVoiceSession {
+      const { onReleaseDevice, onTerminal, maxSegments: segments, maxBufferedEvents: capacity } = overrides
+      if (!isId(recordingId)) throw new RangeError("Invalid recordingId")
+      if (sessions.has(recordingId)) throw new Error("Recording already active")
+      if (sessions.size >= maxRecordings) throw new RangeError("Too many active recordings")
+      const session = createVoiceSession({
+        recordingId, maxSegments: segments ?? maxSegments, maxBufferedEvents: capacity ?? maxBufferedEvents,
+        onReleaseDevice(event) {
+          sessions.delete(recordingId)
+          terminated++
+          try {
+            onReleaseDevice?.(event)
+          } catch (error) {
+            releaseFailures++
+            throw error
+          }
+        },
+        onTerminal,
       })
+      sessions.set(recordingId, session)
+      peakActive = Math.max(peakActive, sessions.size)
+      return session
     },
-
-    revoke(reason = "permission-revoked"): VoiceSessionTerminalEvent {
-      return transition({
-        status: "revoked",
-        reason,
-        ...(recordingId !== undefined ? { recordingId } : {}),
-      })
-    },
-
-    state(): VoiceSessionState {
-      return {
-        ...(recordingId !== undefined ? { recordingId } : {}),
-        status,
-        terminal: terminal ? { ...terminal } : null,
-        deviceReleased,
-        bufferedEvents: pendingTranscripts.length,
-        droppedEvents,
-        transcripts: pendingTranscripts.map((item) => ({ ...item })),
+    push(raw: unknown): VoiceSessionPushResult {
+      const event = snapshot(raw)
+      const id = event && tagOf(event)
+      const session = id && sessions.get(id)
+      if (!session) {
+        const reason = event ? "recording-mismatch" : "invalid"
+        rejections[reason]++
+        return { status: "ignored", reason }
       }
+      routedEvents++
+      const result = session.push(event)
+      if (result.status === "ignored") rejections[result.reason]++
+      if (result.status === "backpressure") rejections.backpressure++
+      return result
     },
+    stats: () => ({
+      activeRecordings: sessions.size, peakActive, terminated, releaseFailures, routedEvents,
+      rejections: { ...rejections },
+    }),
   }
 }

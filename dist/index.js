@@ -14,268 +14,351 @@ const VOICE_ERROR_CODES = [
     "unknown",
 ];
 const utf8Encoder = new TextEncoder();
-function utf8ByteLength(value) {
-    return utf8Encoder.encode(value).byteLength;
-}
-function isValidOptionalId(value, maxLength) {
-    if (value === undefined)
+// No encoded bytes escape this synchronous size check. encodeInto never writes a
+// partial code point, so a short read also catches split surrogate-pair limits.
+const scratch = new Uint8Array(VOICE_STREAM_MAX_WIRE_BYTES);
+function fits(value, limit) {
+    if (value.length > limit)
+        return false;
+    if (value.length * 3 <= limit)
         return true;
-    return (typeof value === "string" &&
-        value.length > 0 &&
-        value.length <= maxLength &&
-        utf8ByteLength(value) <= maxLength);
+    const { read, written } = utf8Encoder.encodeInto(value, scratch);
+    return read === value.length && written <= limit;
+}
+function isId(value) {
+    return typeof value === "string" && value.length > 0 && fits(value, VOICE_STREAM_MAX_RECORDING_ID_LENGTH);
 }
 function assertPositiveSafeInteger(value, name) {
     if (!Number.isSafeInteger(value) || value < 1) {
         throw new RangeError(`${name} must be a positive integer`);
     }
 }
+// Use only own data properties. Unknown fields needn't even be enumerated.
+function field(raw, key) {
+    const descriptor = Object.getOwnPropertyDescriptor(raw, key);
+    if (!descriptor)
+        return undefined;
+    if (!Object.hasOwn(descriptor, "value"))
+        throw new TypeError("Unexpected accessor");
+    return descriptor.value;
+}
 function validateVoiceStreamEventObject(raw) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    try {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw))
+            return null;
+        const type = field(raw, "type");
+        const recordingId = field(raw, "recordingId");
+        if (recordingId !== undefined && !isId(recordingId))
+            return null;
+        const tag = recordingId !== undefined ? { recordingId } : {};
+        if (type === "ready" || type === "end")
+            return { type, ...tag };
+        if (type === "error") {
+            const code = field(raw, "code");
+            return VOICE_ERROR_CODES.includes(code) ? { type, code, ...tag } : null;
+        }
+        if (type !== "transcript")
+            return null;
+        const segmentId = field(raw, "segmentId");
+        const revision = field(raw, "revision");
+        const text = field(raw, "text");
+        const isFinal = field(raw, "isFinal");
+        const detectedLanguage = field(raw, "detectedLanguage");
+        if (typeof segmentId !== "string" || !segmentId || !fits(segmentId, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) ||
+            typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
+            typeof text !== "string" || !fits(text, VOICE_STREAM_MAX_TEXT_BYTES) ||
+            typeof isFinal !== "boolean" ||
+            (detectedLanguage !== undefined &&
+                (typeof detectedLanguage !== "string" || !fits(detectedLanguage, VOICE_STREAM_MAX_LANGUAGE_LENGTH))))
+            return null;
+        return {
+            type, segmentId, revision, text, isFinal,
+            ...(detectedLanguage !== undefined ? { detectedLanguage } : {}), ...tag,
+        };
+    }
+    catch {
+        // Revoked proxies and descriptor traps can throw, even from Array.isArray.
         return null;
-    const value = raw;
-    if (!isValidOptionalId(value.recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
-        return null;
     }
-    const recordingIdField = value.recordingId !== undefined ? { recordingId: value.recordingId } : {};
-    if (value.type === "ready" || value.type === "end") {
-        return { type: value.type, ...recordingIdField };
-    }
-    if (value.type === "error") {
-        return typeof value.code === "string" &&
-            VOICE_ERROR_CODES.includes(value.code)
-            ? { type: "error", code: value.code, ...recordingIdField }
-            : null;
-    }
-    if (value.type !== "transcript" ||
-        typeof value.segmentId !== "string" ||
-        !value.segmentId ||
-        value.segmentId.length > VOICE_STREAM_MAX_SEGMENT_ID_LENGTH ||
-        utf8ByteLength(value.segmentId) > VOICE_STREAM_MAX_SEGMENT_ID_LENGTH ||
-        !Number.isSafeInteger(value.revision) ||
-        value.revision < 0 ||
-        typeof value.text !== "string" ||
-        value.text.length > VOICE_STREAM_MAX_TEXT_BYTES ||
-        utf8ByteLength(value.text) > VOICE_STREAM_MAX_TEXT_BYTES ||
-        typeof value.isFinal !== "boolean") {
-        return null;
-    }
-    if (value.detectedLanguage !== undefined &&
-        (typeof value.detectedLanguage !== "string" ||
-            value.detectedLanguage.length > VOICE_STREAM_MAX_LANGUAGE_LENGTH ||
-            utf8ByteLength(value.detectedLanguage) > VOICE_STREAM_MAX_LANGUAGE_LENGTH)) {
-        return null;
-    }
-    return {
-        type: "transcript",
-        segmentId: value.segmentId,
-        revision: value.revision,
-        text: value.text,
-        isFinal: value.isFinal,
-        ...(typeof value.detectedLanguage === "string"
-            ? { detectedLanguage: value.detectedLanguage }
-            : {}),
-        ...recordingIdField,
-    };
+}
+function tagOf(event) {
+    return Object.hasOwn(event, "recordingId") ? event.recordingId : undefined;
 }
 function buildTranscript(event) {
-    return {
-        text: event.text,
-        isFinal: event.isFinal,
-        ...(event.detectedLanguage !== undefined ? { detectedLanguage: event.detectedLanguage } : {}),
-        ...(event.recordingId !== undefined ? { recordingId: event.recordingId } : {}),
-    };
+    const result = { text: event.text, isFinal: event.isFinal };
+    if (Object.hasOwn(event, "detectedLanguage"))
+        result.detectedLanguage = event.detectedLanguage;
+    if (Object.hasOwn(event, "recordingId"))
+        result.recordingId = event.recordingId;
+    return result;
 }
 export function parseVoiceStreamEvent(raw) {
-    if (typeof raw !== "string" ||
-        raw.length > VOICE_STREAM_MAX_WIRE_BYTES ||
-        utf8ByteLength(raw) > VOICE_STREAM_MAX_WIRE_BYTES) {
+    if (typeof raw !== "string" || !fits(raw, VOICE_STREAM_MAX_WIRE_BYTES))
         return null;
-    }
-    let parsed;
     try {
-        parsed = JSON.parse(raw);
+        return validateVoiceStreamEventObject(JSON.parse(raw));
     }
     catch {
         return null;
     }
-    return validateVoiceStreamEventObject(parsed);
 }
-/**
- * Each server text replaces its segment's provisional text. A final commits once, forever.
- * When `recordingId` is configured, events with a missing or mismatched `recordingId` are ignored
- * so late finals from another recording cannot mutate this reducer.
- */
-export function createVoiceStreamTranscriptReducer(options = {}) {
-    const recordingId = options.recordingId;
-    if (!isValidOptionalId(recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
+function snapshot(raw) {
+    return typeof raw === "string" ? parseVoiceStreamEvent(raw) : validateVoiceStreamEventObject(raw);
+}
+function revisions(recordingId, limit) {
+    if (recordingId !== undefined && !isId(recordingId)) {
         throw new RangeError(`recordingId must be a non-empty string up to ${VOICE_STREAM_MAX_RECORDING_ID_LENGTH} UTF-8 bytes`);
     }
-    const maxSegments = options.maxSegments ?? DEFAULT_MAX_SEGMENTS;
-    assertPositiveSafeInteger(maxSegments, "maxSegments");
-    const onOverflow = options.onOverflow ?? "drop";
+    assertPositiveSafeInteger(limit, "maxSegments");
     const segments = new Map();
-    return (event) => {
-        if (recordingId !== undefined && event.recordingId !== recordingId)
+    return {
+        admit(event, full) {
+            const previous = segments.get(event.segmentId);
+            if (previous?.final || (previous && event.revision <= previous.revision))
+                return "stale-or-duplicate";
+            if (!previous && segments.size >= limit)
+                return "segment-limit";
+            if (full)
+                return "backpressure"; // Retrying this revision remains legal.
+            segments.set(event.segmentId, { revision: event.revision, final: event.isFinal });
             return null;
-        const previous = segments.get(event.segmentId);
-        if (previous?.final || (previous && event.revision <= previous.revision))
-            return null;
-        if (!previous && segments.size >= maxSegments) {
-            if (onOverflow === "throw") {
-                throw new Error("Too many voice transcript segments");
-            }
-            return null;
-        }
-        segments.set(event.segmentId, { revision: event.revision, final: event.isFinal });
-        return buildTranscript(event);
+        },
+        clear: () => segments.clear(),
     };
 }
-/**
- * Bounded voice streaming session with recording isolation, backpressure,
- * single terminal notification, and single device-release callback.
- *
- * `onReleaseDevice` is invoked once on any terminal transition (`end`, `error`,
- * `cancelled`, `revoked`) immediately before `onTerminal`.
- */
+/** A final commits once. Tag shared transports with a fresh ID per recording. */
+export function createVoiceStreamTranscriptReducer(options = {}) {
+    const { recordingId, onOverflow } = options;
+    const ledger = revisions(recordingId, options.maxSegments ?? DEFAULT_MAX_SEGMENTS);
+    return (raw) => {
+        const event = validateVoiceStreamEventObject(raw);
+        if (event?.type !== "transcript" || (recordingId !== undefined && tagOf(event) !== recordingId))
+            return null;
+        const reason = ledger.admit(event, false);
+        if (reason === "segment-limit" && onOverflow === "throw")
+            throw new Error("Too many voice transcript segments");
+        return reason ? null : buildTranscript(event);
+    };
+}
+class EventQueue {
+    limit;
+    slots = [];
+    head = 0;
+    size = 0;
+    constructor(limit) {
+        this.limit = limit;
+    }
+    at(index) {
+        return this.slots[(this.head + index) % this.slots.length];
+    }
+    // The ledger checks capacity before committing each revision.
+    push(event) {
+        if (this.size === this.slots.length) {
+            const next = new Array(Math.min(this.limit, Math.max(8, this.size * 2)));
+            for (let i = 0; i < this.size; i++)
+                next[i] = this.at(i);
+            this.slots = next;
+            this.head = 0;
+        }
+        this.slots[(this.head + this.size) % this.slots.length] = event;
+        this.size++;
+    }
+    read(maxEvents, project, consume = true) {
+        if (maxEvents !== undefined)
+            assertPositiveSafeInteger(maxEvents, "maxEvents");
+        const count = Math.min(maxEvents ?? this.size, this.size);
+        const result = new Array(count);
+        for (let i = 0; i < count; i++) {
+            result[i] = project(this.at(i));
+            if (consume)
+                this.slots[(this.head + i) % this.slots.length] = undefined;
+        }
+        if (consume && count) {
+            this.head = (this.head + count) % this.slots.length;
+            this.size -= count;
+        }
+        return result;
+    }
+    clear() {
+        this.slots = [];
+        this.head = this.size = 0;
+    }
+}
+function rejectionCounts() {
+    return { invalid: 0, terminal: 0, "recording-mismatch": 0, "stale-or-duplicate": 0, "segment-limit": 0, backpressure: 0 };
+}
+/** Bounded single-recording session. Device release precedes terminal notification. */
 export function createVoiceSession(options = {}) {
     const recordingId = options.recordingId;
-    if (!isValidOptionalId(recordingId, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)) {
-        throw new RangeError(`recordingId must be a non-empty string up to ${VOICE_STREAM_MAX_RECORDING_ID_LENGTH} UTF-8 bytes`);
-    }
-    const maxSegments = options.maxSegments ?? DEFAULT_MAX_SEGMENTS;
-    assertPositiveSafeInteger(maxSegments, "maxSegments");
+    const ledger = revisions(recordingId, options.maxSegments ?? DEFAULT_MAX_SEGMENTS);
     const maxBufferedEvents = options.maxBufferedEvents ?? DEFAULT_MAX_BUFFERED_EVENTS;
     assertPositiveSafeInteger(maxBufferedEvents, "maxBufferedEvents");
-    const onTerminal = options.onTerminal;
-    const onReleaseDevice = options.onReleaseDevice;
-    const segments = new Map();
-    const pendingTranscripts = [];
+    const queue = new EventQueue(maxBufferedEvents);
+    let { onTerminal, onReleaseDevice } = options;
     let status = "idle";
     let terminal = null;
-    let deviceReleased = false;
-    let droppedEvents = 0;
+    let releaseStatus = onReleaseDevice ? "pending" : "not-configured";
+    let acceptedEvents = 0;
+    let peakBufferedEvents = 0;
+    const rejections = rejectionCounts();
     function transition(next) {
         if (terminal !== null)
             return { ...terminal };
-        terminal = { ...next };
+        terminal = next;
         status = next.status;
-        deviceReleased = true;
-        if (next.status === "cancelled" || next.status === "revoked") {
-            pendingTranscripts.length = 0;
-        }
+        ledger.clear();
+        if (status === "cancelled" || status === "revoked" || !queue.size)
+            queue.clear();
+        const release = onReleaseDevice;
+        const notify = onTerminal;
+        onReleaseDevice = onTerminal = undefined;
         let releaseError;
-        let hasReleaseError = false;
-        if (onReleaseDevice) {
+        if (release) {
             try {
-                onReleaseDevice({ ...terminal });
+                release({ ...next });
+                releaseStatus = "succeeded";
             }
-            catch (err) {
-                releaseError = err;
-                hasReleaseError = true;
+            catch (error) {
+                releaseStatus = "failed";
+                releaseError = error;
             }
         }
-        if (onTerminal) {
-            try {
-                onTerminal({ ...terminal });
-            }
-            catch (err) {
-                if (!hasReleaseError)
-                    throw err;
-            }
+        try {
+            notify?.({ ...next });
         }
-        if (hasReleaseError)
-            throw releaseError;
-        return { ...terminal };
+        finally {
+            if (releaseStatus === "failed")
+                throw releaseError;
+        }
+        return { ...next };
     }
-    function resolveRecordingField(eventRecordingId) {
-        const id = recordingId ?? eventRecordingId;
-        return id !== undefined ? { recordingId: id } : {};
+    function ignore(reason) {
+        rejections[reason]++;
+        return { status: "ignored", reason };
+    }
+    function drain(limit, project) {
+        const items = queue.read(limit, project);
+        if (terminal && !queue.size)
+            queue.clear();
+        return items;
     }
     return {
-        push(rawOrEvent) {
-            if (terminal !== null) {
-                return { status: "ignored", reason: "terminal" };
+        push(raw) {
+            if (terminal)
+                return ignore("terminal");
+            const event = snapshot(raw);
+            // A proxy descriptor trap may have synchronously revoked this recording.
+            if (terminal)
+                return ignore("terminal");
+            if (!event)
+                return ignore("invalid");
+            const id = tagOf(event);
+            if (recordingId !== undefined && id !== recordingId)
+                return ignore("recording-mismatch");
+            if (event.type === "transcript") {
+                const reason = ledger.admit(event, queue.size >= maxBufferedEvents);
+                if (reason === "backpressure") {
+                    rejections.backpressure++;
+                    return { status: "backpressure", bufferedEvents: queue.size, maxBufferedEvents };
+                }
+                if (reason)
+                    return ignore(reason);
+                queue.push(event);
+                acceptedEvents++;
+                peakBufferedEvents = Math.max(peakBufferedEvents, queue.size);
+                return { status: "accepted", event: { ...event }, transcript: buildTranscript(event) };
             }
-            const event = typeof rawOrEvent === "string"
-                ? parseVoiceStreamEvent(rawOrEvent)
-                : validateVoiceStreamEventObject(rawOrEvent);
-            if (!event) {
-                return { status: "ignored", reason: "invalid" };
-            }
-            if (recordingId !== undefined && event.recordingId !== recordingId) {
-                return { status: "ignored", reason: "recording-mismatch" };
-            }
-            if (event.type === "ready") {
-                if (status === "idle")
-                    status = "ready";
-                return { status: "accepted", event };
-            }
-            if (event.type === "end") {
-                transition({ status: "end", ...resolveRecordingField(event.recordingId) });
-                return { status: "accepted", event };
-            }
-            if (event.type === "error") {
-                transition({
-                    status: "error",
-                    code: event.code,
-                    ...resolveRecordingField(event.recordingId),
-                });
-                return { status: "accepted", event };
-            }
-            const previous = segments.get(event.segmentId);
-            if (previous?.final || (previous && event.revision <= previous.revision)) {
-                return { status: "ignored", reason: "stale-or-duplicate" };
-            }
-            if (!previous && segments.size >= maxSegments) {
-                return { status: "ignored", reason: "segment-limit" };
-            }
-            if (pendingTranscripts.length >= maxBufferedEvents) {
-                droppedEvents += 1;
-                return {
-                    status: "backpressure",
-                    bufferedEvents: pendingTranscripts.length,
-                    maxBufferedEvents,
-                };
-            }
-            segments.set(event.segmentId, { revision: event.revision, final: event.isFinal });
-            const transcript = buildTranscript(event);
-            pendingTranscripts.push(transcript);
-            return { status: "accepted", event, transcript: { ...transcript } };
+            acceptedEvents++;
+            const tag = id !== undefined ? { recordingId: id } : {};
+            if (event.type === "ready")
+                status = "ready";
+            else if (event.type === "end")
+                transition({ status: "end", ...tag });
+            else
+                transition({ status: "error", code: event.code, ...tag });
+            return { status: "accepted", event };
         },
-        drain(maxEvents) {
-            if (maxEvents !== undefined) {
-                assertPositiveSafeInteger(maxEvents, "maxEvents");
-                return pendingTranscripts.splice(0, maxEvents).map((item) => ({ ...item }));
-            }
-            const items = pendingTranscripts.map((item) => ({ ...item }));
-            pendingTranscripts.length = 0;
-            return items;
-        },
-        cancel(reason) {
-            return transition({
-                status: "cancelled",
-                ...(reason !== undefined ? { reason } : {}),
-                ...(recordingId !== undefined ? { recordingId } : {}),
+        drain: (limit) => drain(limit, buildTranscript),
+        drainEvents: (limit) => drain(limit, (event) => event),
+        cancel: (reason) => transition({
+            status: "cancelled", ...(reason !== undefined ? { reason } : {}),
+            ...(recordingId !== undefined ? { recordingId } : {}),
+        }),
+        revoke: (reason = "permission-revoked") => transition({
+            status: "revoked", reason, ...(recordingId !== undefined ? { recordingId } : {}),
+        }),
+        stats: () => ({
+            status, acceptedEvents, bufferedEvents: queue.size, peakBufferedEvents,
+            rejections: { ...rejections }, releaseStatus,
+        }),
+        state: () => ({
+            ...(recordingId !== undefined ? { recordingId } : {}),
+            status, terminal: terminal ? { ...terminal } : null,
+            deviceReleased: terminal !== null, bufferedEvents: queue.size,
+            droppedEvents: rejections.backpressure, transcripts: queue.read(undefined, buildTranscript, false),
+        }),
+    };
+}
+/** Only active IDs are retained. Hosts must never recycle a recording ID. */
+export function createRecordingRouter(options = {}) {
+    const { maxRecordings = 256, maxSegments = DEFAULT_MAX_SEGMENTS, maxBufferedEvents = DEFAULT_MAX_BUFFERED_EVENTS } = options;
+    assertPositiveSafeInteger(maxRecordings, "maxRecordings");
+    assertPositiveSafeInteger(maxSegments, "maxSegments");
+    assertPositiveSafeInteger(maxBufferedEvents, "maxBufferedEvents");
+    const sessions = new Map();
+    const rejections = rejectionCounts();
+    let peakActive = 0;
+    let routedEvents = 0;
+    let terminated = 0;
+    let releaseFailures = 0;
+    return {
+        register(recordingId, overrides = {}) {
+            const { onReleaseDevice, onTerminal, maxSegments: segments, maxBufferedEvents: capacity } = overrides;
+            if (!isId(recordingId))
+                throw new RangeError("Invalid recordingId");
+            if (sessions.has(recordingId))
+                throw new Error("Recording already active");
+            if (sessions.size >= maxRecordings)
+                throw new RangeError("Too many active recordings");
+            const session = createVoiceSession({
+                recordingId, maxSegments: segments ?? maxSegments, maxBufferedEvents: capacity ?? maxBufferedEvents,
+                onReleaseDevice(event) {
+                    sessions.delete(recordingId);
+                    terminated++;
+                    try {
+                        onReleaseDevice?.(event);
+                    }
+                    catch (error) {
+                        releaseFailures++;
+                        throw error;
+                    }
+                },
+                onTerminal,
             });
+            sessions.set(recordingId, session);
+            peakActive = Math.max(peakActive, sessions.size);
+            return session;
         },
-        revoke(reason = "permission-revoked") {
-            return transition({
-                status: "revoked",
-                reason,
-                ...(recordingId !== undefined ? { recordingId } : {}),
-            });
+        push(raw) {
+            const event = snapshot(raw);
+            const id = event && tagOf(event);
+            const session = id && sessions.get(id);
+            if (!session) {
+                const reason = event ? "recording-mismatch" : "invalid";
+                rejections[reason]++;
+                return { status: "ignored", reason };
+            }
+            routedEvents++;
+            const result = session.push(event);
+            if (result.status === "ignored")
+                rejections[result.reason]++;
+            if (result.status === "backpressure")
+                rejections.backpressure++;
+            return result;
         },
-        state() {
-            return {
-                ...(recordingId !== undefined ? { recordingId } : {}),
-                status,
-                terminal: terminal ? { ...terminal } : null,
-                deviceReleased,
-                bufferedEvents: pendingTranscripts.length,
-                droppedEvents,
-                transcripts: pendingTranscripts.map((item) => ({ ...item })),
-            };
-        },
+        stats: () => ({
+            activeRecordings: sessions.size, peakActive, terminated, releaseFailures, routedEvents,
+            rejections: { ...rejections },
+        }),
     };
 }

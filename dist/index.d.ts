@@ -94,17 +94,46 @@ export declare const VOICE_STREAM_MAX_LANGUAGE_LENGTH = 64;
 export declare const DEFAULT_MAX_SEGMENTS = 4096;
 export declare const DEFAULT_MAX_BUFFERED_EVENTS = 256;
 export declare function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null;
-/**
- * Each server text replaces its segment's provisional text. A final commits once, forever.
- * When `recordingId` is configured, events with a missing or mismatched `recordingId` are ignored
- * so late finals from another recording cannot mutate this reducer.
- */
+/** A final commits once. Tag shared transports with a fresh ID per recording. */
 export declare function createVoiceStreamTranscriptReducer(options?: VoiceStreamTranscriptReducerOptions): VoiceStreamTranscriptReducer;
-/**
- * Bounded voice streaming session with recording isolation, backpressure,
- * single terminal notification, and single device-release callback.
- *
- * `onReleaseDevice` is invoked once on any terminal transition (`end`, `error`,
- * `cancelled`, `revoked`) immediately before `onTerminal`.
- */
-export declare function createVoiceSession(options?: VoiceSessionOptions): VoiceSession;
+type IgnoredReason = Extract<VoiceSessionPushResult, {
+    status: "ignored";
+}>["reason"];
+export type VoiceSessionStats = {
+    status: VoiceSessionStatus;
+    acceptedEvents: number;
+    bufferedEvents: number;
+    peakBufferedEvents: number;
+    rejections: Record<IgnoredReason | "backpressure", number>;
+    releaseStatus: "pending" | "not-configured" | "succeeded" | "failed";
+};
+export type BufferedVoiceSession = VoiceSession & {
+    drainEvents(maxEvents?: number): VoiceTranscriptEvent[];
+    stats(): VoiceSessionStats;
+};
+/** Bounded single-recording session. Device release precedes terminal notification. */
+export declare function createVoiceSession(options?: VoiceSessionOptions): BufferedVoiceSession;
+export type RecordingRouterOptions = Pick<VoiceSessionOptions, "maxSegments" | "maxBufferedEvents"> & {
+    maxRecordings?: number;
+};
+/** Only active IDs are retained. Hosts must never recycle a recording ID. */
+export declare function createRecordingRouter(options?: RecordingRouterOptions): {
+    register(recordingId: string, overrides?: Omit<VoiceSessionOptions, "recordingId">): BufferedVoiceSession;
+    push(raw: unknown): VoiceSessionPushResult;
+    stats: () => {
+        activeRecordings: number;
+        peakActive: number;
+        terminated: number;
+        releaseFailures: number;
+        routedEvents: number;
+        rejections: {
+            invalid: number;
+            terminal: number;
+            "recording-mismatch": number;
+            "stale-or-duplicate": number;
+            "segment-limit": number;
+            backpressure: number;
+        };
+    };
+};
+export {};

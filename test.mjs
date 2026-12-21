@@ -8,6 +8,7 @@ import {
   parseVoiceStreamEvent,
   createVoiceStreamTranscriptReducer,
   createVoiceSession,
+  createRecordingRouter,
 } from "./dist/index.js"
 
 const encoder = new TextEncoder()
@@ -676,4 +677,148 @@ test("session validates object inputs, options, and returns defensive state snap
   snap.transcripts[0].text = "mutated"
   assert.equal(session.state().transcripts[0].text, "immutable")
   assert.throws(() => session.drain(0), RangeError)
+})
+
+const revisionEvent = (revision, extra = {}) => ({
+  type: "transcript", segmentId: "s", revision, text: String(revision), isFinal: false, ...extra,
+})
+
+test("snapshots own data fields only and rechecks revocation after descriptor traps", () => {
+  let calls = 0
+  const session = createVoiceSession()
+  for (const key of ["type", "text", "isFinal", "revision", "recordingId", "segmentId", "detectedLanguage"]) {
+    const event = Object.defineProperty(revisionEvent(0), key, {
+      get() { calls++; session.revoke(); throw Error("must not run") },
+    })
+    assert.equal(session.push(event).reason, "invalid")
+  }
+  assert.equal(calls, 0)
+  assert.equal(session.push(Object.create(revisionEvent(0))).reason, "invalid")
+  const revoked = Proxy.revocable({}, {})
+  revoked.revoke()
+  assert.equal(session.push(revoked.proxy).reason, "invalid")
+  assert.equal(session.push(new Proxy({}, { getOwnPropertyDescriptor() { throw Error() } })).reason, "invalid")
+  const seen = new Set()
+  const proxy = new Proxy(revisionEvent(0), {
+    getOwnPropertyDescriptor(target, key) {
+      assert.ok(!seen.has(key))
+      seen.add(key)
+      if (key === "text") session.revoke()
+      return Reflect.getOwnPropertyDescriptor(target, key)
+    },
+  })
+  assert.equal(session.push(proxy).reason, "terminal")
+  assert.equal(seen.size, 7)
+  assert.deepEqual(session.drainEvents(), [])
+  assert.equal(session.stats().acceptedEvents, 0)
+})
+
+test("reducer and session reject poisoned revisions and use exact encoder bounds", () => {
+  const reduce = createVoiceStreamTranscriptReducer()
+  const session = createVoiceSession()
+  for (const revision of [Infinity, NaN, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(reduce(revisionEvent(revision)), null)
+    assert.equal(session.push(revisionEvent(revision)).reason, "invalid")
+  }
+  assert.equal(reduce(revisionEvent(0)).text, "0")
+  for (const tail of ["\ud800", "\udfff", "😀", "界", "ß"]) {
+    const text = "a".repeat(VOICE_STREAM_MAX_TEXT_BYTES - encoder.encode(tail).length) + tail
+    assert.equal(session.push(revisionEvent(1, { text: text + "a" })).reason, "invalid")
+    assert.equal(parseVoiceStreamEvent(JSON.stringify(revisionEvent(1, { text }))).text, text)
+  }
+})
+
+test("ring wraps, grows under a non-power-of-two cap, and transfers unaliased events", () => {
+  const session = createVoiceSession({ maxBufferedEvents: 17 })
+  const events = Array.from({ length: 22 }, (_, i) => revisionEvent(i, { recordingId: "r", detectedLanguage: "" }))
+  for (const event of events.slice(0, 8)) {
+    const result = session.push(event)
+    result.event.text = result.transcript.text = "bad"
+  }
+  assert.deepEqual(session.drainEvents(4), events.slice(0, 4))
+  for (const event of events.slice(8)) session.push(event)
+  const stats = session.stats()
+  assert.equal(stats.peakBufferedEvents, 17)
+  assert.equal(stats.rejections.backpressure, 1)
+  stats.rejections.backpressure = 0
+  assert.equal(session.stats().rejections.backpressure, 1)
+  assert.equal(session.drain(1)[0].text, "4")
+  assert.equal(session.push(events[21]).status, "accepted")
+  session.push({ type: "error", code: "aborted" })
+  assert.throws(() => session.drainEvents(0), RangeError)
+  assert.deepEqual(session.drainEvents(), events.slice(5))
+  assert.deepEqual(session.drain(), [])
+})
+
+test("router isolates active sessions and unregisters before reentrant release", () => {
+  const router = createRecordingRouter({ maxRecordings: 2, maxBufferedEvents: 1 })
+  const a = router.register("A", { onReleaseDevice() {
+    assert.equal(router.push({ type: "end", recordingId: "A" }).reason, "recording-mismatch")
+  } })
+  assert.throws(() => router.register("A"))
+  const b = router.register("B")
+  assert.throws(() => router.register("C"))
+  assert.equal(router.push(revisionEvent(1)).reason, "recording-mismatch")
+  assert.equal(router.push("bad").reason, "invalid")
+  const event = revisionEvent(0, { text: "private", recordingId: "A" })
+  assert.equal(router.push(JSON.stringify(event)).status, "accepted")
+  assert.equal(router.push({ ...event, revision: 1 }).status, "backpressure")
+  router.push({ type: "end", recordingId: "A" })
+  assert.deepEqual(a.drainEvents(), [event])
+  assert.deepEqual(b.drain(), [])
+  assert.equal(router.stats().activeRecordings, 1)
+  assert.doesNotMatch(JSON.stringify([a.stats(), router.stats()]), /private/)
+  b.revoke()
+  assert.equal(router.stats().activeRecordings, 0)
+})
+
+test("100k revisions across 4096 segments, retry pressure and drain 65536 singly", () => {
+  const session = createVoiceSession({ maxBufferedEvents: 65536 })
+  let next = 0
+  function take() { assert.equal(session.drain(1)[0].text, String(next++)) }
+  for (let i = 0; i < 106496; i++) {
+    const event = revisionEvent(i, { segmentId: String(i % 4096), isFinal: i >= 102400 })
+    if (session.push(event).status === "backpressure") {
+      take()
+      assert.equal(session.push(event).status, "accepted")
+    }
+    if (event.isFinal) assert.equal(session.push(event).reason, "stale-or-duplicate")
+  }
+  assert.equal(session.stats().bufferedEvents, 65536)
+  while (next < 106496) take()
+  assert.equal(session.stats().bufferedEvents, 0)
+})
+
+test("10000 recordings with seeded callback faults, reentrant teardown and late finals", () => {
+  const router = createRecordingRouter()
+  let seed = 42, released = 0, notified = 0, failures = 0
+  for (let i = 0; i < 10000; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    const id = String(i)
+    const session = router.register(id, {
+      onReleaseDevice() {
+        released++
+        session.revoke()
+        if (seed & 4) { failures++; throw Error("release") }
+      },
+      onTerminal() {
+        notified++
+        session.cancel()
+        if (seed & 8) throw Error("terminal")
+      },
+    })
+    assert.equal(router.push(revisionEvent(1, { recordingId: String(i - 1), isFinal: true })).reason, "recording-mismatch")
+    assert.equal(router.push(revisionEvent(0, { recordingId: id })).status, "accepted")
+    const stop = [() => session.cancel(), () => session.revoke(),
+      () => router.push({ type: "end", recordingId: id }),
+      () => router.push({ type: "error", code: "unknown", recordingId: id })][seed & 3]
+    if (seed & 12) assert.throws(stop, seed & 4 ? /release/ : /terminal/)
+    else stop()
+    assert.equal(session.stats().releaseStatus, seed & 4 ? "failed" : "succeeded")
+    assert.equal(session.drain().length, (seed & 2) ? 1 : 0)
+    assert.equal(router.stats().activeRecordings, 0)
+  }
+  assert.equal(router.stats().releaseFailures, failures)
+  assert.equal(released, 10000)
+  assert.equal(notified, 10000)
 })
