@@ -1,4 +1,10 @@
+import asyncio
+import gc
+import hashlib
 import json
+import random
+import tracemalloc
+import weakref
 import os
 from pathlib import Path
 import struct
@@ -93,6 +99,38 @@ class Tests(unittest.TestCase):
         body = b"WAVE" + extra_chunk + fmt_chunk + data_chunk
         header = struct.pack("<4sI", b"RIFF", len(body)) + body
         self.wav.write_bytes(header)
+
+    def test_strict_riff_and_raw_fmt_fields_before_startup(self):
+        self.write_raw_wav(b"ab")
+        good = self.wav.read_bytes()
+        for offset, code, value in [(4, "I", len(good) - 10), (20, "H", 3), (28, "I", 16000),
+                                     (32, "H", 1), (34, "H", 12), (34, "H", 15)]:
+            bad = bytearray(good)
+            struct.pack_into("<" + code, bad, offset, value)
+            self.wav.write_bytes(bad)
+            with self.assertRaises(InvalidAudioError):
+                transcribe(self.wav, self.engine)
+        for extra in (b"JUNK" + struct.pack("<I", 3) + b"abc", b"JUNK" + bytes(4), b"data" + bytes(4)):
+            if extra == b"JUNK" + bytes(4):
+                extra *= 1024
+            bad = bytearray(good + extra)
+            struct.pack_into("<I", bad, 4, len(bad) - 8)
+            self.wav.write_bytes(bad)
+            with self.assertRaises(InvalidAudioError):
+                transcribe(self.wav, self.engine)
+        self.assertEqual(self.engine.start_calls, 0)
+
+    def test_extensible_pcm_checks_valid_bits_and_subtype(self):
+        for valid_bits, subtype in [(16, 1), (12, 1), (16, 3)]:
+            fmt = struct.pack("<4sIHHIIHHHHII", b"fmt ", 40, 65534, 1, 16000, 32000, 2, 16,
+                              22, valid_bits, 4, subtype) + bytes.fromhex("00001000800000aa00389b71")
+            body = b"WAVE" + fmt + struct.pack("<4sI", b"data", 2) + b"ab"
+            self.wav.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+            if valid_bits == 16 and subtype == 1:
+                self.assertEqual(transcribe(self.wav, self.engine), "hello")
+            else:
+                with self.assertRaises(InvalidAudioError):
+                    transcribe(self.wav, self.engine)
 
     # --- Existing backward-compatibility tests ---
 
@@ -848,6 +886,249 @@ class DecodeSessionTests(unittest.TestCase):
         self.assertEqual(len(terminals), 1)
         self.assertEqual(terminals[0].status, "error")
         self.assertIs(terminals[0].error, hyp_err)
+
+
+class StreamingTests(unittest.TestCase):
+    def test_baseexception_teardown_unprintable_and_primary_identity(self):
+        class Unprintable(BaseException):
+            def __str__(self):
+                raise KeyboardInterrupt()
+
+            def add_note(self, note):
+                raise RuntimeError()
+
+        for failure in [KeyboardInterrupt(), asyncio.CancelledError(), Unprintable()]:
+            for mode in ("finish", "cancel", "revoke", "process"):
+                releases, terminals = [], []
+
+                def release():
+                    releases.append(1)
+                    raise SystemExit()
+
+                def terminal(outcome):
+                    terminals.append(outcome)
+                    raise Unprintable()
+
+                engine = (Fake(fail_process=failure, fail_end=KeyboardInterrupt()) if mode == "process"
+                          else Fake(fail_end=failure))
+                session = DecodeSession(engine, on_release=release, on_terminal=terminal)
+                session.feed(b"ab")
+                with self.assertRaises(type(failure)) as ctx:
+                    (session.drain if mode == "process" else getattr(session, mode))()
+                self.assertIs(ctx.exception, failure)
+                self.assertIs(terminals[0].error, failure)
+                self.assertEqual(session.stats()["release_status"], "failed")
+                session.close()
+                self.assertEqual((engine.end_calls, len(releases), len(terminals)), (1, 1, 1))
+                session.discard_error()
+                self.assertIsNone(session.outcome.error)
+                self.assertIs(terminals[0].error, failure)
+
+    def test_decode_preserves_primary_on_interrupt(self):
+        primary = ValueError("engine")
+        with self.assertRaises(ValueError) as ctx:
+            decode([b"ab"], Fake(fail_process=primary, fail_end=KeyboardInterrupt()))
+        self.assertIs(ctx.exception, primary)
+
+    def test_validate_size_before_copy_and_released_memoryview(self):
+        oversized = bytearray(4 * 1024 * 1024)
+        view = memoryview(oversized).cast("I")
+        session = DecodeSession(Fake(), max_buffered_bytes=len(view))
+        tracemalloc.start()
+        try:
+            self.assertFalse(session.feed(view))
+            with self.assertRaises(InvalidAudioError):
+                decode([view], Fake(), max_bytes=len(view))
+            self.assertLess(tracemalloc.get_traced_memory()[1], 100_000)
+        finally:
+            tracemalloc.stop()
+        self.assertFalse(session.closed)
+        view.release()
+        with self.assertRaises(InvalidAudioError):
+            session.feed(view)
+        self.assertEqual(session.outcome.status, "error")
+        self.assertEqual(session.stats()["invalid_chunks"], 1)
+        with self.assertRaises(InvalidAudioError):
+            decode([view], Fake())
+
+    def test_view_protocol_zero_copy_and_queue_snapshot(self):
+        views, originals = [], []
+
+        class Borrower(Fake):
+            def process_view(self, view):
+                views.append(view)
+                originals.append(view.obj)
+                self.data.extend(view)
+
+        engine = Borrower()
+        original = bytes(range(20))
+        mutable = bytearray(b"abcd")
+        session = DecodeSession(engine)
+        session.feed(original)
+        session.feed(memoryview(mutable)[::2])
+        mutable.clear()
+        session.finish()
+        self.assertIs(originals[0], original)
+        self.assertEqual(engine.data, original + b"ac")
+        decode([original], Borrower())
+        self.assertIs(originals[-1], original)
+        for view in views:
+            with self.assertRaises(ValueError):
+                view.tobytes()
+
+    def test_watermark_cycles_byte_pressure_and_lifetime_limit(self):
+        marks = []
+        engine = Fake()
+        session = DecodeSession(engine, max_buffered_bytes=6, high_water_bytes=4,
+                                low_water_bytes=2, max_bytes=10,
+                                on_high_water=lambda n: marks.append(("high", n)),
+                                on_low_water=lambda n: marks.append(("low", n)))
+        for part in [b"ab", b"cd", b"ef"]:
+            self.assertTrue(session.feed(part))
+        self.assertFalse(session.feed(b"g"))
+        self.assertEqual(session.buffered_bytes, 6)
+        session.drain(2)
+        self.assertTrue(session.feed(b"gh"))
+        session.drain()
+        self.assertEqual(marks, [("high", 4), ("low", 2)] * 2)
+        self.assertEqual(session.stats()["peak_buffered_bytes"], 6)
+        self.assertEqual(session.stats()["dropped_chunks"], 1)
+        with self.assertRaises(InvalidAudioError):
+            session.feed(b"ijk")
+        self.assertEqual(engine.data, b"abcdefgh")
+        self.assertEqual(session.buffered_bytes, 0)
+        self.assertEqual(session.outcome.status, "error")
+
+    def test_invalid_options_and_watermark_failure(self):
+        for kwargs in [dict(frame_bytes=1), dict(frame_bytes=True), dict(max_buffered_bytes=0),
+                       dict(max_buffered_bytes=2, high_water_bytes=3), dict(low_water_bytes=1),
+                       dict(high_water_bytes=2, low_water_bytes=2)]:
+            with self.assertRaises(ValueError):
+                DecodeSession(Fake(), **kwargs)
+
+        def broken(n):
+            session.revoke()
+            raise KeyboardInterrupt()
+
+        engine = Fake()
+        session = DecodeSession(engine, max_buffered_bytes=2, on_low_water=broken)
+        self.assertTrue(session.feed(b"ab"))
+        with self.assertRaises(KeyboardInterrupt):
+            session.drain()
+        self.assertEqual(session.outcome.status, "error")
+        self.assertEqual(engine.end_calls, 1)
+
+    def test_framing_partial_drains_and_odd_carry(self):
+        for frame_bytes in (0, 2, 10, 640):
+            engine = Fake()
+            session = DecodeSession(engine, frame_bytes=frame_bytes)
+            chunks = [b"a", b"bc", b"defgh", b"ijk", b"l", b"m" * 640]
+            for chunk in chunks:
+                self.assertTrue(session.feed(chunk))
+            self.assertEqual(session.drain(2), 2)
+            self.assertEqual(engine.data, b"ab")
+            self.assertEqual(session.drain(1), 1)
+            self.assertEqual(engine.data, b"abcdefgh")
+            self.assertEqual(session.finish(), "hello")
+            self.assertEqual(engine.data, b"".join(chunks))
+        session = DecodeSession(Fake(), frame_bytes=640)
+        for _ in range(40):
+            session.feed(bytes(32))
+        session.finish()
+        self.assertEqual(session.stats()["process_calls"], 2)
+
+    def test_terminal_releases_references(self):
+        class Callback:
+            def __call__(self, *args): pass
+
+        for fail in [False, True]:
+            engine = Fake(fail_process=RuntimeError("secret") if fail else None, hyp_text="secret")
+            callback = Callback()
+            refs = [weakref.ref(engine), weakref.ref(callback)]
+            session = DecodeSession(engine, on_terminal=callback, on_release=callback,
+                                    max_buffered_bytes=4, on_high_water=callback, on_low_water=callback)
+            session.feed(b"ab")
+            try:
+                session.finish()
+            except RuntimeError:
+                session.discard_error()
+            del engine, callback
+            gc.collect()
+            self.assertEqual([ref() for ref in refs], [None, None])
+            self.assertNotIn("secret", str(session.stats()))
+
+    def test_stream_odd_chunks_under_bounded_memory(self):
+        actual, expected = hashlib.sha256(), hashlib.sha256()
+
+        class Counter(Fake):
+            def process_raw(self, data, no_search, full_utt):
+                actual.update(data)
+
+        session = DecodeSession(Counter(), max_bytes=None, max_buffered_bytes=65536, frame_bytes=640)
+        chunks = (bytes(i % 251 for i in range(319)), bytes(i % 253 for i in range(321)))
+        count = int(os.environ.get("VOICE_STRESS_PAIRS", "16384"))
+        tracemalloc.start()
+        try:
+            for _ in range(count):
+                for chunk in chunks:
+                    expected.update(chunk)
+                    if not session.feed(chunk):
+                        session.drain()
+                        self.assertTrue(session.feed(chunk))
+            session.finish()
+            self.assertLess(tracemalloc.get_traced_memory()[1], 2 * 1024 * 1024)
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(expected.digest(), actual.digest())
+        self.assertEqual(session.bytes_processed, count * 640)
+        self.assertLessEqual(session.stats()["peak_buffered_bytes"], 65536)
+
+    def test_seeded_reentrancy_and_faults_10000_sessions(self):
+        rng = random.Random(1234)
+        test = self
+
+        class Reentrant(Fake):
+            def process_raw(self, data, no_search, full_utt):
+                test.assertEqual(session.finish(), "")
+                test.assertEqual(session.drain(), 0)
+                test.assertFalse(session.feed(b"zz"))
+                if mode == 1:
+                    session.cancel()
+                elif mode == 2:
+                    session.revoke()
+                test.assertFalse(self.ended)
+                super().process_raw(data, no_search, full_utt)
+
+        def release():
+            released.append(1)
+            session.close()
+            if release_fault:
+                raise RuntimeError("release")
+
+        def notify(outcome):
+            terminals.append(outcome)
+            session.finish()
+            if notify_fault:
+                raise RuntimeError("notify")
+
+        for _ in range(int(os.environ.get("VOICE_STRESS_SESSIONS", "10000"))):
+            mode = rng.randrange(3)
+            process_fault, release_fault, notify_fault = [rng.randrange(2) for _ in range(3)]
+            engine = Reentrant(fail_process=RuntimeError("process") if process_fault else None)
+            released, terminals = [], []
+            session = DecodeSession(engine, on_release=release, on_terminal=notify)
+            session.feed(b"ab")
+            session.feed(b"cd")
+            if process_fault or release_fault or notify_fault:
+                with self.assertRaisesRegex(RuntimeError, "process" if process_fault else "release" if release_fault else "notify"):
+                    session.finish()
+            else:
+                session.finish()
+            session.cancel()
+            self.assertEqual((engine.end_calls, len(released), len(terminals)), (1, 1, 1))
+            self.assertEqual(session.outcome.bytes_processed, 0 if process_fault else 2 if mode else 4)
+            self.assertEqual(session.outcome.status, "error" if process_fault or (release_fault and not mode)
+                             else ("completed", "cancelled", "revoked")[mode])
 
 
 if __name__ == "__main__":
