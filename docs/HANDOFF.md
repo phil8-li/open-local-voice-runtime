@@ -1,6 +1,6 @@
 # Open Local Voice Runtime handoff
 
-The offline Python decoder (`local_voice.py`) and the TypeScript event parser/session runtime (`src/index.ts`) are independent. Call `parseVoiceStreamEvent` on wire text, `createVoiceStreamTranscriptReducer` for single-recording revision merging, or `createVoiceSession` for recording-isolated sessions with backpressure, single device release, and single terminal notification.
+The offline Python decoder (`local_voice.py`) and the TypeScript event parser/session runtime (`src/index.ts`) are independent. Call `parseVoiceStreamEvent` on wire text, `createVoiceStreamTranscriptReducer({ recordingId })` for single-recording revision merging, or `createVoiceSession({ recordingId })` for recording-isolated sessions with backpressure, single device release, and single terminal notification. Cross-recording isolation on a shared transport requires configuring unique `recordingId` values per recording (and tagging wire events with that `recordingId`); omitting `recordingId` preserves legacy single-stream behavior.
 
 ## Start here
 
@@ -10,16 +10,17 @@ User outcome: a speaker cancels dictation and starts again. A late final from th
 
 ## Latest verification record
 
-- **Branch / base commit**: `agent/open-local-voice-runtime` (built on `3b12e48`)
+- **Branch**: `agent/open-local-voice-runtime`
+- **Verified implementation commit**: `840a846767c2b56c468c045a280ba5cfeb94ba5d` (built on `3b12e48`)
 - **Operating system**: Linux x86_64 (`Debian`, kernel `7.1.6-1rodete1-amd64`)
 - **Toolchains**: Node `v24.23.0`, npm `11.21.3`, TypeScript `5.9.3`, Python `3.13.18` (stdlib only — no `pip`/`setuptools`/`pocketsphinx` installed on host)
 - **Commands executed & results**:
   - `npm run typecheck` — passed (0 errors)
   - `npm test` (`tsc && node --test test.mjs`) — 11 / 11 tests passed (up from 2)
-  - `python3 -m unittest -v` (`test_voice.py` + `test_bench_wer_cer.py`) — 47 / 47 tests passed (up from 5)
+  - `python3 -m unittest -v` (`test_voice.py` + `test_bench_wer_cer.py`) — 51 / 51 tests passed (up from 5: 43 in `test_voice.py` + 8 in `test_bench_wer_cer.py`)
   - `python3 local_voice.py --help` — passed (exit 0)
   - `python3 bench_wer_cer.py` — passed; synthetic 60 s / 1.92 MB clip: `transcribe` `~1.2 ms`, `decode` `~1.6 ms` (`>1,100 MB/s`), `DecodeSession` `~3.6 ms`, peak Python allocation `~4.3 MiB`, process max RSS (`VmHWM`) `~21 MiB`
-  - `npm pack --dry-run` + clean `/tmp` tarball install & public export smoke test (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`) — passed
+  - `npm pack --dry-run` + clean `/tmp` tarball install & public export smoke test (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer({ recordingId })`, `createVoiceSession({ recordingId })`) — passed
   - Clean `/tmp` standalone `local_voice.py` import & CLI `--help` smoke test + `tomllib` validation of `pyproject.toml` — passed
   - `test -z "$(git status --porcelain -- dist)"` after fresh `npm run build` — verified `dist/` matches compiled `src/index.ts`
 
