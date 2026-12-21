@@ -10,10 +10,10 @@ User outcome: a speaker cancels dictation and starts again. A late final from th
 
 ## Latest verification record
 
-Implementation `9b9353d` compared to `f3bc3ce` on Linux x86_64, Node 24.23.0, npm 11.21.3, TypeScript 5.9.3, Python 3.13.18. No new runtime dependencies.
+Implementation `09bd037` compared to `f3bc3ce` on Linux x86_64, Node 24.23.0, npm 11.21.3, TypeScript 5.9.3, Python 3.13.18. No new runtime dependencies.
 
 - `npm run build && npm run typecheck && npm test` — 17/17 Node tests (previously 11); fresh `git diff --exit-code dist/` clean. A forced-GC check found release/notification callbacks and the router collectible with terminated session handles still live.
-- `python3 -m unittest -v` — 67/67 Python tests (previously 51). Extended run passed 100,000 seeded lifecycles and 1,677,722 pairs of 319/321-byte chunks (over 1 GiB), identical stream digest, 64 KiB queue budget and under 2 MiB incremental traced peak.
+- `python3 -m unittest -v` — 68/68 Python tests (previously 51), including legacy non-callable view flags and dynamic mocks. Only explicitly declared callable view hooks are selected; hosts must implement these synchronously. Extended run passed 100,000 seeded lifecycles and 1,677,722 pairs of 319/321-byte chunks (over 1 GiB), identical stream digest, 64 KiB queue budget and under 2 MiB incremental traced peak.
 - `npm pack --dry-run`, tarball install in an empty directory, strict TypeScript consumer (`--exactOptionalPropertyTypes --noUncheckedIndexedAccess`), and ESM invocation of all four public factories/parser passed. Standalone Python import, CLI help and TOML script mapping passed. CI YAML and shell syntax checked locally.
 
 ### Synthetic measurements, not acoustic performance
@@ -24,11 +24,11 @@ Implementation `9b9353d` compared to `f3bc3ce` on Linux x86_64, Node 24.23.0, np
 | --- | ---: | ---: | --- |
 | Queue 65,536 64-byte revisions | 155.489 ms | 29.552 ms | Admission only |
 | Drain that queue one event at a time | 7,085.120 ms | 5.829 ms | 1,215.45×; 9,250 → 11,242,655 events/s |
-| 4,096-token exact alignment, eight substitutions | 6,571.553 ms | 15.033 ms | 437.14×; identical S/D/I |
+| 4,096-token exact alignment, eight substitutions | 6,015.518 ms | 11.523 ms | 522.07×; identical S/D/I |
 | 300 s PCM in 32-byte chunks; drain every 40 | 300,000 calls | 15,000 calls | 20× fewer engine calls with 640-byte frames |
-| Same PCM, digest-counting stub | 294.375 ms | 344.135 ms | **0.86×**, slower; batching does not guarantee lower wall time |
+| Same PCM, digest-counting stub | 266.265 ms | 294.708 ms | **0.90×**, slower; batching does not guarantee lower wall time |
 
-The FIFO stores full event metadata: forced-GC queued heap delta grew from 4,289,728 to 5,780,520 bytes excluding input strings. With 4,096 segments and 256 events buffered, 1/2/4/8 million replays took 477/1,078/2,018/4,119 ms with 280 bytes net observed post-GC growth after warmup. Python process high-water RSS was 27,688 KiB including stress; separate traced peaks on 60 seconds were 1,880.3 KiB whole WAV, 10.2 KiB chunked decode, 212.3 KiB buffered session.
+The FIFO stores full event metadata: forced-GC queued heap delta grew from 4,289,728 to 5,780,520 bytes excluding input strings. With 4,096 segments and 256 events buffered, 1/2/4/8 million replays took 477/1,078/2,018/4,119 ms with 280 bytes net observed post-GC growth after warmup. Python process high-water RSS was 27,828 KiB including stress; separate traced peaks on 60 seconds were 1,880.3 KiB whole WAV, 10.2 KiB chunked decode, 212.3 KiB buffered session.
 
 ## Integration cautions and outstanding checks
 
