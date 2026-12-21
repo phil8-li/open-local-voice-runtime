@@ -1,7 +1,19 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { parseVoiceStreamEvent, createVoiceStreamTranscriptReducer } from "./dist/index.js"
+import {
+  DEFAULT_MAX_SEGMENTS,
+  VOICE_STREAM_MAX_TEXT_BYTES,
+  VOICE_STREAM_MAX_WIRE_BYTES,
+  parseVoiceStreamEvent,
+  createVoiceStreamTranscriptReducer,
+  createVoiceSession,
+} from "./dist/index.js"
+
+const encoder = new TextEncoder()
+
+// --- Existing backward-compatibility tests ---
+
 test("interim revisions replace text and a segment closes once", () => {
   const reduce = createVoiceStreamTranscriptReducer()
   const send = (revision, isFinal = false, segmentId = "one") =>
@@ -23,6 +35,7 @@ test("interim revisions replace text and a segment closes once", () => {
   assert.equal(send(5, true), null)
   assert.equal(send(1, false, "two").text, "1")
 })
+
 test("reject malformed, oversized and unsupported events", () => {
   for (const raw of [
     "bad",
@@ -31,4 +44,599 @@ test("reject malformed, oversized and unsupported events", () => {
     '{"type":"transcript","revision":-1}',
   ])
     assert.equal(parseVoiceStreamEvent(raw), null)
+})
+
+// --- P0: UTF-8 byte limits ---
+
+test("UTF-8 byte limits are enforced for wire payload and text field", () => {
+  // Exact 32,768 bytes of ASCII text passes; 32,769 fails.
+  const exactAscii = JSON.stringify({
+    type: "transcript",
+    segmentId: "s1",
+    revision: 0,
+    text: "a".repeat(VOICE_STREAM_MAX_TEXT_BYTES),
+    isFinal: false,
+  })
+  assert.equal(parseVoiceStreamEvent(exactAscii)?.text.length, VOICE_STREAM_MAX_TEXT_BYTES)
+
+  const overAscii = JSON.stringify({
+    type: "transcript",
+    segmentId: "s1",
+    revision: 0,
+    text: "a".repeat(VOICE_STREAM_MAX_TEXT_BYTES + 1),
+    isFinal: false,
+  })
+  assert.equal(parseVoiceStreamEvent(overAscii), null)
+
+  // Multi-byte UTF-8 (3-byte CJK): 10,922 chars = 32,766 bytes (ok), 10,923 chars = 32,769 bytes (reject)
+  // Notice UTF-16 .length is only 10,923 << 32,768!
+  const okCjk = "你".repeat(10_922) + "ab"
+  assert.equal(encoder.encode(okCjk).byteLength, VOICE_STREAM_MAX_TEXT_BYTES)
+  const parsedCjk = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "cjk",
+      revision: 1,
+      text: okCjk,
+      isFinal: true,
+    }),
+  )
+  assert.equal(parsedCjk?.text, okCjk)
+
+  const overCjk = "你".repeat(10_923)
+  assert.ok(overCjk.length < VOICE_STREAM_MAX_TEXT_BYTES)
+  assert.equal(encoder.encode(overCjk).byteLength, VOICE_STREAM_MAX_TEXT_BYTES + 1)
+  assert.equal(
+    parseVoiceStreamEvent(
+      JSON.stringify({
+        type: "transcript",
+        segmentId: "cjk",
+        revision: 1,
+        text: overCjk,
+        isFinal: true,
+      }),
+    ),
+    null,
+  )
+
+  // 4-byte emoji: 8,192 emojis = 16,384 UTF-16 code units, 32,768 UTF-8 bytes (ok); +1 emoji fails.
+  const okEmoji = "😀".repeat(8_192)
+  assert.equal(encoder.encode(okEmoji).byteLength, VOICE_STREAM_MAX_TEXT_BYTES)
+  assert.notEqual(
+    parseVoiceStreamEvent(
+      JSON.stringify({
+        type: "transcript",
+        segmentId: "em",
+        revision: 0,
+        text: okEmoji,
+        isFinal: false,
+      }),
+    ),
+    null,
+  )
+  assert.equal(
+    parseVoiceStreamEvent(
+      JSON.stringify({
+        type: "transcript",
+        segmentId: "em",
+        revision: 0,
+        text: "😀".repeat(8_193),
+        isFinal: false,
+      }),
+    ),
+    null,
+  )
+
+  // Wire limit: 65,536 UTF-8 bytes passes; 65,537 UTF-8 bytes with multi-byte chars fails even if .length < 65,536.
+  const wirePrefix = '{"type":"ready","pad":"'
+  const wireSuffix = '"}'
+  const padBudget = VOICE_STREAM_MAX_WIRE_BYTES - encoder.encode(wirePrefix + wireSuffix).byteLength
+  const exactWire = wirePrefix + "x".repeat(padBudget) + wireSuffix
+  assert.equal(encoder.encode(exactWire).byteLength, VOICE_STREAM_MAX_WIRE_BYTES)
+  assert.deepEqual(parseVoiceStreamEvent(exactWire), { type: "ready" })
+
+  const multibyteOverWire = wirePrefix + "你".repeat(22_000) + wireSuffix
+  assert.ok(multibyteOverWire.length < VOICE_STREAM_MAX_WIRE_BYTES)
+  assert.ok(encoder.encode(multibyteOverWire).byteLength > VOICE_STREAM_MAX_WIRE_BYTES)
+  assert.equal(parseVoiceStreamEvent(multibyteOverWire), null)
+})
+
+// --- P0: Invalid shapes, unknown fields, optional recordingId, detectedLanguage consistency ---
+
+test("reject arrays, null, primitives, invalid fields, and strip unknown fields", () => {
+  for (const raw of [
+    null,
+    undefined,
+    42,
+    true,
+    { type: "ready" },
+    "null",
+    "true",
+    "123",
+    '"ready"',
+    "[]",
+    '[{"type":"ready"}]',
+    "{}",
+    '{"foo":"bar"}',
+    '{"type":"unknown"}',
+    '{"type":"ready","recordingId":""}',
+    '{"type":"ready","recordingId":123}',
+    JSON.stringify({ type: "ready", recordingId: "r".repeat(129) }),
+    JSON.stringify({ type: "ready", recordingId: "你".repeat(43) }),
+    '{"type":"error"}',
+    '{"type":"error","code":123}',
+    '{"type":"transcript","segmentId":"","revision":0,"text":"a","isFinal":false}',
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "s".repeat(129),
+      revision: 0,
+      text: "a",
+      isFinal: false,
+    }),
+    '{"type":"transcript","segmentId":"s","revision":1.5,"text":"a","isFinal":false}',
+    '{"type":"transcript","segmentId":"s","revision":9007199254740992,"text":"a","isFinal":false}',
+    '{"type":"transcript","segmentId":"s","revision":0,"text":123,"isFinal":false}',
+    '{"type":"transcript","segmentId":"s","revision":0,"text":"a","isFinal":"true"}',
+    '{"type":"transcript","segmentId":"s","revision":0,"text":"a","isFinal":false,"detectedLanguage":42}',
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "s",
+      revision: 0,
+      text: "a",
+      isFinal: false,
+      detectedLanguage: "l".repeat(65),
+    }),
+  ]) {
+    assert.equal(parseVoiceStreamEvent(raw), null)
+  }
+
+  // Unknown extra fields are stripped (never leaked), and __proto__ cannot pollute.
+  const sanitized = parseVoiceStreamEvent(
+    '{"type":"transcript","segmentId":"s1","revision":0,"text":"hi","isFinal":false,"extra":"drop","__proto__":{"polluted":true}}',
+  )
+  assert.deepEqual(sanitized, {
+    type: "transcript",
+    segmentId: "s1",
+    revision: 0,
+    text: "hi",
+    isFinal: false,
+  })
+  assert.equal("extra" in sanitized, false)
+  assert.equal(({}).polluted, undefined)
+
+  // Optional recordingId is omitted when absent and preserved when valid.
+  assert.deepEqual(parseVoiceStreamEvent('{"type":"ready"}'), { type: "ready" })
+  assert.deepEqual(parseVoiceStreamEvent('{"type":"ready","recordingId":"rec-1"}'), {
+    type: "ready",
+    recordingId: "rec-1",
+  })
+  assert.deepEqual(parseVoiceStreamEvent('{"type":"end","recordingId":"rec-1"}'), {
+    type: "end",
+    recordingId: "rec-1",
+  })
+  assert.deepEqual(
+    parseVoiceStreamEvent('{"type":"error","code":"aborted","recordingId":"rec-1"}'),
+    { type: "error", code: "aborted", recordingId: "rec-1" },
+  )
+})
+
+test("detectedLanguage empty string is preserved consistently across parser and reducer", () => {
+  const reduce = createVoiceStreamTranscriptReducer()
+  const emptyLangEvent = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "seg-1",
+      revision: 0,
+      text: "hello",
+      isFinal: false,
+      detectedLanguage: "",
+    }),
+  )
+  assert.equal(emptyLangEvent.detectedLanguage, "")
+  const reduced = reduce(emptyLangEvent)
+  assert.deepEqual(reduced, { text: "hello", isFinal: false, detectedLanguage: "" })
+
+  const withLangEvent = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "seg-1",
+      revision: 1,
+      text: "hello world",
+      isFinal: true,
+      detectedLanguage: "en-US",
+    }),
+  )
+  assert.deepEqual(reduce(withLangEvent), {
+    text: "hello world",
+    isFinal: true,
+    detectedLanguage: "en-US",
+  })
+
+  const noLangEvent = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "seg-2",
+      revision: 0,
+      text: "plain",
+      isFinal: true,
+    }),
+  )
+  const reducedNoLang = reduce(noLangEvent)
+  assert.deepEqual(reducedNoLang, { text: "plain", isFinal: true })
+  assert.equal("detectedLanguage" in reducedNoLang, false)
+})
+
+// --- P0: Duplicate finals, stale revisions, and segment overflow ---
+
+test("duplicate finals, equal revisions, and segment overflow handled without crashing", () => {
+  const reduce = createVoiceStreamTranscriptReducer({ maxSegments: 2 })
+  const make = (segmentId, revision, isFinal, text = `${segmentId}-${revision}`) => ({
+    type: "transcript",
+    segmentId,
+    revision,
+    text,
+    isFinal,
+  })
+
+  assert.deepEqual(reduce(make("s1", 0, false)), { text: "s1-0", isFinal: false })
+  // Equal revision is stale
+  assert.equal(reduce(make("s1", 0, false)), null)
+  // Second segment fills cap (2)
+  assert.deepEqual(reduce(make("s2", 1, true)), { text: "s2-1", isFinal: true })
+  // Duplicate final at same or higher revision is rejected
+  assert.equal(reduce(make("s2", 1, true)), null)
+  assert.equal(reduce(make("s2", 2, true)), null)
+  assert.equal(reduce(make("s2", 3, false)), null)
+
+  // Hostile 3rd unseen segment returns null cleanly instead of throwing
+  assert.equal(reduce(make("s3", 0, false)), null)
+  // Existing non-final segment s1 can still advance and finalize
+  assert.deepEqual(reduce(make("s1", 1, true)), { text: "s1-1", isFinal: true })
+  assert.equal(reduce(make("s1", 2, true)), null)
+
+  // Default 4096 cap returns null on 4097th unseen segment without throwing
+  const defaultReduce = createVoiceStreamTranscriptReducer()
+  for (let i = 0; i < DEFAULT_MAX_SEGMENTS; i += 1) {
+    assert.notEqual(defaultReduce(make(`seg-${i}`, 0, true)), null)
+  }
+  assert.equal(defaultReduce(make("seg-overflow", 0, true)), null)
+
+  // Opt-in throw mode preserves legacy throw behavior when requested
+  const throwingReduce = createVoiceStreamTranscriptReducer({ maxSegments: 1, onOverflow: "throw" })
+  assert.notEqual(throwingReduce(make("only", 0, false)), null)
+  assert.throws(() => throwingReduce(make("extra", 0, false)), /Too many voice transcript segments/)
+
+  // Invalid maxSegments throws RangeError
+  assert.throws(() => createVoiceStreamTranscriptReducer({ maxSegments: 0 }), RangeError)
+  assert.throws(() => createVoiceStreamTranscriptReducer({ maxSegments: -5 }), RangeError)
+  assert.throws(() => createVoiceStreamTranscriptReducer({ maxSegments: 1.5 }), RangeError)
+})
+
+// --- P0/P1 Acceptance scenario: cancelled recording A late final never affects recording B ---
+
+test("standalone reducers isolate cancelled recording A from recording B", () => {
+  const reducerA = createVoiceStreamTranscriptReducer()
+  const reducerB = createVoiceStreamTranscriptReducer()
+
+  const firstDraft = reducerA(
+    parseVoiceStreamEvent(
+      JSON.stringify({
+        type: "transcript",
+        recordingId: "rec-A",
+        segmentId: "one",
+        revision: 1,
+        text: "first draft",
+        isFinal: false,
+      }),
+    ),
+  )
+  assert.deepEqual(firstDraft, { text: "first draft", isFinal: false, recordingId: "rec-A" })
+
+  // Recording A is cancelled; host routes late events for rec-A to discarded reducerA (or drops by recordingId).
+  const lateFinalA = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      recordingId: "rec-A",
+      segmentId: "one",
+      revision: 2,
+      text: "late final from A",
+      isFinal: true,
+    }),
+  )
+  assert.equal(lateFinalA.recordingId, "rec-A")
+  assert.equal(reducerA(lateFinalA)?.isFinal, true)
+  // Recording B's reducer stays completely unaffected and accepts its own segment "one" rev 1.
+  const secondDraft = reducerB(
+    parseVoiceStreamEvent(
+      JSON.stringify({
+        type: "transcript",
+        recordingId: "rec-B",
+        segmentId: "one",
+        revision: 1,
+        text: "clean second draft",
+        isFinal: true,
+      }),
+    ),
+  )
+  assert.deepEqual(secondDraft, {
+    text: "clean second draft",
+    isFinal: true,
+    recordingId: "rec-B",
+  })
+})
+
+test("acceptance scenario: late final from cancelled recording A never affects recording B", () => {
+  const eventsA = []
+  const releasesA = []
+  const eventsB = []
+  const releasesB = []
+
+  const sessionA = createVoiceSession({
+    recordingId: "rec-A",
+    onTerminal: (e) => eventsA.push(e),
+    onReleaseDevice: (e) => releasesA.push(e),
+  })
+
+  assert.equal(
+    sessionA.push(JSON.stringify({ type: "ready", recordingId: "rec-A" })).status,
+    "accepted",
+  )
+  const provisionalA = sessionA.push(
+    JSON.stringify({
+      type: "transcript",
+      recordingId: "rec-A",
+      segmentId: "one",
+      revision: 1,
+      text: "wrong dictation",
+      isFinal: false,
+    }),
+  )
+  assert.equal(provisionalA.status, "accepted")
+  assert.equal(provisionalA.transcript.text, "wrong dictation")
+
+  // Speaker cancels recording A and starts recording B.
+  const cancelledA = sessionA.cancel("user-cancelled")
+  assert.deepEqual(cancelledA, {
+    status: "cancelled",
+    reason: "user-cancelled",
+    recordingId: "rec-A",
+  })
+  assert.equal(releasesA.length, 1)
+  assert.equal(eventsA.length, 1)
+  assert.deepEqual(sessionA.state().transcripts, [])
+
+  const sessionB = createVoiceSession({
+    recordingId: "rec-B",
+    onTerminal: (e) => eventsB.push(e),
+    onReleaseDevice: (e) => releasesB.push(e),
+  })
+  assert.equal(
+    sessionB.push(JSON.stringify({ type: "ready", recordingId: "rec-B" })).status,
+    "accepted",
+  )
+
+  // Late final from cancelled recording A arrives on the shared transport.
+  const lateFinalFromA = JSON.stringify({
+    type: "transcript",
+    recordingId: "rec-A",
+    segmentId: "one",
+    revision: 2,
+    text: "STALE FROM A",
+    isFinal: true,
+  })
+  assert.deepEqual(sessionA.push(lateFinalFromA), { status: "ignored", reason: "terminal" })
+  assert.deepEqual(sessionB.push(lateFinalFromA), {
+    status: "ignored",
+    reason: "recording-mismatch",
+  })
+
+  // Untagged late event is also isolated out of recording B.
+  assert.deepEqual(
+    sessionB.push(
+      JSON.stringify({
+        type: "transcript",
+        segmentId: "one",
+        revision: 2,
+        text: "UNTAGGED STALE",
+        isFinal: true,
+      }),
+    ),
+    { status: "ignored", reason: "recording-mismatch" },
+  )
+
+  // Recording B's own segment "one" proceeds cleanly without being locked or polluted by A.
+  const finalB = sessionB.push(
+    JSON.stringify({
+      type: "transcript",
+      recordingId: "rec-B",
+      segmentId: "one",
+      revision: 1,
+      text: "second draft text",
+      isFinal: true,
+    }),
+  )
+  assert.equal(finalB.status, "accepted")
+  assert.deepEqual(finalB.transcript, {
+    text: "second draft text",
+    isFinal: true,
+    recordingId: "rec-B",
+  })
+  assert.equal(sessionB.push(JSON.stringify({ type: "end", recordingId: "rec-B" })).status, "accepted")
+  assert.deepEqual(sessionB.drain(), [
+    { text: "second draft text", isFinal: true, recordingId: "rec-B" },
+  ])
+  assert.equal(eventsA.length, 1)
+  assert.equal(releasesA.length, 1)
+  assert.equal(eventsB.length, 1)
+  assert.equal(releasesB.length, 1)
+})
+
+// --- P1: Bounded buffering, backpressure, single terminal notification, device release ---
+
+test("session enforces bounded buffering, backpressure recovery, and unblocked control events", () => {
+  const terminals = []
+  const releases = []
+  const session = createVoiceSession({
+    recordingId: "rec-bp",
+    maxBufferedEvents: 2,
+    maxSegments: 3,
+    onTerminal: (e) => terminals.push(e),
+    onReleaseDevice: (e) => releases.push(e),
+  })
+
+  const tx = (segmentId, revision, isFinal = false) => ({
+    type: "transcript",
+    recordingId: "rec-bp",
+    segmentId,
+    revision,
+    text: `${segmentId}:${revision}`,
+    isFinal,
+  })
+
+  assert.equal(session.push(tx("s1", 0)).status, "accepted")
+  assert.equal(session.push(tx("s2", 0)).status, "accepted")
+
+  // Stale event does NOT consume buffer or count as backpressure.
+  assert.deepEqual(session.push(tx("s1", 0)), {
+    status: "ignored",
+    reason: "stale-or-duplicate",
+  })
+
+  // 3rd fresh update triggers backpressure without advancing reducer state.
+  assert.deepEqual(session.push(tx("s3", 0)), {
+    status: "backpressure",
+    bufferedEvents: 2,
+    maxBufferedEvents: 2,
+  })
+  assert.equal(session.state().droppedEvents, 1)
+  assert.equal(session.state().bufferedEvents, 2)
+
+  // Drain 1 slot -> retrying s3 revision 0 succeeds!
+  const first = session.drain(1)
+  assert.equal(first.length, 1)
+  assert.equal(first[0].text, "s1:0")
+  assert.equal(session.push(tx("s3", 0, true)).status, "accepted")
+
+  // Segment limit returns ignored/segment-limit even when buffer is full.
+  assert.deepEqual(session.push(tx("s4", 0)), { status: "ignored", reason: "segment-limit" })
+
+  // Terminal control events (`end`) are never blocked by backpressure!
+  assert.equal(session.state().bufferedEvents, 2)
+  assert.equal(session.push({ type: "end", recordingId: "rec-bp" }).status, "accepted")
+  assert.equal(terminals.length, 1)
+  assert.equal(releases.length, 1)
+  assert.equal(terminals[0].status, "end")
+
+  // Accepted transcripts buffered before `end` remain drainable.
+  assert.deepEqual(
+    session.drain().map((t) => t.text),
+    ["s2:0", "s3:0"],
+  )
+})
+
+test("session fires onReleaseDevice once before onTerminal across end, error, cancel, and revoke", () => {
+  // 1. error path
+  const orderErr = []
+  const sErr = createVoiceSession({
+    onReleaseDevice: (e) => orderErr.push(["release", e]),
+    onTerminal: (e) => orderErr.push(["terminal", e]),
+  })
+  assert.equal(sErr.push({ type: "error", code: "permission-denied" }).status, "accepted")
+  assert.equal(sErr.push({ type: "end" }).status, "ignored")
+  sErr.cancel("late")
+  sErr.revoke()
+  assert.equal(orderErr.length, 2)
+  assert.equal(orderErr[0][0], "release")
+  assert.equal(orderErr[1][0], "terminal")
+  assert.deepEqual(orderErr[1][1], { status: "error", code: "permission-denied" })
+  assert.equal(sErr.state().deviceReleased, true)
+  assert.equal(sErr.state().status, "error")
+
+  // 2. revoke path
+  const orderRev = []
+  const sRev = createVoiceSession({
+    recordingId: "rec-rev",
+    onReleaseDevice: (e) => orderRev.push(["release", e]),
+    onTerminal: (e) => orderRev.push(["terminal", e]),
+  })
+  assert.equal(
+    sRev.push({
+      type: "transcript",
+      recordingId: "rec-rev",
+      segmentId: "s1",
+      revision: 0,
+      text: "partial",
+      isFinal: false,
+    }).status,
+    "accepted",
+  )
+  const revOutcome = sRev.revoke()
+  assert.deepEqual(revOutcome, {
+    status: "revoked",
+    reason: "permission-revoked",
+    recordingId: "rec-rev",
+  })
+  assert.deepEqual(sRev.state().transcripts, [])
+  assert.equal(sRev.push({ type: "end", recordingId: "rec-rev" }).status, "ignored")
+  assert.deepEqual(sRev.cancel("after-revoke"), revOutcome)
+  assert.equal(orderRev.length, 2)
+  assert.equal(orderRev[0][0], "release")
+  assert.equal(orderRev[1][0], "terminal")
+
+  // 3. re-entrant callback and throwing onReleaseDevice still invoke onTerminal exactly once
+  const terminals = []
+  let releases = 0
+  const sThrow = createVoiceSession({
+    onReleaseDevice: () => {
+      releases += 1
+      sThrow.cancel("reentrant")
+      throw new Error("device release error")
+    },
+    onTerminal: (e) => {
+      terminals.push(e)
+      sThrow.revoke("reentrant-revoke")
+    },
+  })
+  assert.throws(() => sThrow.cancel("primary"), /device release error/)
+  assert.equal(releases, 1)
+  assert.equal(terminals.length, 1)
+  assert.equal(terminals[0].status, "cancelled")
+  assert.equal(terminals[0].reason, "primary")
+})
+
+test("session validates object inputs, options, and returns defensive state snapshots", () => {
+  assert.throws(() => createVoiceSession({ recordingId: "" }), RangeError)
+  assert.throws(() => createVoiceSession({ maxSegments: 0 }), RangeError)
+  assert.throws(() => createVoiceSession({ maxBufferedEvents: 0 }), RangeError)
+
+  const session = createVoiceSession()
+  assert.deepEqual(session.push(null), { status: "ignored", reason: "invalid" })
+  assert.deepEqual(session.push([]), { status: "ignored", reason: "invalid" })
+  assert.deepEqual(
+    session.push({
+      type: "transcript",
+      segmentId: "s1",
+      revision: 0,
+      text: "x".repeat(VOICE_STREAM_MAX_TEXT_BYTES + 1),
+      isFinal: false,
+    }),
+    { status: "ignored", reason: "invalid" },
+  )
+
+  const accepted = session.push({
+    type: "transcript",
+    segmentId: "s1",
+    revision: 0,
+    text: "immutable",
+    isFinal: false,
+    extraField: "stripped",
+  })
+  assert.equal(accepted.status, "accepted")
+  assert.equal("extraField" in accepted.event, false)
+
+  // Mutating returned snapshot cannot mutate internal session state.
+  const snap = session.state()
+  snap.transcripts[0].text = "mutated"
+  assert.equal(session.state().transcripts[0].text, "immutable")
+  assert.throws(() => session.drain(0), RangeError)
 })

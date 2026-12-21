@@ -2,9 +2,13 @@
 
 ## Source of truth
 
-Start in local_voice.py, src/index.ts.
+Start in `local_voice.py` and `src/index.ts`.
 
-The offline Python decoder and the optional TypeScript event parser are independent. Call parseVoiceStreamEvent on wire text. Create a reducer per recording. A revision replaces its preview and a final locks its segment.
+The offline Python decoder (`transcribe`, `decode`, `DecodeSession`) and the TypeScript event parser/session runtime (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`) are independent and share no runtime coupling:
+
+- **Python (`local_voice.py`)**: validates mono 16 kHz 16-bit WAV files and raw PCM streams, carries split 16-bit samples across chunk boundaries, normalizes WAV errors to `InvalidAudioError(ValueError)`, and provides `DecodeSession` for bounded streaming with backpressure, single `end_utt()`, single device release, and single terminal outcome notification.
+- **TypeScript (`src/index.ts`)**: validates UTF-8 wire events (`parseVoiceStreamEvent`), merges ordered revisions with permanent final locks (`createVoiceStreamTranscriptReducer`), and manages recording-isolated, backpressure-aware sessions (`createVoiceSession`) with single device-release and terminal notifications.
+- **Evaluation harness (`bench_wer_cer.py`)**: zero-dependency English WER / Chinese CER edit-distance metrics and synthetic runtime throughput/RSS benchmark.
 
 ## Consumer boundary
 

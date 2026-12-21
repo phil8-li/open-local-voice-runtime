@@ -1,37 +1,100 @@
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 import wave
-from tempfile import TemporaryDirectory
-from pathlib import Path
-from types import SimpleNamespace
-from local_voice import decode, transcribe
+
+from local_voice import (
+    BackpressureError,
+    DecodeSession,
+    InvalidAudioError,
+    MAX_CLIP_FRAMES,
+    SessionOutcome,
+    decode,
+    transcribe,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent
 
 
 class Fake:
+    def __init__(
+        self,
+        *,
+        silence_returns_empty: bool = False,
+        hyp_text: str = "hello",
+        fail_start: Exception | None = None,
+        fail_process: Exception | None = None,
+        fail_end: Exception | None = None,
+        fail_hyp: Exception | None = None,
+    ):
+        self.silence_returns_empty = silence_returns_empty
+        self.hyp_text = hyp_text
+        self.fail_start = fail_start
+        self.fail_process = fail_process
+        self.fail_end = fail_end
+        self.fail_hyp = fail_hyp
+        self.start_calls = 0
+        self.end_calls = 0
+        self.process_calls: list[tuple[bytes, bool, bool]] = []
+
     def start_utt(self):
+        self.start_calls += 1
+        if self.fail_start is not None:
+            raise self.fail_start
         self.data = bytearray()
         self.ended = False
 
     def process_raw(self, data, no_search, full_utt):
+        self.process_calls.append((bytes(data), no_search, full_utt))
+        if self.fail_process is not None:
+            raise self.fail_process
         self.data.extend(data)
 
     def end_utt(self):
+        self.end_calls += 1
         self.ended = True
+        if self.fail_end is not None:
+            raise self.fail_end
 
     def hyp(self):
-        return SimpleNamespace(hypstr="hello") if self.data else None
+        if self.fail_hyp is not None:
+            raise self.fail_hyp
+        if not self.data:
+            return None
+        if self.silence_returns_empty and not any(self.data):
+            return None
+        return SimpleNamespace(hypstr=self.hyp_text)
 
 
 class Tests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.wav = Path(folder.name) / "clip.wav"
+        self.folder = Path(folder.name)
+        self.wav = self.folder / "clip.wav"
         self.engine = Fake()
 
-    def write(self, rate):
+    def write(self, rate=16000, *, channels=1, sampwidth=2, data=None):
+        payload = bytes(5000) if data is None else data
         with wave.open(str(self.wav), "wb") as audio:
-            audio.setparams((1, 2, rate, 0, "NONE", ""))
-            audio.writeframes(bytes(5000))
+            audio.setparams((channels, sampwidth, rate, 0, "NONE", ""))
+            audio.writeframes(payload)
+
+    def write_raw_wav(self, pcm: bytes, *, declared_data_size: int | None = None, extra_chunk: bytes = b""):
+        data_size = len(pcm) if declared_data_size is None else declared_data_size
+        fmt_chunk = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16)
+        data_chunk = struct.pack("<4sI", b"data", data_size) + pcm
+        body = b"WAVE" + extra_chunk + fmt_chunk + data_chunk
+        header = struct.pack("<4sI", b"RIFF", len(body)) + body
+        self.wav.write_bytes(header)
+
+    # --- Existing backward-compatibility tests ---
 
     def test_chunks(self):
         self.write(16000)
@@ -60,3 +123,599 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode(iter([b"x"]), self.engine)
         self.assertTrue(self.engine.ended)
+
+    # --- P0: Silence (whole WAV and PCM chunks separately) ---
+
+    def test_silence_whole_wav(self):
+        self.write(16000, data=bytes(3200))
+        engine = Fake(silence_returns_empty=True)
+        self.assertEqual(transcribe(self.wav, engine), "")
+        self.assertEqual(engine.data, bytes(3200))
+        self.assertEqual(engine.start_calls, 1)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(engine.process_calls[0][2], True)
+
+    def test_silence_pcm_chunks(self):
+        engine = Fake(silence_returns_empty=True)
+        self.assertEqual(decode(iter([bytes(1600), bytes(1600)]), engine), "")
+        self.assertEqual(engine.data, bytes(3200))
+        self.assertEqual(engine.start_calls, 1)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertTrue(all(full_utt is False for _, _, full_utt in engine.process_calls))
+
+    def test_nonsilence_with_silence_aware_engine(self):
+        pcm = b"\x01\x00" * 800
+        self.write(16000, data=pcm)
+        engine = Fake(silence_returns_empty=True, hyp_text="speech")
+        self.assertEqual(transcribe(self.wav, engine), "speech")
+        engine2 = Fake(silence_returns_empty=True, hyp_text="speech")
+        self.assertEqual(decode(iter([pcm[:500], pcm[500:]]), engine2), "speech")
+
+    # --- P0: Odd sample counts (whole WAV and PCM chunks separately) ---
+
+    def test_odd_wav_data_chunk_rejected(self):
+        for odd_len in (1, 101, 5001):
+            with self.subTest(odd_len=odd_len):
+                self.write_raw_wav(b"\x01" * odd_len)
+                engine = Fake()
+                with self.assertRaises(InvalidAudioError) as ctx:
+                    transcribe(self.wav, engine)
+                self.assertIsInstance(ctx.exception, ValueError)
+                self.assertEqual(engine.start_calls, 0)
+                self.assertEqual(engine.end_calls, 0)
+
+    def test_decode_carries_split_16bit_samples_across_chunks(self):
+        cases = [
+            [b"a", b"bcd"],
+            [b"abc", b"d"],
+            [b"a", b"", b"b", b"c", b"d"],
+            [b"a", b"b", b"c", b"d"],
+            [bytearray(b"a"), memoryview(b"bcd")],
+        ]
+        for chunks in cases:
+            with self.subTest(chunks=chunks):
+                engine = Fake()
+                self.assertEqual(decode(iter(chunks), engine), "hello")
+                self.assertEqual(engine.data, b"abcd")
+                self.assertEqual(engine.end_calls, 1)
+                self.assertTrue(all(len(chunk) % 2 == 0 for chunk, _, _ in engine.process_calls))
+
+    def test_decode_odd_trailing_byte_at_eof_raises_invalid_audio_error(self):
+        for chunks in ([b"x"], [b"ab", b"c"], [b"a", b"bc"]):
+            with self.subTest(chunks=chunks):
+                engine = Fake()
+                with self.assertRaises(InvalidAudioError) as ctx:
+                    decode(iter(chunks), engine)
+                self.assertIsInstance(ctx.exception, ValueError)
+                self.assertEqual(engine.end_calls, 1)
+
+    def test_decode_max_bytes_enforced(self):
+        engine = Fake()
+        self.assertEqual(decode(iter([b"ab", b"cd"]), engine, max_bytes=4), "hello")
+        self.assertEqual(engine.data, b"abcd")
+
+        engine2 = Fake()
+        with self.assertRaises(InvalidAudioError):
+            decode(iter([b"ab", b"cde"]), engine2, max_bytes=4)
+        self.assertEqual(engine2.data, b"ab")
+        self.assertEqual(engine2.end_calls, 1)
+
+        for bad_limit in (-1, True, False):
+            with self.subTest(bad_limit=bad_limit):
+                with self.assertRaises(InvalidAudioError):
+                    decode(iter([]), Fake(), max_bytes=bad_limit)
+
+    # --- P0: Wrong sample rates, channels, bit depths, duration ---
+
+    def test_wrong_sample_rates_channels_and_bit_depth(self):
+        invalid_specs = [
+            ("8kHz", dict(rate=8000, channels=1, sampwidth=2)),
+            ("44.1kHz", dict(rate=44100, channels=1, sampwidth=2)),
+            ("stereo", dict(rate=16000, channels=2, sampwidth=2)),
+            ("8-bit", dict(rate=16000, channels=1, sampwidth=1)),
+            ("24-bit", dict(rate=16000, channels=1, sampwidth=3)),
+        ]
+        for label, kwargs in invalid_specs:
+            with self.subTest(label=label):
+                self.write(**kwargs)
+                engine = Fake()
+                with self.assertRaises(InvalidAudioError) as ctx:
+                    transcribe(self.wav, engine)
+                self.assertIsInstance(ctx.exception, ValueError)
+                self.assertEqual(engine.start_calls, 0)
+
+    def test_empty_and_overlong_wav_rejected(self):
+        self.write(16000, data=b"")
+        with self.assertRaises(InvalidAudioError):
+            transcribe(self.wav, Fake())
+
+        # Header declaring > 5 minutes without allocating 10 MB on disk
+        self.write_raw_wav(b"", declared_data_size=(MAX_CLIP_FRAMES + 1) * 2)
+        with self.assertRaises(InvalidAudioError):
+            transcribe(self.wav, Fake())
+
+    def test_wav_with_extra_metadata_chunk_succeeds(self):
+        junk = struct.pack("<4sI", b"JUNK", 5) + b"12345\x00"
+        self.write_raw_wav(b"\x01\x02" * 100, extra_chunk=junk)
+        engine = Fake()
+        self.assertEqual(transcribe(self.wav, engine), "hello")
+        self.assertEqual(len(engine.data), 200)
+
+    # --- P0: Truncated headers and truncated data ---
+
+    def test_truncated_wav_headers_normalized_to_invalid_audio_error(self):
+        self.write(16000, data=b"\x01\x02" * 50)
+        full_bytes = self.wav.read_bytes()
+        for header_len in (0, 1, 12, 20, 43):
+            with self.subTest(header_len=header_len):
+                self.wav.write_bytes(full_bytes[:header_len])
+                engine = Fake()
+                with self.assertRaises(InvalidAudioError) as ctx:
+                    transcribe(self.wav, engine)
+                self.assertIsInstance(ctx.exception, ValueError)
+                self.assertEqual(engine.start_calls, 0)
+
+    def test_truncated_wav_data_normalized_to_invalid_audio_error(self):
+        self.write(16000, data=b"\x01\x02" * 50)
+        full_bytes = self.wav.read_bytes()
+        for cut in (44, len(full_bytes) - 1, len(full_bytes) - 4):
+            with self.subTest(cut=cut):
+                self.wav.write_bytes(full_bytes[:cut])
+                engine = Fake()
+                with self.assertRaises(InvalidAudioError):
+                    transcribe(self.wav, engine)
+                self.assertEqual(engine.start_calls, 0)
+
+    # --- P0: Engine failures in process_raw and end_utt ---
+
+    def test_engine_failure_does_not_mask_primary_error_in_decode(self):
+        primary = RuntimeError("process failed")
+        cleanup = RuntimeError("end_utt failed")
+        engine = Fake(fail_process=primary, fail_end=cleanup)
+        with self.assertRaises(RuntimeError) as ctx:
+            decode(iter([b"ab"]), engine)
+        self.assertIs(ctx.exception, primary)
+        self.assertEqual(engine.end_calls, 1)
+
+    def test_engine_failure_does_not_mask_primary_error_in_transcribe(self):
+        self.write(16000, data=b"\x01\x02" * 20)
+        primary = RuntimeError("transcribe process failed")
+        cleanup = RuntimeError("transcribe end_utt failed")
+        engine = Fake(fail_process=primary, fail_end=cleanup)
+        with self.assertRaises(RuntimeError) as ctx:
+            transcribe(self.wav, engine)
+        self.assertIs(ctx.exception, primary)
+        self.assertEqual(engine.end_calls, 1)
+
+    def test_end_utt_failure_propagates_when_no_primary_error(self):
+        cleanup = RuntimeError("end_utt failed alone")
+        engine = Fake(fail_end=cleanup)
+        with self.assertRaises(RuntimeError) as ctx:
+            decode(iter([b"ab"]), engine)
+        self.assertIs(ctx.exception, cleanup)
+        self.assertEqual(engine.end_calls, 1)
+
+        self.write(16000, data=b"\x01\x02" * 20)
+        engine2 = Fake(fail_end=cleanup)
+        with self.assertRaises(RuntimeError) as ctx2:
+            transcribe(self.wav, engine2)
+        self.assertIs(ctx2.exception, cleanup)
+        self.assertEqual(engine2.end_calls, 1)
+
+    # --- P0: CLI subprocess tests ---
+
+    def _run_cli(self, args: list[str], extra_pythonpath: Path | None = None) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        paths = [str(REPO_ROOT)]
+        if extra_pythonpath is not None:
+            paths.insert(0, str(extra_pythonpath))
+        env["PYTHONPATH"] = os.pathsep.join(paths)
+        return subprocess.run(
+            [sys.executable, str(REPO_ROOT / "local_voice.py"), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+    def test_cli_help(self):
+        proc = self._run_cli(["--help"])
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Offline transcription", proc.stdout)
+
+    def test_cli_json_output_with_stub_pocketsphinx(self):
+        self.write(16000, data=b"\x01\x02" * 100)
+        stub_dir = self.folder / "stub_ok"
+        stub_dir.mkdir()
+        (stub_dir / "pocketsphinx.py").write_text(
+            "from types import SimpleNamespace\n"
+            "class Decoder:\n"
+            "    def __init__(self, samprate=16000): self.buf = bytearray()\n"
+            "    def start_utt(self): pass\n"
+            "    def process_raw(self, data, no_search, full_utt): self.buf.extend(data)\n"
+            "    def end_utt(self): pass\n"
+            "    def hyp(self): return SimpleNamespace(hypstr='go forward ten meters')\n",
+            encoding="utf-8",
+        )
+        proc = self._run_cli([str(self.wav)], extra_pythonpath=stub_dir)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), {"text": "go forward ten meters"})
+
+    def test_cli_invalid_wav_exits_2_without_traceback(self):
+        self.wav.write_bytes(b"RIFF")
+        proc = self._run_cli([str(self.wav)])
+        self.assertEqual(proc.returncode, 2)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("error:", proc.stderr)
+
+    def test_cli_import_error_exits_2_without_traceback(self):
+        self.write(16000, data=b"\x01\x02" * 50)
+        stub_dir = self.folder / "stub_import_err"
+        stub_dir.mkdir()
+        (stub_dir / "pocketsphinx.py").write_text(
+            "raise ImportError('pocketsphinx not installed')\n",
+            encoding="utf-8",
+        )
+        proc = self._run_cli([str(self.wav)], extra_pythonpath=stub_dir)
+        self.assertEqual(proc.returncode, 2)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("dependency unavailable", proc.stderr)
+
+    def test_cli_runtime_error_exits_2_without_traceback(self):
+        self.write(16000, data=b"\x01\x02" * 50)
+        stub_dir = self.folder / "stub_runtime_err"
+        stub_dir.mkdir()
+        (stub_dir / "pocketsphinx.py").write_text(
+            "class Decoder:\n"
+            "    def __init__(self, samprate=16000): raise RuntimeError('acoustic model missing')\n",
+            encoding="utf-8",
+        )
+        proc = self._run_cli([str(self.wav)], extra_pythonpath=stub_dir)
+        self.assertEqual(proc.returncode, 2)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("acoustic model missing", proc.stderr)
+
+
+class DecodeSessionTests(unittest.TestCase):
+    def test_session_happy_path_split_samples_and_single_callbacks(self):
+        engine = Fake(hyp_text="dictated text")
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with DecodeSession(
+            engine,
+            max_bytes=16,
+            max_buffered_chunks=4,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        ) as session:
+            self.assertTrue(session.feed(b"a"))
+            self.assertTrue(session.feed(b"bcd"))
+            self.assertEqual(session.buffered_chunks, 2)
+            self.assertEqual(session.drain(1), 1)
+            self.assertEqual(session.bytes_processed, 0)
+            self.assertEqual(session.drain(), 1)
+            self.assertEqual(session.bytes_processed, 4)
+            text = session.finish()
+            self.assertEqual(text, "dictated text")
+            # Late chunks and repeated lifecycle calls after finish are ignored cleanly.
+            self.assertFalse(session.feed(b"ef"))
+            self.assertEqual(session.drain(), 0)
+            self.assertEqual(session.finish(), "dictated text")
+            self.assertEqual(session.cancel("too-late").status, "completed")
+            self.assertEqual(session.revoke().status, "completed")
+
+        self.assertEqual(engine.data, b"abcd")
+        self.assertEqual(engine.start_calls, 1)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "completed")
+        self.assertEqual(terminals[0].text, "dictated text")
+        self.assertEqual(terminals[0].bytes_processed, 4)
+
+    def test_session_backpressure_return_false_and_recover(self):
+        engine = Fake(hyp_text="ok")
+        with DecodeSession(engine, max_buffered_chunks=2) as session:
+            self.assertTrue(session.feed(b"ab"))
+            self.assertTrue(session.feed(b"cd"))
+            self.assertFalse(session.feed(b"ef"))
+            self.assertEqual(session.dropped_chunks, 1)
+            self.assertEqual(session.bytes_received, 4)
+            self.assertEqual(session.drain(), 2)
+            self.assertTrue(session.feed(b"ef"))
+            self.assertEqual(session.finish(), "ok")
+        self.assertEqual(engine.data, b"abcdef")
+
+    def test_session_backpressure_raise_mode_stays_open(self):
+        engine = Fake(hyp_text="recovered")
+        terminals: list[SessionOutcome] = []
+        with DecodeSession(
+            engine,
+            max_buffered_chunks=1,
+            raise_on_backpressure=True,
+            on_terminal=terminals.append,
+        ) as session:
+            self.assertTrue(session.feed(b"ab"))
+            with self.assertRaises(BackpressureError):
+                session.feed(b"cd")
+            self.assertFalse(session.closed)
+            self.assertEqual(len(terminals), 0)
+            self.assertEqual(session.drain(), 1)
+            self.assertTrue(session.feed(b"cd"))
+            self.assertEqual(session.finish(), "recovered")
+            # After terminal, late feed returns False instead of raising BackpressureError.
+            self.assertFalse(session.feed(b"ef"))
+        self.assertEqual(engine.data, b"abcd")
+        self.assertEqual(len(terminals), 1)
+
+    def test_session_cancel_releases_device_once_and_ignores_late_chunks(self):
+        engine = Fake()
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        session = DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        )
+        # Feed an odd byte then cancel — cancel drops incomplete buffered data cleanly.
+        self.assertTrue(session.feed(b"a"))
+        outcome = session.cancel("user-stopped")
+        self.assertEqual(outcome.status, "cancelled")
+        self.assertEqual(outcome.reason, "user-stopped")
+        self.assertTrue(session.closed)
+        self.assertEqual(session.buffered_chunks, 0)
+
+        # Late chunks and repeated terminal calls are no-ops.
+        self.assertFalse(session.feed(b"bc"))
+        self.assertEqual(session.finish(), "")
+        self.assertEqual(session.cancel("second"), outcome)
+        self.assertEqual(session.revoke(), outcome)
+        self.assertEqual(session.close(), outcome)
+
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+
+    def test_session_revoke_releases_device_once_and_ignores_late_chunks(self):
+        engine = Fake()
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        ) as session:
+            self.assertTrue(session.feed(b"ab"))
+            outcome = session.revoke()
+            self.assertEqual(outcome.status, "revoked")
+            self.assertEqual(outcome.reason, "permission-revoked")
+            self.assertFalse(session.feed(b"cd"))
+            self.assertEqual(session.drain(), 0)
+
+        self.assertEqual(engine.data, b"")
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "revoked")
+
+    def test_session_max_bytes_exceeded_terminates_cleanly(self):
+        engine = Fake()
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with DecodeSession(
+            engine,
+            max_bytes=4,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        ) as session:
+            self.assertTrue(session.feed(b"ab"))
+            with self.assertRaises(InvalidAudioError):
+                session.feed(b"cdef")
+            self.assertTrue(session.closed)
+            self.assertFalse(session.feed(b"gh"))
+
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+        self.assertIsInstance(terminals[0].error, InvalidAudioError)
+
+    def test_session_odd_eof_on_finish_terminates_once(self):
+        engine = Fake()
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        ) as session:
+            self.assertTrue(session.feed(b"abc"))
+            with self.assertRaises(InvalidAudioError):
+                session.finish()
+
+        self.assertEqual(engine.data, b"ab")
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+
+    def test_session_engine_failure_releases_device_and_preserves_primary_error(self):
+        primary = RuntimeError("decoder crash")
+        cleanup = RuntimeError("end_utt crash")
+        release_err = RuntimeError("release crash")
+        engine = Fake(fail_process=primary, fail_end=cleanup)
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        def flaky_release():
+            releases.append(1)
+            raise release_err
+
+        with self.assertRaises(RuntimeError) as ctx:
+            with DecodeSession(
+                engine,
+                on_terminal=terminals.append,
+                on_release=flaky_release,
+            ) as session:
+                session.feed(b"ab")
+                session.drain()
+
+        self.assertIs(ctx.exception, primary)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+        self.assertIs(terminals[0].error, primary)
+
+    def test_session_start_utt_failure_releases_device_without_end_utt(self):
+        start_err = RuntimeError("init failed")
+        engine = Fake(fail_start=start_err)
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with self.assertRaises(RuntimeError) as ctx:
+            DecodeSession(
+                engine,
+                on_terminal=terminals.append,
+                on_release=lambda: releases.append(1),
+            )
+
+        self.assertIs(ctx.exception, start_err)
+        self.assertEqual(engine.start_calls, 1)
+        self.assertEqual(engine.end_calls, 0)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+
+    def test_session_context_exit_without_finish_cancels_cleanly(self):
+        engine = Fake()
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        ) as session:
+            session.feed(b"ab")
+
+        self.assertTrue(session.closed)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "cancelled")
+        self.assertEqual(terminals[0].reason, "closed")
+
+    def test_session_context_body_exception_not_masked_by_end_utt(self):
+        body_err = ValueError("caller aborted")
+        engine = Fake(fail_end=RuntimeError("end_utt error"))
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+
+        with self.assertRaises(ValueError) as ctx:
+            with DecodeSession(
+                engine,
+                on_terminal=terminals.append,
+                on_release=lambda: releases.append(1),
+            ):
+                raise body_err
+
+        self.assertIs(ctx.exception, body_err)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+        self.assertIs(terminals[0].error, body_err)
+
+    def test_session_reentrant_callback_never_double_fires(self):
+        engine = Fake()
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+        session_holder: list[DecodeSession] = []
+
+        def on_terminal(outcome: SessionOutcome):
+            terminals.append(outcome)
+            session_holder[0].cancel("reentrant")
+            session_holder[0].revoke()
+
+        session = DecodeSession(
+            engine,
+            on_terminal=on_terminal,
+            on_release=lambda: releases.append(1),
+        )
+        session_holder.append(session)
+        session.cancel("first")
+
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].reason, "first")
+
+    def test_session_end_utt_failure_during_finish_and_cancel_still_releases(self):
+        end_err = RuntimeError("end_utt fail on finish")
+        engine = Fake(fail_end=end_err)
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+        session = DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        )
+        session.feed(b"ab")
+        with self.assertRaises(RuntimeError) as ctx:
+            session.finish()
+        self.assertIs(ctx.exception, end_err)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+
+        end_err2 = RuntimeError("end_utt fail on cancel")
+        engine2 = Fake(fail_end=end_err2)
+        terminals2: list[SessionOutcome] = []
+        releases2: list[int] = []
+        session2 = DecodeSession(
+            engine2,
+            on_terminal=terminals2.append,
+            on_release=lambda: releases2.append(1),
+        )
+        with self.assertRaises(RuntimeError) as ctx2:
+            session2.cancel("stop")
+        self.assertIs(ctx2.exception, end_err2)
+        self.assertEqual(engine2.end_calls, 1)
+        self.assertEqual(len(releases2), 1)
+        self.assertEqual(len(terminals2), 1)
+        self.assertEqual(terminals2[0].status, "cancelled")
+
+    def test_session_invalid_chunk_type_and_invalid_options(self):
+        engine = Fake()
+        with self.assertRaises(ValueError):
+            DecodeSession(engine, max_buffered_chunks=0)
+        with self.assertRaises(ValueError):
+            DecodeSession(engine, max_buffered_chunks=True)
+        with self.assertRaises(InvalidAudioError):
+            DecodeSession(engine, max_bytes=-1)
+        self.assertEqual(engine.start_calls, 0)
+
+        terminals: list[SessionOutcome] = []
+        releases: list[int] = []
+        session = DecodeSession(
+            engine,
+            on_terminal=terminals.append,
+            on_release=lambda: releases.append(1),
+        )
+        with self.assertRaises(InvalidAudioError):
+            session.feed("not-bytes")  # type: ignore[arg-type]
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0].status, "error")
+
+
+if __name__ == "__main__":
+    unittest.main()

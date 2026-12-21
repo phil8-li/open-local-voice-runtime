@@ -12,7 +12,19 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install .
       - run: python -m unittest -v
+      - run: python bench_wer_cer.py --json
       - run: local-voice --help
+      - name: Verify clean-directory Python wheel install
+        run: |
+          TMPDIR="$(mktemp -d)"
+          python -m venv "$TMPDIR/venv"
+          "$TMPDIR/venv/bin/python" -m pip install --no-deps .
+          (
+            cd "$TMPDIR"
+            "$TMPDIR/venv/bin/local-voice" --help
+            "$TMPDIR/venv/bin/python" -c 'from types import SimpleNamespace; from local_voice import DecodeSession, InvalidAudioError, decode; print("python clean-dir ok")'
+          )
+          rm -rf "$TMPDIR"
 
   typescript:
     runs-on: ubuntu-latest
@@ -25,5 +37,30 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm pack --dry-run
+      - name: Verify clean-directory npm tarball install
+        run: |
+          TMPDIR="$(mktemp -d)"
+          TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
+          (
+            cd "$TMPDIR"
+            npm init -y >/dev/null
+            npm install "./$TARBALL"
+            node --input-type=module -e '
+              import assert from "node:assert/strict";
+              import {
+                parseVoiceStreamEvent,
+                createVoiceStreamTranscriptReducer,
+                createVoiceSession,
+              } from "@phil8-li/open-local-voice-runtime";
+              const reduce = createVoiceStreamTranscriptReducer();
+              const ev = parseVoiceStreamEvent(JSON.stringify({ type: "transcript", segmentId: "s1", revision: 0, text: "hello", isFinal: true }));
+              assert.equal(reduce(ev)?.text, "hello");
+              const s = createVoiceSession({ recordingId: "r1" });
+              assert.equal(s.push({ type: "transcript", recordingId: "r1", segmentId: "s1", revision: 0, text: "hi", isFinal: true }).status, "accepted");
+              assert.equal(s.cancel("done").status, "cancelled");
+              console.log("npm clean-dir ok");
+            '
+          )
+          rm -rf "$TMPDIR"
       - name: Check the compiled files shipped in Git archives
         run: test -z "$(git status --porcelain -- dist)"
