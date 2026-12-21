@@ -440,40 +440,63 @@ class DecodeSession:
         if request is not None:
             self._terminate(request.status, reason=request.reason)
 
+    def _admit(self, size: int) -> bool:
+        if not size:
+            return True
+        if (len(self._queue) >= self._max_buffered_chunks or
+                (self._max_buffered_bytes is not None and self._buffered_bytes + size > self._max_buffered_bytes)):
+            return False
+        if self._max_bytes is not None and self._bytes_received + size > self._max_bytes:
+            raise InvalidAudioError(f"Audio stream exceeded max_bytes limit ({self._max_bytes})")
+        return True
+
+    def _snapshot_input(self, chunk: bytes | bytearray | memoryview) -> bytes | None:
+        # Acquiring and releasing a subclass's buffer can invoke arbitrary Python.
+        # Release it before calling teardown code, including on admission failure.
+        self._processing = True
+        try:
+            view = _pcm_buffer(chunk)
+            assert isinstance(view, memoryview)
+            with view:
+                if self.closed or not self._admit(view.nbytes):
+                    return None
+                return view.tobytes()
+        finally:
+            self._processing = False
+
     def feed(self, chunk: bytes | bytearray | memoryview) -> bool:
         """Snapshot after admission. On pressure drain and retry (split oversized chunks)."""
         if self.closed or self._processing:
             self._ignored_chunks += 1
             return False
-        buf = None
         try:
-            buf = _pcm_buffer(chunk)
-            size = len(buf) if isinstance(buf, bytes) else buf.nbytes
-            if not size:
-                return True
-            queued = self._buffered_bytes + size
-            if (len(self._queue) >= self._max_buffered_chunks or
-                    (self._max_buffered_bytes is not None and queued > self._max_buffered_bytes)):
-                self._dropped_chunks += 1
-                if self._raise_on_backpressure:
-                    raise BackpressureError("DecodeSession buffer full")
-                return False
-            if self._max_bytes is not None and self._bytes_received + size > self._max_bytes:
-                raise InvalidAudioError(f"Audio stream exceeded max_bytes limit ({self._max_bytes})")
-            self._queue.append(buf if isinstance(buf, bytes) else buf.tobytes())
-        except BackpressureError:
-            raise
+            if type(chunk) is bytes:
+                data = chunk if self._admit(len(chunk)) else None
+            else:
+                data = self._snapshot_input(chunk)
+                if self.closed:
+                    self._ignored_chunks += 1
+                    self._unwind()
+                    return False
         except BaseException as error:
             self._invalid_chunks += 1
             self._terminate("error", primary_error=error)
             raise
-        finally:
-            if isinstance(buf, memoryview):
-                buf.release()
+        if data is None:
+            self._dropped_chunks += 1
+            if self._raise_on_backpressure:
+                raise BackpressureError("DecodeSession buffer full")
+            return False
+        if not data:
+            return True
+        self._queue.append(data)
+        queued = self._buffered_bytes + len(data)
         self._buffered_bytes = queued
-        self._bytes_received += size
-        self._peak_bytes = max(self._peak_bytes, queued)
-        self._peak_chunks = max(self._peak_chunks, len(self._queue))
+        self._bytes_received += len(data)
+        if queued > self._peak_bytes:
+            self._peak_bytes = queued
+        if len(self._queue) > self._peak_chunks:
+            self._peak_chunks = len(self._queue)
         if not self._paused and self._high_water is not None and queued >= self._high_water:
             self._paused = True
             if self._on_high_water is not None:

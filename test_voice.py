@@ -951,6 +951,23 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaises(InvalidAudioError):
             decode([view], Fake())
 
+    def test_mutable_input_reentry_and_release_before_teardown(self):
+        buffer = bytearray(b"abcd")
+        session = DecodeSession(Fake(), max_bytes=2, on_release=buffer.clear)
+        with self.assertRaises(InvalidAudioError):
+            session.feed(buffer)
+        self.assertEqual(buffer, b"")
+        if sys.version_info >= (3, 12):
+            class RevokeOnBorrow(bytearray):
+                def __buffer__(self, flags):
+                    session.revoke()
+                    return memoryview(b"ab")
+
+            session = DecodeSession(Fake())
+            self.assertFalse(session.feed(RevokeOnBorrow(b"ab")))
+            self.assertEqual(session.outcome.status, "revoked")
+            self.assertEqual(session.buffered_bytes, 0)
+
     def test_view_protocol_zero_copy_and_queue_snapshot(self):
         views, originals = [], []
 
