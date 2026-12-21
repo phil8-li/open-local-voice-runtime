@@ -85,12 +85,11 @@ function tagOf(event) {
     return Object.hasOwn(event, "recordingId") ? event.recordingId : undefined;
 }
 function buildTranscript(event) {
-    const result = { text: event.text, isFinal: event.isFinal };
-    if (Object.hasOwn(event, "detectedLanguage"))
-        result.detectedLanguage = event.detectedLanguage;
-    if (Object.hasOwn(event, "recordingId"))
-        result.recordingId = event.recordingId;
-    return result;
+    return {
+        text: event.text, isFinal: event.isFinal,
+        ...(Object.hasOwn(event, "detectedLanguage") ? { detectedLanguage: event.detectedLanguage } : {}),
+        ...(Object.hasOwn(event, "recordingId") ? { recordingId: event.recordingId } : {}),
+    };
 }
 export function parseVoiceStreamEvent(raw) {
     if (typeof raw !== "string" || !fits(raw, VOICE_STREAM_MAX_WIRE_BYTES))
@@ -189,6 +188,9 @@ function rejectionCounts() {
 }
 /** Bounded single-recording session. Device release precedes terminal notification. */
 export function createVoiceSession(options = {}) {
+    return makeSession(options);
+}
+function makeSession(options, unregister) {
     const recordingId = options.recordingId;
     const ledger = revisions(recordingId, options.maxSegments ?? DEFAULT_MAX_SEGMENTS);
     const maxBufferedEvents = options.maxBufferedEvents ?? DEFAULT_MAX_BUFFERED_EVENTS;
@@ -209,6 +211,8 @@ export function createVoiceSession(options = {}) {
         ledger.clear();
         if (status === "cancelled" || status === "revoked" || !queue.size)
             queue.clear();
+        unregister?.();
+        unregister = undefined;
         const release = onReleaseDevice;
         const notify = onTerminal;
         onReleaseDevice = onTerminal = undefined;
@@ -320,20 +324,21 @@ export function createRecordingRouter(options = {}) {
                 throw new Error("Recording already active");
             if (sessions.size >= maxRecordings)
                 throw new RangeError("Too many active recordings");
-            const session = createVoiceSession({
+            const session = makeSession({
                 recordingId, maxSegments: segments ?? maxSegments, maxBufferedEvents: capacity ?? maxBufferedEvents,
-                onReleaseDevice(event) {
-                    sessions.delete(recordingId);
-                    terminated++;
+                onReleaseDevice: onReleaseDevice && ((event) => {
                     try {
-                        onReleaseDevice?.(event);
+                        onReleaseDevice(event);
                     }
                     catch (error) {
                         releaseFailures++;
                         throw error;
                     }
-                },
+                }),
                 onTerminal,
+            }, () => {
+                sessions.delete(recordingId);
+                terminated++;
             });
             sessions.set(recordingId, session);
             peakActive = Math.max(peakActive, sessions.size);

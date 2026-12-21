@@ -6,11 +6,14 @@ import { pathToFileURL } from "node:url"
 import * as current from "./dist/index.js"
 
 const revision = "f3bc3ce7e507650ae07c416dfa2cddaecc220c82"
-const baseline = process.argv[2]
-  ? pathToFileURL(resolve(process.argv[2], "dist/index.js")).href
+const args = process.argv.slice(2)
+const checkout = args.find(arg => arg !== "--scale")
+const baseline = checkout
+  ? pathToFileURL(resolve(checkout, "dist/index.js")).href
   : `data:text/javascript;base64,${execFileSync("git", ["show", `${revision}:dist/index.js`]).toString("base64")}`
 const previous = await import(baseline)
 const count = 65536
+const texts = Array.from({ length: count }, (_, i) => String(i).padStart(64, "0"))
 const trials = Number(process.env.TRIALS ?? 5)
 assert.ok(Number.isSafeInteger(trials) && trials > 0)
 function trial(api, size, profile = false) {
@@ -19,14 +22,14 @@ function trial(api, size, profile = false) {
   const s = api.createVoiceSession({ maxBufferedEvents: size })
   const pushStart = performance.now()
   for (let i = 0; i < size; i++) {
-    const event = { type: "transcript", segmentId: "one", revision: i, text: String(i).padStart(64, "0"), isFinal: false }
+    const event = { type: "transcript", segmentId: "one", revision: i, text: texts[i], isFinal: false }
     assert.equal(s.push(event).status, "accepted")
   }
   const pushMs = performance.now() - pushStart
   if (profile) global.gc?.()
   const queuedHeapDelta = process.memoryUsage().heapUsed - initial
   const drainStart = performance.now()
-  for (let i = 0; i < size; i++) assert.equal(Number(s.drain(1)[0].text), i)
+  for (let i = 0; i < size; i++) assert.equal(s.drain(1)[0].text, texts[i])
   const drainMs = performance.now() - drainStart
   assert.equal(s.drain().length, 0)
   return { pushMs, drainMs, queuedHeapDelta }
@@ -42,7 +45,39 @@ function measure(api) {
     queuedHeapDelta: trial(api, count, true).queuedHeapDelta,
   }
 }
+function scale() {
+  const session = current.createVoiceSession()
+  const ids = Array.from({ length: 4096 }, (_, i) => String(i))
+  let revision = 0
+  function replay(size) {
+    const start = performance.now()
+    for (let i = 0; i < size; i++, revision++) {
+      const event = { type: "transcript", segmentId: ids[revision % ids.length], revision,
+        text: texts[revision % count], isFinal: false }
+      if (session.push(event).status === "backpressure") {
+        assert.equal(session.drainEvents().length, 256)
+        assert.equal(session.push(event).status, "accepted")
+      }
+    }
+    session.drainEvents()
+    const elapsedMs = performance.now() - start
+    assert.equal(session.stats().acceptedEvents, revision)
+    global.gc?.()
+    return { size, elapsedMs, heapUsed: process.memoryUsage().heapUsed }
+  }
+  const warm = replay(250000)
+  const runs = [1, 2, 4, 8].map(millions => replay(millions * 1e6))
+  for (const segmentId of ids) {
+    const final = { type: "transcript", segmentId, revision, text: "done", isFinal: true }
+    assert.equal(session.push(final).status, "accepted")
+    assert.equal(session.push(final).reason, "stale-or-duplicate")
+    session.drain()
+  }
+  return { runs, heapGrowth: runs.at(-1).heapUsed - warm.heapUsed, stats: session.stats() }
+}
+
 const before = measure(previous)
 const after = measure(current)
-console.log(JSON.stringify({ node: process.version, baseline: process.argv[2] ?? revision, count, trials,
-  forcedGC: !!global.gc, before, after, drainSpeedup: before.medianDrainMs / after.medianDrainMs }, null, 2))
+console.log(JSON.stringify({ node: process.version, baseline: checkout ?? revision, count, trials,
+  forcedGC: !!global.gc, before, after, scale: args.includes("--scale") ? scale() : undefined,
+  drainSpeedup: before.medianDrainMs / after.medianDrainMs }, null, 2))

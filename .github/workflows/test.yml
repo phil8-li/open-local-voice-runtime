@@ -18,11 +18,21 @@ jobs:
         run: |
           TMPDIR="$(mktemp -d)"
           python -m venv "$TMPDIR/venv"
-          "$TMPDIR/venv/bin/python" -m pip install --no-deps .
+          python -m pip wheel --no-deps --wheel-dir "$TMPDIR" .
+          "$TMPDIR/venv/bin/python" -m pip install "$TMPDIR"/*.whl
           (
             cd "$TMPDIR"
             "$TMPDIR/venv/bin/local-voice" --help
-            "$TMPDIR/venv/bin/python" -c 'from types import SimpleNamespace; from local_voice import DecodeSession, InvalidAudioError, decode; print("python clean-dir ok")'
+            "$TMPDIR/venv/bin/python" - <<'PY'
+          import json, subprocess, sys, wave
+          from pathlib import Path
+          from local_voice import DecodeSession, InvalidAudioError, decode
+          with wave.open("silence.wav", "wb") as audio:
+              audio.setparams((1, 2, 16000, 0, "NONE", ""))
+              audio.writeframes(bytes(32000))
+          cli = Path(sys.executable).with_name("local-voice")
+          assert isinstance(json.loads(subprocess.check_output([cli, "silence.wav"]))["text"], str)
+          PY
           )
           rm -rf "$TMPDIR"
 
@@ -51,6 +61,7 @@ jobs:
                 parseVoiceStreamEvent,
                 createVoiceStreamTranscriptReducer,
                 createVoiceSession,
+                createRecordingRouter,
               } from "@phil8-li/open-local-voice-runtime";
               const reduce = createVoiceStreamTranscriptReducer();
               const ev = parseVoiceStreamEvent(JSON.stringify({ type: "transcript", segmentId: "s1", revision: 0, text: "hello", isFinal: true }));
@@ -58,6 +69,12 @@ jobs:
               const s = createVoiceSession({ recordingId: "r1" });
               assert.equal(s.push({ type: "transcript", recordingId: "r1", segmentId: "s1", revision: 0, text: "hi", isFinal: true }).status, "accepted");
               assert.equal(s.cancel("done").status, "cancelled");
+              const router = createRecordingRouter();
+              const recording = router.register("new");
+              router.push({ ...ev, recordingId: "new" });
+              assert.equal(recording.drainEvents()[0].revision, 0);
+              recording.revoke();
+              assert.equal(router.stats().activeRecordings, 0);
               console.log("npm clean-dir ok");
             '
           )
