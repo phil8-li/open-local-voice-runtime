@@ -1,10 +1,12 @@
 # Open Local Voice Runtime
 
-Transcribe WAV files offline with Python and PocketSphinx. Run on a CPU, stream PCM audio, or plug in your own speech recognizer.
+Transcribe WAV files offline with Python and PocketSphinx, or validate live transcript streams and enforce recording isolation in TypeScript with zero runtime dependencies.
 
-[![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [MIT License](LICENSE)
+[![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [Live Site & Interactive Lab](https://phil8-li.github.io/open-local-voice-runtime/) · [Setup Runbook](https://phil8-li.github.io/open-local-voice-runtime/setup.md) · [Compare](https://phil8-li.github.io/open-local-voice-runtime/compare/) · [llms.txt](https://phil8-li.github.io/open-local-voice-runtime/llms.txt) · [MIT License](LICENSE)
 
-The default model recognizes US English. After installation the CLI runs locally and prints a JSON object with a `text` field.
+**Who is it for?** Teams and builders who want deterministic offline speech-to-text decoding on CPU (`local_voice.py`) or a zero-dependency TypeScript ESM session and routing layer (`@phil8-li/open-local-voice-runtime`) where a late final from a cancelled recording never contaminates the next draft. Both runtimes are independent, perform no network calls, and write no audio or transcript logs.
+
+The default Python model recognizes US English. After installation the CLI runs locally and prints a JSON object with a `text` field.
 
 ## Quickstart
 
@@ -68,7 +70,11 @@ with DecodeSession(
 
 ## TypeScript API
 
-Install `@phil8-li/open-local-voice-runtime` (Node 24+ ESM) to validate live transcript events and manage recording-isolated sessions independently of Python.
+Install `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, zero runtime dependencies) to validate live transcript events and manage recording-isolated sessions independently of Python:
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e
+```
 
 ```ts
 import {

@@ -1,0 +1,77 @@
+# Open Local Voice Runtime
+
+> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+
+- **Author:** Haoyang (Phil) Li (`phil8-li`)
+- **License:** MIT
+- **Version:** 0.1.0
+- **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
+- **Repository:** https://github.com/phil8-li/open-local-voice-runtime
+- **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
+- **Python Package / CLI:** `open-local-voice-runtime` / `local-voice` (Python 3.10+)
+
+## Core user outcome
+
+A speaker cancels dictation and starts again. A late final from the first recording must never affect the second draft.
+
+## Verified bounds and counts
+
+| Metric | Verified value |
+| --- | --- |
+| Automated tests | 85 total (68 Python `unittest` + 17 Node 24 TypeScript) |
+| Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
+| Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
+| Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
+| Maximum WAV metadata chunks | 1,024 chunks scanned before recognizer startup |
+| Wire JSON & text bounds (TS) | 65,536 UTF-8 wire bytes / 32,768 UTF-8 text bytes |
+| Default queue bounds | 256 buffered events (TS circular FIFO) / 64 chunks (Python `DecodeSession`) |
+| Default segment cap (TS) | 4,096 segments per session/reducer |
+
+## Capabilities
+
+- Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)
+- Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption
+- Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines
+- Zero-dependency TypeScript ESM wire-event parser (parseVoiceStreamEvent) enforcing 65,536-byte wire JSON limits, 32,768-byte text bounds, and own-data-property snapshots
+- Monotonic transcript revision reducer (createVoiceStreamTranscriptReducer) that replaces provisional previews, permanently locks finals, and drops stale or duplicate revisions
+- Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) guaranteeing late finals from cancelled recording A never contaminate recording B
+- Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()
+- Exact-once teardown contract running onReleaseDevice() before onTerminal() across completion, cancel, revoke, and error without masking primary exceptions
+- Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation
+
+## Quickstart
+
+### Python CLI & offline decoder
+
+```sh
+git clone https://github.com/phil8-li/open-local-voice-runtime.git
+cd open-local-voice-runtime && pip install .
+ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav
+local-voice clip.wav
+```
+
+### TypeScript recording-isolated voice sessions
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e
+```
+
+```ts
+import { createRecordingRouter } from "@phil8-li/open-local-voice-runtime";
+
+const router = createRecordingRouter({ maxRecordings: 16, maxBufferedEvents: 256 });
+const rec = router.register("rec-B", {
+  onReleaseDevice: () => releaseMic(),
+  onTerminal: (outcome) => handleTerminal(outcome),
+});
+router.push({ type: "transcript", recordingId: "rec-B", segmentId: "s1", revision: 0, text: "Go forward ten meters.", isFinal: true });
+const events = rec.drainEvents();
+```
+
+## Further reading
+
+- [Coding-agent setup runbook](./setup.md)
+- [Runtime comparison & FAQ](./compare/index.md)
+- [llms.txt index](./llms.txt)
+- [Architecture](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/ARCHITECTURE.md)
+- [Verification & benchmarks](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/TESTING.md)
