@@ -3,8 +3,10 @@ export const VOICE_STREAM_MAX_TEXT_BYTES = 32_768;
 export const VOICE_STREAM_MAX_SEGMENT_ID_LENGTH = 128;
 export const VOICE_STREAM_MAX_RECORDING_ID_LENGTH = 128;
 export const VOICE_STREAM_MAX_LANGUAGE_LENGTH = 64;
+export const VOICE_STREAM_MAX_TIMESTAMP_WORDS = 2048;
 export const DEFAULT_MAX_SEGMENTS = 4096;
 export const DEFAULT_MAX_BUFFERED_EVENTS = 256;
+const VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES = 256;
 const VOICE_ERROR_CODES = [
     "permission-denied",
     "unsupported",
@@ -42,6 +44,49 @@ function field(raw, key) {
         throw new TypeError("Unexpected accessor");
     return descriptor.value;
 }
+function isNonNegativeSafeInteger(value) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function validateTimestamps(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        return null;
+    const startMs = field(raw, "startMs");
+    const endMs = field(raw, "endMs");
+    const rawWords = field(raw, "words");
+    if (!isNonNegativeSafeInteger(startMs) || !isNonNegativeSafeInteger(endMs) || endMs < startMs)
+        return null;
+    const normalizedStart = startMs + 0;
+    const normalizedEnd = endMs + 0;
+    if (rawWords === undefined)
+        return { startMs: normalizedStart, endMs: normalizedEnd };
+    if (!Array.isArray(rawWords) || rawWords.length > VOICE_STREAM_MAX_TIMESTAMP_WORDS)
+        return null;
+    const words = new Array(rawWords.length);
+    for (let i = 0; i < rawWords.length; i++) {
+        const item = field(rawWords, String(i));
+        if (!item || typeof item !== "object" || Array.isArray(item))
+            return null;
+        const word = field(item, "word");
+        const wStart = field(item, "startMs");
+        const wEnd = field(item, "endMs");
+        if (typeof word !== "string" || !word || !fits(word, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
+            !isNonNegativeSafeInteger(wStart) || !isNonNegativeSafeInteger(wEnd) || wEnd < wStart)
+            return null;
+        words[i] = { word, startMs: wStart + 0, endMs: wEnd + 0 };
+    }
+    return { startMs: normalizedStart, endMs: normalizedEnd, words };
+}
+function cloneTimestamps(timestamps) {
+    if (timestamps.words === undefined) {
+        return { startMs: timestamps.startMs, endMs: timestamps.endMs };
+    }
+    const words = new Array(timestamps.words.length);
+    for (let i = 0; i < timestamps.words.length; i++) {
+        const item = timestamps.words[i];
+        words[i] = { word: item.word, startMs: item.startMs, endMs: item.endMs };
+    }
+    return { startMs: timestamps.startMs, endMs: timestamps.endMs, words };
+}
 function validateVoiceStreamEventObject(raw) {
     try {
         if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -50,12 +95,14 @@ function validateVoiceStreamEventObject(raw) {
         const recordingId = field(raw, "recordingId");
         if (recordingId !== undefined && !isId(recordingId))
             return null;
-        const tag = recordingId !== undefined ? { recordingId } : {};
-        if (type === "ready" || type === "end")
-            return { type, ...tag };
+        if (type === "ready" || type === "end") {
+            return recordingId !== undefined ? { type, recordingId } : { type };
+        }
         if (type === "error") {
             const code = field(raw, "code");
-            return VOICE_ERROR_CODES.includes(code) ? { type, code, ...tag } : null;
+            if (!VOICE_ERROR_CODES.includes(code))
+                return null;
+            return recordingId !== undefined ? { type, code, recordingId } : { type, code };
         }
         if (type !== "transcript")
             return null;
@@ -64,6 +111,7 @@ function validateVoiceStreamEventObject(raw) {
         const text = field(raw, "text");
         const isFinal = field(raw, "isFinal");
         const detectedLanguage = field(raw, "detectedLanguage");
+        const rawTimestamps = field(raw, "timestamps");
         if (typeof segmentId !== "string" || !segmentId || !fits(segmentId, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) ||
             typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
             typeof text !== "string" || !fits(text, VOICE_STREAM_MAX_TEXT_BYTES) ||
@@ -71,25 +119,80 @@ function validateVoiceStreamEventObject(raw) {
             (detectedLanguage !== undefined &&
                 (typeof detectedLanguage !== "string" || !fits(detectedLanguage, VOICE_STREAM_MAX_LANGUAGE_LENGTH))))
             return null;
-        return {
-            type, segmentId, revision, text, isFinal,
-            ...(detectedLanguage !== undefined ? { detectedLanguage } : {}), ...tag,
-        };
+        if (rawTimestamps === undefined) {
+            if (detectedLanguage === undefined && recordingId === undefined) {
+                return { type, segmentId, revision, text, isFinal };
+            }
+            const event = { type, segmentId, revision, text, isFinal };
+            if (detectedLanguage !== undefined)
+                event.detectedLanguage = detectedLanguage;
+            if (recordingId !== undefined)
+                event.recordingId = recordingId;
+            return event;
+        }
+        const timestamps = validateTimestamps(rawTimestamps);
+        if (!timestamps)
+            return null;
+        const event = { type, segmentId, revision, text, isFinal, timestamps };
+        if (detectedLanguage !== undefined)
+            event.detectedLanguage = detectedLanguage;
+        if (recordingId !== undefined)
+            event.recordingId = recordingId;
+        return event;
     }
     catch {
         // Revoked proxies and descriptor traps can throw, even from Array.isArray.
         return null;
     }
 }
+function cloneTranscriptEvent(event) {
+    if (event.detectedLanguage === undefined &&
+        event.recordingId === undefined &&
+        event.timestamps === undefined) {
+        return {
+            type: event.type,
+            segmentId: event.segmentId,
+            revision: event.revision,
+            text: event.text,
+            isFinal: event.isFinal,
+        };
+    }
+    const copy = {
+        type: event.type,
+        segmentId: event.segmentId,
+        revision: event.revision,
+        text: event.text,
+        isFinal: event.isFinal,
+    };
+    if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
+        copy.detectedLanguage = event.detectedLanguage;
+    }
+    if (event.recordingId !== undefined && Object.hasOwn(event, "recordingId")) {
+        copy.recordingId = event.recordingId;
+    }
+    if (event.timestamps !== undefined && Object.hasOwn(event, "timestamps")) {
+        copy.timestamps = cloneTimestamps(event.timestamps);
+    }
+    return copy;
+}
 function tagOf(event) {
-    return Object.hasOwn(event, "recordingId") ? event.recordingId : undefined;
+    return event.recordingId !== undefined && Object.hasOwn(event, "recordingId") ? event.recordingId : undefined;
 }
 function buildTranscript(event) {
-    return {
-        text: event.text, isFinal: event.isFinal,
-        ...(Object.hasOwn(event, "detectedLanguage") ? { detectedLanguage: event.detectedLanguage } : {}),
-        ...(Object.hasOwn(event, "recordingId") ? { recordingId: event.recordingId } : {}),
+    const transcript = {
+        text: event.text,
+        isFinal: event.isFinal,
     };
+    if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
+        transcript.detectedLanguage = event.detectedLanguage;
+    }
+    if (event.recordingId !== undefined && Object.hasOwn(event, "recordingId")) {
+        transcript.recordingId = event.recordingId;
+    }
+    if (event.timestamps !== undefined && Object.hasOwn(event, "timestamps")) {
+        transcript.timestamps = cloneTimestamps(event.timestamps);
+    }
+    return transcript;
 }
 export function parseVoiceStreamEvent(raw) {
     if (typeof raw !== "string" || !fits(raw, VOICE_STREAM_MAX_WIRE_BYTES))
@@ -270,7 +373,7 @@ function makeSession(options, unregister) {
                 queue.push(event);
                 acceptedEvents++;
                 peakBufferedEvents = Math.max(peakBufferedEvents, queue.size);
-                return { status: "accepted", event: { ...event }, transcript: buildTranscript(event) };
+                return { status: "accepted", event: cloneTranscriptEvent(event), transcript: buildTranscript(event) };
             }
             acceptedEvents++;
             const tag = id !== undefined ? { recordingId: id } : {};
@@ -324,19 +427,26 @@ export function createRecordingRouter(options = {}) {
                 throw new Error("Recording already active");
             if (sessions.size >= maxRecordings)
                 throw new RangeError("Too many active recordings");
-            const session = makeSession({
-                recordingId, maxSegments: segments ?? maxSegments, maxBufferedEvents: capacity ?? maxBufferedEvents,
-                onReleaseDevice: onReleaseDevice && ((event) => {
-                    try {
-                        onReleaseDevice(event);
+            const sessionOptions = {
+                recordingId,
+                maxSegments: segments ?? maxSegments,
+                maxBufferedEvents: capacity ?? maxBufferedEvents,
+                ...(onReleaseDevice !== undefined
+                    ? {
+                        onReleaseDevice: (event) => {
+                            try {
+                                onReleaseDevice(event);
+                            }
+                            catch (error) {
+                                releaseFailures++;
+                                throw error;
+                            }
+                        },
                     }
-                    catch (error) {
-                        releaseFailures++;
-                        throw error;
-                    }
-                }),
-                onTerminal,
-            }, () => {
+                    : {}),
+                ...(onTerminal !== undefined ? { onTerminal } : {}),
+            };
+            const session = makeSession(sessionOptions, () => {
                 sessions.delete(recordingId);
                 terminated++;
             });
@@ -365,5 +475,436 @@ export function createRecordingRouter(options = {}) {
             activeRecordings: sessions.size, peakActive, terminated, releaseFailures, routedEvents,
             rejections: { ...rejections },
         }),
+    };
+}
+export const DEFAULT_CAPABILITY_LANGUAGES = Object.freeze([
+    "en",
+    "en-US",
+    "zh",
+    "zh-CN",
+    "zh-en",
+]);
+export const DEFAULT_POCKETSPHINX_CAPABILITIES = Object.freeze({
+    provider: "pocketsphinx-en-us",
+    languages: Object.freeze({
+        en: Object.freeze({ status: "available" }),
+        "en-US": Object.freeze({ status: "available" }),
+        zh: Object.freeze({
+            status: "unavailable",
+            reason: "Default PocketSphinx en-US model does not support Mandarin (zh).",
+        }),
+        "zh-CN": Object.freeze({
+            status: "unavailable",
+            reason: "Default PocketSphinx en-US model does not support Mandarin (zh-CN).",
+        }),
+        "zh-en": Object.freeze({
+            status: "unavailable",
+            reason: "Default PocketSphinx en-US model does not support Chinese-English code-switching (zh-en).",
+        }),
+    }),
+    hotwords: Object.freeze({
+        status: "unavailable",
+        reason: "Default PocketSphinx clip decoder does not support hotword biasing.",
+    }),
+    timestamps: Object.freeze({
+        status: "unavailable",
+        reason: "Default PocketSphinx clip decoder does not emit segment or word timestamps.",
+    }),
+});
+function safeField(raw, key) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        return undefined;
+    try {
+        return field(raw, key);
+    }
+    catch {
+        return undefined;
+    }
+}
+function isDefaultPocketSphinxProvider(name) {
+    const lower = name.trim().toLowerCase();
+    return lower === "pocketsphinx-en-us" || lower === "pocketsphinx";
+}
+function isChineseLanguageTag(language) {
+    const lower = language.trim().toLowerCase();
+    return (lower === "zh" ||
+        lower.startsWith("zh-") ||
+        lower.startsWith("zh_") ||
+        lower.includes("-zh") ||
+        lower.includes("_zh"));
+}
+function cloneCapabilityDetail(detail) {
+    return detail.reason !== undefined
+        ? { status: detail.status, reason: detail.reason }
+        : { status: detail.status };
+}
+function normalizeCapabilityDetail(raw, unavailableReason) {
+    if (raw === true)
+        return { status: "available" };
+    if (raw === false)
+        return { status: "unavailable", reason: unavailableReason };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        const status = safeField(raw, "status");
+        const reason = safeField(raw, "reason");
+        const cleanReason = typeof reason === "string" && reason.trim().length > 0 ? reason.trim() : undefined;
+        if (status === "available") {
+            return cleanReason !== undefined ? { status: "available", reason: cleanReason } : { status: "available" };
+        }
+        if (status === "unavailable") {
+            return { status: "unavailable", reason: cleanReason ?? unavailableReason };
+        }
+    }
+    return { status: "unavailable", reason: unavailableReason };
+}
+function defaultPocketSphinxLanguageDetail(language) {
+    if (language === "en" || language === "en-US")
+        return { status: "available" };
+    if (language === "zh")
+        return cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.languages["zh"]);
+    if (language === "zh-CN")
+        return cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.languages["zh-CN"]);
+    if (language === "zh-en")
+        return cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.languages["zh-en"]);
+    return {
+        status: "unavailable",
+        reason: `Default PocketSphinx en-US model does not support ${language}.`,
+    };
+}
+function extractRequestedLanguages(options) {
+    const list = Array.isArray(options)
+        ? options
+        : options && typeof options === "object" && "languages" in options && Array.isArray(options.languages)
+            ? options.languages
+            : DEFAULT_CAPABILITY_LANGUAGES;
+    const unique = [];
+    const seen = new Set();
+    for (const item of list) {
+        if (typeof item !== "string")
+            continue;
+        const trimmed = item.trim();
+        if (!trimmed || seen.has(trimmed))
+            continue;
+        seen.add(trimmed);
+        unique.push(trimmed);
+    }
+    return unique;
+}
+function readDeclaredLanguages(rawLanguages, providerName) {
+    const declared = new Map();
+    if (Array.isArray(rawLanguages)) {
+        for (let i = 0; i < rawLanguages.length; i++) {
+            try {
+                const entry = field(rawLanguages, String(i));
+                if (typeof entry === "string" && entry.trim().length > 0) {
+                    declared.set(entry.trim(), { status: "available" });
+                }
+            }
+            catch {
+                // Ignore accessor/proxy traps on array elements.
+            }
+        }
+        return declared;
+    }
+    if (rawLanguages && typeof rawLanguages === "object") {
+        try {
+            for (const key of Object.keys(rawLanguages)) {
+                const val = field(rawLanguages, key);
+                declared.set(key, normalizeCapabilityDetail(val, `Language '${key}' is unavailable for provider '${providerName}'.`));
+            }
+        }
+        catch {
+            // Ignore accessor/proxy traps and fall back to explicit unavailable details.
+        }
+    }
+    return declared;
+}
+function definePropertySafe(target, key, value) {
+    Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+    });
+}
+export function probeVoiceProviderCapabilities(provider, options) {
+    const requestedLanguages = extractRequestedLanguages(options);
+    if (provider === null || provider === undefined) {
+        const languages = {};
+        for (const lang of requestedLanguages) {
+            definePropertySafe(languages, lang, defaultPocketSphinxLanguageDetail(lang));
+        }
+        return {
+            provider: DEFAULT_POCKETSPHINX_CAPABILITIES.provider,
+            languages,
+            hotwords: cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords),
+            timestamps: cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps),
+        };
+    }
+    if (typeof provider === "string") {
+        const trimmed = provider.trim();
+        if (isDefaultPocketSphinxProvider(trimmed)) {
+            return probeVoiceProviderCapabilities(null, requestedLanguages);
+        }
+        const providerName = trimmed || "unknown";
+        const languages = {};
+        for (const lang of requestedLanguages) {
+            definePropertySafe(languages, lang, {
+                status: "unavailable",
+                reason: `Provider '${providerName}' did not declare support for language '${lang}'.`,
+            });
+        }
+        return {
+            provider: providerName,
+            languages,
+            hotwords: { status: "unavailable", reason: `Provider '${providerName}' did not declare hotwords support.` },
+            timestamps: { status: "unavailable", reason: `Provider '${providerName}' did not declare timestamps support.` },
+        };
+    }
+    if (typeof provider !== "object" || Array.isArray(provider)) {
+        const languages = {};
+        for (const lang of requestedLanguages) {
+            definePropertySafe(languages, lang, {
+                status: "unavailable",
+                reason: `Provider 'unknown' did not declare support for language '${lang}'.`,
+            });
+        }
+        return {
+            provider: "unknown",
+            languages,
+            hotwords: { status: "unavailable", reason: "Provider 'unknown' did not declare hotwords support." },
+            timestamps: { status: "unavailable", reason: "Provider 'unknown' did not declare timestamps support." },
+        };
+    }
+    const rawCapabilities = safeField(provider, "capabilities");
+    let capSource = provider;
+    let capabilitiesFailed = false;
+    if (typeof rawCapabilities === "function") {
+        try {
+            const result = rawCapabilities.call(provider);
+            if (result && typeof result === "object" && !Array.isArray(result)) {
+                capSource = result;
+            }
+            else {
+                capSource = {};
+            }
+        }
+        catch {
+            capabilitiesFailed = true;
+            capSource = {};
+        }
+    }
+    else if (rawCapabilities && typeof rawCapabilities === "object" && !Array.isArray(rawCapabilities)) {
+        capSource = rawCapabilities;
+    }
+    const candidateNames = [
+        safeField(capSource, "provider"),
+        safeField(provider, "provider"),
+        safeField(capSource, "name"),
+        safeField(provider, "name"),
+    ].filter((v) => typeof v === "string" && v.trim().length > 0);
+    const isPocketSphinx = candidateNames.some(isDefaultPocketSphinxProvider);
+    const providerName = isPocketSphinx
+        ? DEFAULT_POCKETSPHINX_CAPABILITIES.provider
+        : (candidateNames[0]?.trim() ?? "unknown");
+    const rawLanguages = capabilitiesFailed
+        ? undefined
+        : (safeField(capSource, "languages") ?? (capSource !== provider ? safeField(provider, "languages") : undefined));
+    const declaredLanguages = readDeclaredLanguages(rawLanguages, providerName);
+    const languages = {};
+    for (const lang of requestedLanguages) {
+        if (isPocketSphinx) {
+            if (isChineseLanguageTag(lang)) {
+                definePropertySafe(languages, lang, defaultPocketSphinxLanguageDetail(lang));
+            }
+            else if (lang === "en" || lang === "en-US") {
+                const declared = declaredLanguages.get(lang);
+                definePropertySafe(languages, lang, declared && declared.status === "unavailable" ? declared : { status: "available" });
+            }
+            else {
+                definePropertySafe(languages, lang, defaultPocketSphinxLanguageDetail(lang));
+            }
+        }
+        else {
+            const declared = declaredLanguages.get(lang);
+            definePropertySafe(languages, lang, declared ?? {
+                status: "unavailable",
+                reason: `Provider '${providerName}' did not declare support for language '${lang}'.`,
+            });
+        }
+    }
+    const rawHotwords = capabilitiesFailed
+        ? undefined
+        : (safeField(capSource, "hotwords") ?? (capSource !== provider ? safeField(provider, "hotwords") : undefined));
+    const rawTimestamps = capabilitiesFailed
+        ? undefined
+        : (safeField(capSource, "timestamps") ?? (capSource !== provider ? safeField(provider, "timestamps") : undefined));
+    const hotwords = rawHotwords === undefined && isPocketSphinx
+        ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords)
+        : normalizeCapabilityDetail(rawHotwords, `Provider '${providerName}' did not declare hotwords support.`);
+    const timestamps = rawTimestamps === undefined && isPocketSphinx
+        ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps)
+        : normalizeCapabilityDetail(rawTimestamps, `Provider '${providerName}' did not declare timestamps support.`);
+    return { provider: providerName, languages, hotwords, timestamps };
+}
+function toConfirmedSegment(event) {
+    const segment = {
+        segmentId: event.segmentId,
+        revision: event.revision,
+        text: event.text,
+    };
+    if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
+        segment.detectedLanguage = event.detectedLanguage;
+    }
+    if (event.recordingId !== undefined && Object.hasOwn(event, "recordingId")) {
+        segment.recordingId = event.recordingId;
+    }
+    if (event.timestamps !== undefined && Object.hasOwn(event, "timestamps")) {
+        segment.timestamps = cloneTimestamps(event.timestamps);
+    }
+    return segment;
+}
+function cloneConfirmedSegment(segment) {
+    const copy = {
+        segmentId: segment.segmentId,
+        revision: segment.revision,
+        text: segment.text,
+    };
+    if (segment.detectedLanguage !== undefined)
+        copy.detectedLanguage = segment.detectedLanguage;
+    if (segment.recordingId !== undefined)
+        copy.recordingId = segment.recordingId;
+    if (segment.timestamps !== undefined)
+        copy.timestamps = cloneTimestamps(segment.timestamps);
+    return copy;
+}
+export function createHeadlessTranscriptConsumer(options = {}) {
+    const recordingId = options.recordingId;
+    const userOnTerminal = options.onTerminal;
+    const interimBySegment = new Map();
+    const pendingFinals = [];
+    const confirmed = [];
+    let finalized = false;
+    function finalize(terminalStatus) {
+        if (finalized)
+            return;
+        finalized = true;
+        if (terminalStatus === "end") {
+            for (const segment of pendingFinals)
+                confirmed.push(segment);
+        }
+        pendingFinals.length = 0;
+        interimBySegment.clear();
+    }
+    const sessionOptions = {
+        ...(options.recordingId !== undefined ? { recordingId: options.recordingId } : {}),
+        ...(options.maxSegments !== undefined ? { maxSegments: options.maxSegments } : {}),
+        ...(options.maxBufferedEvents !== undefined ? { maxBufferedEvents: options.maxBufferedEvents } : {}),
+        ...(options.onReleaseDevice !== undefined ? { onReleaseDevice: options.onReleaseDevice } : {}),
+        onTerminal: (event) => {
+            finalize(event.status);
+            userOnTerminal?.(event);
+        },
+    };
+    const session = createVoiceSession(sessionOptions);
+    return {
+        push(rawOrEvent) {
+            const result = session.push(rawOrEvent);
+            if (result.status === "accepted" && result.event.type === "transcript") {
+                const drained = session.drainEvents();
+                for (const ev of drained) {
+                    if (ev.isFinal) {
+                        interimBySegment.delete(ev.segmentId);
+                        pendingFinals.push(toConfirmedSegment(ev));
+                    }
+                    else {
+                        interimBySegment.set(ev.segmentId, ev.text);
+                    }
+                }
+            }
+            return result;
+        },
+        stop() {
+            const existing = session.state().terminal;
+            if (existing !== null)
+                return existing;
+            const endEvent = recordingId !== undefined ? { type: "end", recordingId } : { type: "end" };
+            session.push(endEvent);
+            return session.state().terminal;
+        },
+        abort(reason = "aborted") {
+            return session.cancel(reason);
+        },
+        revoke(reason) {
+            return session.revoke(reason);
+        },
+        interimText() {
+            if (interimBySegment.size === 0)
+                return "";
+            return Array.from(interimBySegment.values()).join(" ");
+        },
+        confirmedText() {
+            if (confirmed.length === 0)
+                return "";
+            return confirmed.map((segment) => segment.text).join(" ");
+        },
+        confirmedSegments() {
+            return confirmed.map(cloneConfirmedSegment);
+        },
+        state: () => session.state(),
+        stats: () => session.stats(),
+    };
+}
+export function replayVoiceStreamEvents(events, options = {}) {
+    const { recordingId, maxSegments, abortAfterEventIndex } = options;
+    if (abortAfterEventIndex !== undefined && (!Number.isSafeInteger(abortAfterEventIndex) || abortAfterEventIndex < 0)) {
+        throw new RangeError("abortAfterEventIndex must be a non-negative integer");
+    }
+    const sessionOptions = {
+        ...(recordingId !== undefined ? { recordingId } : {}),
+        ...(maxSegments !== undefined ? { maxSegments } : {}),
+    };
+    const session = createVoiceSession(sessionOptions);
+    const interimHistory = [];
+    const pendingFinals = [];
+    const confirmedSegments = [];
+    let index = 0;
+    for (const raw of events) {
+        const result = session.push(raw);
+        if (result.status === "accepted") {
+            if (result.event.type === "transcript") {
+                const drained = session.drainEvents();
+                for (const ev of drained) {
+                    if (ev.isFinal)
+                        pendingFinals.push(toConfirmedSegment(ev));
+                    else
+                        interimHistory.push(ev);
+                }
+            }
+            else if (result.event.type === "end") {
+                for (const segment of pendingFinals)
+                    confirmedSegments.push(segment);
+                pendingFinals.length = 0;
+            }
+            else if (result.event.type === "error") {
+                pendingFinals.length = 0;
+            }
+        }
+        if (abortAfterEventIndex !== undefined && index === abortAfterEventIndex) {
+            const terminal = session.cancel("aborted");
+            if (terminal.status === "cancelled") {
+                pendingFinals.length = 0;
+            }
+        }
+        index++;
+    }
+    const stats = session.stats();
+    return {
+        ...(recordingId !== undefined ? { recordingId } : {}),
+        status: stats.status,
+        acceptedEvents: stats.acceptedEvents,
+        interimHistory,
+        confirmedSegments,
+        confirmedText: confirmedSegments.map((segment) => segment.text).join(" "),
+        rejectedCounts: stats.rejections,
     };
 }
