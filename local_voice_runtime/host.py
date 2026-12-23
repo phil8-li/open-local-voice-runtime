@@ -140,7 +140,10 @@ class _ThreadWorker:
 
 def _child(connection: Any, factory: EngineFactory, warmup: bool) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C reaches the whole group; the parent decides.
-    os.dup2(2, 1)  # A model that prints must not write into the output of the host.
+    try:
+        os.dup2(2, 1)  # A model that prints must not write into the output of the host.
+    except OSError:
+        pass  # A host without standard error.
     engine, loaded = _load(factory, warmup)
     connection.send(loaded)
     if engine is None:
