@@ -34,6 +34,7 @@ MAX_LINE_BYTES = 1024 * 1024  # 1 MiB
 SPOOL_FILE_SECONDS = 10
 SPOOL_FILE_SAMPLES = SPOOL_FILE_SECONDS * SAMPLE_RATE
 SPOOL_FILE_BYTES = SPOOL_FILE_SAMPLES * 2
+_WIN_LOCK_OFFSET = 0x7FFFFFF0
 
 JournalErrorCode = Literal["journal-corrupt", "journal-busy", "journal-version"]
 
@@ -68,7 +69,7 @@ def _ensure_private_dir(directory: Path) -> None:
 def _lock_fd(fd: int) -> None:
     if sys.platform == "win32":  # pragma: no cover - Windows locking
         pos = os.lseek(fd, 0, os.SEEK_CUR)
-        os.lseek(fd, 0, os.SEEK_SET)
+        os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         except OSError as error:
@@ -91,8 +92,12 @@ def _lock_fd(fd: int) -> None:
 def _unlock_fd(fd: int) -> None:
     if sys.platform == "win32":  # pragma: no cover - Windows locking
         try:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            pos = os.lseek(fd, 0, os.SEEK_CUR)
+            os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            finally:
+                os.lseek(fd, pos, os.SEEK_SET)
         except OSError:
             pass
     else:
@@ -100,6 +105,37 @@ def _unlock_fd(fd: int) -> None:
             fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
             pass
+
+
+def _same_file(fd: int, path: Path) -> bool:
+    if sys.platform == "win32":
+        return True
+    st_fd = os.fstat(fd)
+    try:
+        st_path = os.stat(path)
+    except FileNotFoundError:
+        return False
+    return st_fd.st_dev == st_path.st_dev and st_fd.st_ino == st_path.st_ino
+
+
+def _validate_end_fields(
+    state: object,
+    end_sample: object,
+    segments: object,
+    gaps: object,
+    *,
+    confirmed: int,
+    next_index: int,
+) -> bool:
+    return (
+        state in ("completed", "cancelled", "failed")
+        and type(end_sample) is int
+        and end_sample >= confirmed
+        and type(segments) is int
+        and segments == next_index
+        and type(gaps) is int
+        and gaps >= 0
+    )
 
 
 def _reject_non_json_constant(token: str) -> None:
@@ -247,6 +283,7 @@ class Journal:
         size: int,
         *,
         fsync: bool,
+        end: End | None = None,
     ) -> None:
         self._fd: int | None = fd
         self._path = path
@@ -254,6 +291,7 @@ class Journal:
         self._size = size
         self._fsync = fsync
         self._broken = False
+        self._end: End | None = end
 
     @classmethod
     def open(
@@ -263,16 +301,34 @@ class Journal:
         dir_path = Path(directory)
         _ensure_private_dir(dir_path)
         file_path = dir_path / f"{rec_hash}.jsonl"
-        existed = file_path.exists()
 
-        fd = os.open(str(file_path), os.O_RDWR | os.O_CREAT, 0o600)
-        if sys.platform != "win32" and not existed:
+        fd = -1
+        for _ in range(64):
+            existed = file_path.exists()
+            fd = os.open(
+                str(file_path),
+                os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0),
+                0o600,
+            )
+            if sys.platform != "win32" and not existed:
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError:
+                    pass
             try:
-                os.fchmod(fd, 0o600)
-            except OSError:
-                pass
+                _lock_fd(fd)
+            except BaseException:
+                os.close(fd)
+                raise
+            if _same_file(fd, file_path):
+                break
+            _unlock_fd(fd)
+            os.close(fd)
+            fd = -1
+        if fd == -1:
+            raise OSError(errno.EAGAIN, "Journal file changed repeatedly during open")
+
         try:
-            _lock_fd(fd)
             file_size = os.fstat(fd).st_size
             header_line = _encode_line(
                 {
@@ -298,6 +354,7 @@ class Journal:
             confirmed = 0
             next_index = 0
             ended = False
+            end_record: End | None = None
             dropped_bytes = 0
             good_size = 0
             line_num = 0
@@ -381,20 +438,26 @@ class Journal:
                     end_sample = obj.get("endSample")
                     segments = obj.get("segments")
                     gaps = obj.get("gaps")
-                    if (
-                        state not in ("completed", "cancelled", "failed")
-                        or type(end_sample) is not int
-                        or end_sample < confirmed
-                        or type(segments) is not int
-                        or segments != next_index
-                        or type(gaps) is not int
-                        or gaps < 0
+                    if not _validate_end_fields(
+                        state,
+                        end_sample,
+                        segments,
+                        gaps,
+                        confirmed=confirmed,
+                        next_index=next_index,
                     ):
                         raise JournalError(
                             "journal-corrupt",
                             f"invalid end record at offset {offset}",
                             offset=offset,
                         )
+                    assert (
+                        isinstance(state, str)
+                        and type(end_sample) is int
+                        and type(segments) is int
+                        and type(gaps) is int
+                    )
+                    end_record = End(state, end_sample, segments, gaps)  # type: ignore[arg-type]
                     ended = True
                     good_size = offset + len(raw_line)
                     continue
@@ -426,7 +489,7 @@ class Journal:
                 ended=ended,
                 dropped_bytes=dropped_bytes,
             )
-            return cls(fd, file_path, stored, good_size, fsync=fsync)
+            return cls(fd, file_path, stored, good_size, fsync=fsync, end=end_record)
         except BaseException:
             _unlock_fd(fd)
             os.close(fd)
@@ -465,8 +528,16 @@ class Journal:
         self._size = prev_size + len(line)
 
     def append(self, commit: Commit) -> None:
+        if not isinstance(commit, Commit):
+            raise TypeError("Expected a Commit")
         if self.stored.ended:
             raise ValueError("Cannot append after journal end")
+        if (
+            type(commit.index) is not int
+            or type(commit.start_sample) is not int
+            or type(commit.end_sample) is not int
+        ):
+            raise ValueError("Commit index and sample bounds must be integers")
         if commit.index != self.stored.next_index:
             raise ValueError(
                 f"Expected commit index {self.stored.next_index}, got {commit.index}"
@@ -477,7 +548,22 @@ class Journal:
             )
         if commit.end_sample <= commit.start_sample:
             raise ValueError("Commit end_sample must exceed start_sample")
+        if commit.kind not in ("speech", "silence", "gap"):
+            raise ValueError(f"Unsupported commit kind {commit.kind!r}")
+        if type(commit.revision) is not int or commit.revision < 0:
+            raise ValueError("Commit revision must be a non-negative integer")
+        if type(commit.text) is not str:
+            raise ValueError("Commit text must be a string")
         wire = to_wire(commit, self.stored.recording_id)
+        try:
+            parsed = commit_from_wire(wire)
+        except KeyError as error:
+            raise ValueError(f"Malformed commit field: {error}") from error
+        if (
+            parsed.index != self.stored.next_index
+            or parsed.start_sample != self.stored.confirmed_sample
+        ):
+            raise ValueError("Commit does not continue journal timeline")
         line = _encode_line(wire)
         self._write_line(line)
         self.stored = StoredRecording(
@@ -489,11 +575,23 @@ class Journal:
         )
 
     def finish(self, end: End) -> None:
+        if not isinstance(end, End):
+            raise TypeError("Expected an End")
         if self.stored.ended:
             raise ValueError("Journal already ended")
+        if not _validate_end_fields(
+            end.state,
+            end.end_sample,
+            end.commits,
+            end.gaps,
+            confirmed=self.stored.confirmed_sample,
+            next_index=self.stored.next_index,
+        ):
+            raise ValueError("Invalid end record for current journal state")
         wire = to_wire(end, self.stored.recording_id)
         line = _encode_line(wire)
         self._write_line(line)
+        self._end = end
         self.stored = StoredRecording(
             recording_id=self.stored.recording_id,
             confirmed_sample=self.stored.confirmed_sample,
@@ -506,22 +604,42 @@ class Journal:
         if self._fd is None:
             raise OSError(errno.EBADF, "Journal is closed")
         limit = self._size
-        with open(self._path, "rb") as fp:
-            header = fp.readline()
-            if not header:
-                return
-            pos = len(header)
-            while pos < limit:
-                raw = fp.readline()
-                if not raw:
-                    break
-                pos += len(raw)
-                if pos > limit:
-                    break
+        buf = bytearray()
+        pos = 0
+        read_pos = 0
+        chunk_size = 65536
+        header_seen = False
+
+        while True:
+            nl = buf.find(b"\n", pos)
+            if nl != -1:
+                raw = bytes(buf[pos : nl + 1])
+                pos = nl + 1
+                if pos >= len(buf):
+                    buf.clear()
+                    pos = 0
+                if not header_seen:
+                    header_seen = True
+                    continue
                 obj = _JSON_DECODE(raw.decode("utf-8"))
                 if obj.get("type") == "end":
-                    break
+                    return
                 yield commit_from_wire(obj)
+                continue
+
+            if read_pos >= limit:
+                return
+            if self._fd is None:
+                raise OSError(errno.EBADF, "Journal is closed")
+            if pos > 0:
+                del buf[:pos]
+                pos = 0
+            os.lseek(self._fd, read_pos, os.SEEK_SET)
+            more = os.read(self._fd, min(chunk_size, limit - read_pos))
+            if not more:
+                return
+            read_pos += len(more)
+            buf.extend(more)
 
     def close(self) -> None:
         fd = self._fd
@@ -607,8 +725,20 @@ class Spool:
         path = self._dir / f"{start_sample:012d}.pcm"
         prev = self._files.get(start_sample)
         if prev is not None:
+            if prev[1] > 0:
+                raise ValueError(
+                    f"Spool segment at sample {start_sample} already holds data"
+                )
             self._total_bytes -= prev[1]
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        fd = os.open(
+            str(path),
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
         if sys.platform != "win32":
             try:
                 os.fchmod(fd, 0o600)
@@ -632,6 +762,14 @@ class Spool:
             raise ValueError("Expected complete 16-bit PCM samples")
         if not data:
             return
+        end_sample = start_sample + len(data) // 2
+        for f_start, (_, f_size) in self._files.items():
+            if f_size > 0:
+                f_end = f_start + (f_size // 2)
+                if start_sample < f_end and f_start < end_sample:
+                    raise ValueError(
+                        f"Spool range [{start_sample}, {end_sample}) overlaps existing [{f_start}, {f_end})"
+                    )
         if self._total_bytes + len(data) > self._max_bytes:
             raise OSError(errno.ENOSPC, "Audio spool capacity exceeded")
 
@@ -765,7 +903,7 @@ def purge(directory: str | Path, *, older_than_s: float) -> list[Path]:
         seen_audio_dirs.add(audio_dir)
 
         try:
-            fd = os.open(str(entry), os.O_RDWR)
+            fd = os.open(str(entry), os.O_RDWR | getattr(os, "O_BINARY", 0))
         except OSError:
             continue
         locked = False
@@ -776,10 +914,13 @@ def purge(directory: str | Path, *, older_than_s: float) -> list[Path]:
             except JournalError:
                 continue  # Open by another writer; skip.
 
-            targets = [entry]
+            if not _same_file(fd, entry):
+                continue
+
+            newest = os.fstat(fd).st_mtime
             if audio_dir.is_dir():
-                targets.append(audio_dir)
-            if _newest_mtime(targets) > cutoff:
+                newest = max(newest, _newest_mtime([audio_dir]))
+            if newest > cutoff:
                 continue
 
             if (
