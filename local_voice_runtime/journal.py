@@ -106,6 +106,9 @@ def _reject_non_json_constant(token: str) -> None:
     raise ValueError(f"Non-standard JSON constant: {token}")
 
 
+_JSON_DECODE = json.JSONDecoder(parse_constant=_reject_non_json_constant).decode
+
+
 def _encode_line(payload: dict[str, object]) -> bytes:
     body = json.dumps(
         payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -122,17 +125,32 @@ def _parse_verified_line(raw: bytes) -> dict[str, object] | None:
     if not raw or len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
         return None
     body = raw[:-1]
+    # Fast-path CRC verification on standard compact encoding before JSON parsing
+    if len(body) >= 22 and body[-20:-10] == b',"crc32":"' and body[-2:] == b'"}':
+        crc_bytes = body[-10:-2]
+        expected_bytes = f"{zlib.crc32(body[:-20]) & 0xFFFFFFFF:08x}".encode("ascii")
+        if crc_bytes.lower() != expected_bytes:
+            return None
+        try:
+            obj = _JSON_DECODE(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        if type(obj) is not dict or not obj:
+            return None
+        if next(reversed(obj)) != "crc32":
+            return None
+        return obj
+
     pos = body.rfind(b',"crc32"')
     if pos <= 0:
         return None
     try:
-        obj = json.loads(body.decode("utf-8"), parse_constant=_reject_non_json_constant)
+        obj = _JSON_DECODE(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if type(obj) is not dict or not obj:
         return None
-    last_key = next(reversed(obj))
-    if last_key != "crc32":
+    if next(reversed(obj)) != "crc32":
         return None
     crc_val = obj["crc32"]
     if type(crc_val) is not str or len(crc_val) != 8:
@@ -144,28 +162,31 @@ def _parse_verified_line(raw: bytes) -> dict[str, object] | None:
 
 
 def _iter_bounded_lines(fd: int, file_size: int) -> Iterator[tuple[int, bytes, bool]]:
-    """Yield (byte_offset, line_bytes, is_last) without loading unbounded lines."""
+    """Yield (byte_offset, line_bytes, is_last) without quadratic shifts or unbounded lines."""
     os.lseek(fd, 0, os.SEEK_SET)
     buf = bytearray()
+    pos = 0
     buf_offset = 0
     read_pos = 0
     chunk_size = 65536
 
     while True:
-        nl = buf.find(b"\n")
+        nl = buf.find(b"\n", pos)
         if nl != -1:
-            line = bytes(buf[: nl + 1])
-            del buf[: nl + 1]
+            line = bytes(buf[pos : nl + 1])
+            pos = nl + 1
             end_pos = buf_offset + len(line)
             is_last = end_pos == file_size
             yield buf_offset, line, is_last
             buf_offset = end_pos
+            if pos >= len(buf):
+                buf.clear()
+                pos = 0
             continue
 
-        if len(buf) > MAX_LINE_BYTES:
-            # Oversized line without newline: report remaining file or up to next newline.
+        unread = len(buf) - pos
+        if unread > MAX_LINE_BYTES:
             remaining_to_eof = file_size - buf_offset
-            # Check whether another newline exists later in the file.
             has_later_nl = False
             while read_pos < file_size:
                 more = os.read(fd, chunk_size)
@@ -174,21 +195,24 @@ def _iter_bounded_lines(fd: int, file_size: int) -> Iterator[tuple[int, bytes, b
                 read_pos += len(more)
                 idx = more.find(b"\n")
                 if idx != -1:
-                    # Only if bytes exist after that newline is there another line.
                     nl_pos = (read_pos - len(more)) + idx + 1
                     has_later_nl = nl_pos < file_size
                     break
             yield (
                 buf_offset,
-                bytes(buf[: MAX_LINE_BYTES + 1]),
+                bytes(buf[pos : pos + MAX_LINE_BYTES + 1]),
                 (not has_later_nl and remaining_to_eof > 0),
             )
             return
 
         if read_pos >= file_size:
-            if buf:
-                yield buf_offset, bytes(buf), True
+            if unread:
+                yield buf_offset, bytes(buf[pos:]), True
             return
+
+        if pos > 0:
+            del buf[:pos]
+            pos = 0
 
         more = os.read(fd, min(chunk_size, file_size - read_pos))
         if not more:
