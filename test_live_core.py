@@ -1,0 +1,557 @@
+"""The live state machine against a model that sees the whole recording at once. No threads, no clock."""
+from __future__ import annotations
+
+from collections import Counter
+from itertools import product
+import random
+import re
+import unittest
+
+from local_voice_runtime.contracts import (
+    SAMPLE_RATE, Commit, End, EngineInfo, LiveOptions, Partial, Problem, Recognition, StoredRecording, TimedWord,
+)
+from local_voice_runtime.core import (
+    MAX_FINALS, Emit, LiveCore, Release, Store, Submit, Withdraw, split_units,
+)
+
+FRAME = 512
+MS = SAMPLE_RATE // 1000
+
+
+def expected_ranges(track, options, max_seconds=30, start=0):
+    """Reference: (kind, start, end, forced) for a finished recording, by search over the whole track.
+
+    `track` holds (probability, peak, samples) for a frame and (samples, reason) for a gap.
+    """
+    limit = int(min(options.max_utterance_s, max_seconds) * SAMPLE_RATE)
+    pre_roll = min(options.pre_roll_ms * MS, limit // 4)
+    endpoint = options.endpoint_ms * MS
+    speculate = options.speculate_ms * MS or endpoint
+    out, position, blocks = [], start, [[]]
+    for item in track:
+        if len(item) == 2:
+            blocks[-1].append(item)
+            blocks.append([])
+        else:
+            blocks[-1].append(item)
+
+    def silence(a, b):
+        if b > a:
+            out.append(("silence", a, b, False))
+
+    for block in blocks:
+        gap = block.pop() if block and len(block[-1]) == 2 else None
+        p = [item[0] for item in block]
+        t = [position]
+        for item in block:
+            t.append(t[-1] + item[2])
+        n, floor, k = len(p), position, 0
+        while k < n:
+            # Idle: the first pair of loud frames that ends at or after k.
+            j = next((i for i in range(max(k, 1), n) if p[i] > 0.5 and p[i - 1] > 0.5), n)
+            for i in range(k, j):
+                if p[i] <= 0.5 and t[i + 1] - floor >= 30 * SAMPLE_RATE:
+                    silence(floor, t[i + 1] - pre_roll)
+                    floor = t[i + 1] - pre_roll
+            if j == n:
+                break
+            begin = max(floor, t[j - 1] - pre_roll)
+            silence(floor, begin)
+            quiet_from, k, closed = None, j, False  # quiet_from: first frame of the present silence.
+            voiced = True
+            while not closed:
+                if k > j and k < n:
+                    if p[k] < 0.35:
+                        quiet_from = k if quiet_from is None else quiet_from
+                    else:
+                        quiet_from, voiced = None, True
+                if k == n:  # The block ends inside speech.
+                    if voiced:
+                        out.append(("speech", begin, t[n], False))
+                        begin = t[n]
+                    floor, closed = begin, True
+                    break
+                quiet = t[k + 1] - t[quiet_from] if quiet_from is not None else 0
+                if quiet_from is not None and t[quiet_from] < begin:
+                    quiet = t[k + 1] - begin
+                if quiet >= endpoint:
+                    if voiced:
+                        out.append(("speech", begin, t[k + 1], False))
+                        begin = t[k + 1]
+                    floor, k, closed = begin, k + 1, True
+                    break
+                if voiced and quiet >= speculate:
+                    again = next((i for i in range(k + 2, n) if p[i] > 0.5 and p[i - 1] > 0.5), n)
+                    over = next((i for i in range(k + 1, n) if t[i + 1] - t[k + 1] + quiet >= endpoint), n)
+                    if again <= over and again < n:
+                        k, quiet_from = again, None
+                    else:
+                        out.append(("speech", begin, t[k + 1], False))
+                        floor, k, closed = t[k + 1], over + 1, True
+                        break
+                while t[k + 1] + FRAME > begin + limit:
+                    if not voiced:
+                        floor, closed = begin, True
+                        break
+                    seen = [i for i in range(k + 1) if t[i + 1] > begin]
+                    inside = [i for i in seen if begin + limit * 3 // 5 <= (t[i] + t[i + 1]) // 2 <= begin + limit]
+                    score = {}
+                    for i in inside:
+                        near = [p[m] for m in (i - 1, i, i + 1) if m in seen]
+                        score[i] = (sum(near) / len(near), p[i], -i)
+                    cut = min(score, key=score.get)
+                    middle = (t[cut] + t[cut + 1]) // 2
+                    out.append(("speech", begin, middle, True))
+                    begin = middle
+                    voiced = any(p[m] >= 0.35 for m in range(cut, k + 1))
+                k += 1
+        silence(floor, t[n])
+        position = t[n]
+        if gap is not None:
+            if out and out[-1][0] == gap[1] and out[-1][2] == position:
+                out[-1] = (gap[1], out[-1][1], position + gap[0], False)
+            else:
+                out.append((gap[1], position, position + gap[0], False))
+            position += gap[0]
+    return out
+
+
+def words_of(start, end):
+    """Deterministic text: one word for each 100 ms of the timeline."""
+    return [f"w{n}" for n in range(-(-start // 1600), end // 1600)]
+
+
+class Driver:
+    """Runs the actions of a core and asserts the invariants after each step."""
+
+    def __init__(self, test, options=LiveOptions(), info=EngineInfo("fake"), start=StoredRecording("r"), rng=None):
+        self.test, self.options, self.rng = test, options, rng or random.Random(0)
+        self.core = LiveCore(options, info, FRAME, start)
+        self.limit = int(min(options.max_utterance_s, info.max_seconds) * SAMPLE_RATE)
+        self.now = self.confirmed = self.released = start.confirmed_sample
+        self.next_index = start.next_index
+        self.jobs, self.dead, self.finals = {}, [], Counter()
+        self.stored, self.events, self.partials = [], [], {}
+        self.ended = self.finishing = False
+        self.store_fails, self.asked = 0.0, None
+
+    def run(self, actions):
+        test = self.test
+        todo = list(actions)
+        while todo:
+            action = todo.pop(0)
+            test.assertFalse(self.ended, "an action follows End")
+            if isinstance(action, Submit):
+                test.assertNotIn(action.job, self.jobs)
+                test.assertLess(action.start, action.end)
+                test.assertLessEqual(action.end, self.now)
+                test.assertLessEqual(action.end - action.start, self.limit)
+                test.assertGreaterEqual(action.start, self.released)
+                if action.final:
+                    self.finals[action.start, action.end] += 1
+                    test.assertLessEqual(sum(job.final for job in self.jobs.values()), MAX_FINALS)
+                else:
+                    test.assertEqual(self.jobs, {}, "a partial waits for nothing")
+                    test.assertNotEqual((action.start, action.end), self.asked, "the same audio twice")
+                    self.asked = action.start, action.end
+                self.jobs[action.job] = action
+            elif isinstance(action, Withdraw):
+                self.dead.append(self.jobs.pop(action.job))
+            elif isinstance(action, Store):
+                commit = action.commit
+                test.assertEqual((commit.start_sample, commit.index), (self.confirmed, self.next_index))
+                test.assertLess(commit.start_sample, commit.end_sample)
+                if self.rng.random() < self.store_fails:
+                    todo[:0] = self.core.on_store_failed(commit.index, "OSError")
+                else:
+                    self.stored.append(commit)
+                    self.confirmed, self.next_index = commit.end_sample, commit.index + 1
+                    todo[:0] = self.core.on_stored(commit.index)
+            elif isinstance(action, Release):
+                test.assertLessEqual(action.before_sample, self.confirmed)
+                self.released = action.before_sample
+            else:
+                test.assertIsInstance(action, Emit)
+                self.event(action.event)
+
+    def event(self, event):
+        test = self.test
+        if isinstance(event, Commit):
+            test.assertIs(event, self.stored[-1])
+            test.assertNotIn(event, self.events)
+            last = self.partials.pop(event.index, None)
+            if last is not None:
+                test.assertGreater(event.revision, last.revision)
+                test.assertEqual(event.start_sample, last.start_sample)
+                if event.kind == "speech":
+                    stable = re.findall(r"\w+", last.stable.lower())
+                    test.assertEqual(event.revised, re.findall(r"\w+", event.text.lower())[: len(stable)] != stable)
+        elif isinstance(event, Partial):
+            last = self.partials.get(event.index)
+            if last is not None:
+                test.assertGreater(event.revision, last.revision)
+                test.assertTrue(event.stable.startswith(last.stable))
+            test.assertGreaterEqual(event.index, self.next_index)
+            self.partials[event.index] = event
+        elif isinstance(event, End):
+            self.ended = True
+            test.assertEqual((event.commits, event.gaps),
+                             (self.next_index, sum(c.kind == "gap" for c in self.stored)))
+            if event.state == "completed":
+                test.assertEqual((event.end_sample, self.confirmed), (self.now, self.now))
+                test.assertEqual(self.jobs, {})
+        else:
+            test.assertEqual(event.retry_from_sample, self.confirmed)
+        self.events.append(event)
+
+    def frame(self, probability, peak=0, samples=FRAME):
+        self.now += samples
+        self.run(self.core.on_frame(probability, peak, samples))
+
+    def loud(self, count):
+        for _ in range(count):
+            self.frame(1.0, 9000)
+
+    def quiet(self, count):
+        for _ in range(count):
+            self.frame(0.0)
+
+    def gap(self, samples, reason):
+        self.now += samples
+        self.run(self.core.on_gap(samples, reason))
+
+    def answer(self, job, text=None):
+        if job in self.jobs:
+            action = self.jobs.pop(job)
+        else:
+            action = next(action for action in self.dead if action.job == job)
+        words = words_of(action.start, action.end)
+        if not action.final and self.rng.random() < 0.5:  # An unstable tail.
+            words[-1:] = [self.rng.choice(("x", "y"))]
+        self.run(self.core.on_result(job, Recognition(" ".join(words) if text is None else text)))
+
+    def fail(self, job, code="engine-failed"):
+        self.jobs.pop(job, None)
+        self.run(self.core.on_failure(job, code, "RuntimeError"))
+
+    def finish(self):
+        """Answer, resume and finish until the end."""
+        self.store_fails = 0
+        if not self.finishing:
+            self.finishing = True
+            self.run(self.core.on_finish())
+        for _ in range(10_000):
+            if self.ended:
+                return
+            if self.jobs:
+                self.answer(next(iter(self.jobs)))
+            else:
+                self.test.assertIsNotNone(self.core.problem, "the session waits for nothing")
+                self.run(self.core.on_resume(False))
+        self.test.fail("the session does not end")
+
+    def ranges(self):
+        out = []
+        for commit in self.stored:
+            kind = commit.reason or commit.kind
+            if out and commit.kind == "gap" and out[-1][0] == kind != "engine-failed":
+                out[-1] = (kind, out[-1][1], commit.end_sample, False)
+            else:
+                out.append((kind, commit.start_sample, commit.end_sample, commit.forced))
+        return out
+
+
+def random_track(rng):
+    """Speech, silence, noise near both thresholds, and gaps."""
+    track = []
+    for _ in range(rng.randint(1, 9)):
+        kind = rng.random()
+        count = rng.randint(1, 45)
+        if kind < 0.45:
+            track += [(rng.uniform(0.5, 1), rng.randint(500, 32768), FRAME) for _ in range(count)]
+        elif kind < 0.75:
+            track += [(rng.uniform(0, 0.36), rng.randint(0, 300), FRAME) for _ in range(count)]
+        elif kind < 0.9:
+            track += [(rng.uniform(0.2, 0.7), rng.randint(0, 900), FRAME) for _ in range(count)]
+        else:
+            if track and len(track[-1]) == 3:
+                track.append((rng.random(), 5, rng.randint(1, FRAME)))
+            track.append((rng.randint(1, 50_000), rng.choice(("overrun", "sleep"))))
+    return track
+
+
+class ModelTests(unittest.TestCase):
+    def test_10000_random_recordings_match_the_whole_track_model(self):
+        seen = Counter()
+        for seed in range(10_000):
+            rng = random.Random(seed)
+            speculate = rng.choice((0, 64, 160))
+            options = LiveOptions(
+                partials=rng.random() < 0.8, pre_roll_ms=rng.choice((0, 100, 200)), speculate_ms=speculate,
+                endpoint_ms=speculate + rng.choice((32, 100, 340)), max_utterance_s=rng.choice((1, 1.5, 3)),
+                first_partial_ms=rng.choice((0, 100, 320)), partial_interval_ms=rng.choice((0, 60, 240)),
+                stable_holdback=rng.randint(0, 3),
+            )
+            info = EngineInfo("fake", max_seconds=rng.choice((1, 2, 30)))
+            start = rng.choice((StoredRecording("r"), StoredRecording("r", 12_345, 7)))
+            driver = Driver(self, options, info, start, rng)
+            driver.store_fails = rng.choice((0, 0, 0.1))
+            failures = rng.choice((0, 0, 0.4))
+            speed = rng.random()
+            track = random_track(rng)
+            cancel_at = rng.randrange(len(track)) if rng.random() < 0.1 else None
+            with self.subTest(seed=seed):
+                for position, item in enumerate(track):
+                    if position == cancel_at:
+                        driver.run(driver.core.on_cancel())
+                        self.assertEqual(driver.events[-1].state, "cancelled")
+                        for action in (*driver.jobs.values(), *driver.dead):  # Late answers change nothing.
+                            self.assertEqual(driver.core.on_result(action.job, Recognition("late")), [])
+                        self.assertEqual(driver.core.on_cancel(), [])
+                        self.assertEqual(driver.core.on_frame(1, 9, FRAME), [])
+                        break
+                    driver.gap(*item) if len(item) == 2 else driver.frame(*item)
+                    while driver.jobs and rng.random() < speed:
+                        job = rng.choice(list(driver.jobs))
+                        driver.fail(job) if rng.random() < failures else driver.answer(job)
+                    if driver.dead and rng.random() < 0.1:
+                        driver.answer(rng.choice(driver.dead).job)
+                    if driver.core.problem is not None and rng.random() < 0.3:
+                        driver.run(driver.core.on_resume(rng.random() < 0.5))
+                else:
+                    driver.finish()
+                    skipped = {(c.start_sample, c.end_sample) for c in driver.stored if c.reason == "engine-failed"}
+                    expected = [("engine-failed", *item[1:3], False) if item[1:3] in skipped else item for item in
+                                expected_ranges(track, options, info.max_seconds, start.confirmed_sample)]
+                    self.assertEqual(driver.ranges(), expected)
+                self.assertEqual(driver.core.gaps, sum(c.kind == "gap" for c in driver.stored))
+            seen.update(("problem" if isinstance(e, Problem) else e.state if isinstance(e, End)
+                         else e.kind if isinstance(e, Commit) else "partial") for e in driver.events)
+            seen["forced"] += sum(c.forced for c in driver.stored)
+            seen["skipped"] += sum(c.reason == "engine-failed" for c in driver.stored)
+            seen["revised"] += sum(c.revised for c in driver.stored)
+        for kind in ("speech", "silence", "gap", "partial", "problem", "completed", "cancelled", "forced", "skipped",
+                     "revised"):
+            self.assertGreater(seen[kind], 200, (kind, seen))
+
+    def test_every_order_of_six_events_up_to_length_six(self):
+        """P: partial result. T: 160 ms of silence. S: speech. F: final result. E: endpoint. C: cancel."""
+        def play(order):
+            driver = Driver(self)
+            driver.loud(14)
+            self.assertEqual(len(driver.jobs), 1)
+            for step in order:
+                if driver.ended:
+                    break
+                if step == "T":
+                    driver.quiet(5)
+                elif step == "S":
+                    driver.loud(2)
+                elif step == "E":
+                    driver.quiet(16)
+                elif step == "C":
+                    driver.run(driver.core.on_cancel())
+                else:
+                    job = next((a.job for a in driver.jobs.values() if a.final == (step == "F")), None)
+                    if job is not None:
+                        driver.answer(job)
+            if not driver.ended:
+                driver.finish()
+                track = [(1.0, 9000, FRAME)] * 14
+                for step in order:
+                    track += {"T": [(0.0, 0, FRAME)] * 5, "S": [(1.0, 9000, FRAME)] * 2,
+                              "E": [(0.0, 0, FRAME)] * 16}.get(step, [])
+                self.assertEqual(driver.ranges(), expected_ranges(track, LiveOptions()), order)
+                self.assertTrue(all(count == 1 for count in driver.finals.values()), "a final was decoded twice")
+
+        for length in range(1, 7):
+            for order in product("PTSFEC", repeat=length):
+                if "C" not in order[:-1]:  # Nothing happens after a cancel.
+                    play(order)
+
+
+class PolicyTests(unittest.TestCase):
+    def driver(self, **options):
+        return Driver(self, LiveOptions(**options))
+
+    def test_speculative_final_is_ready_at_the_endpoint(self):
+        driver = self.driver(partials=False)
+        driver.quiet(10)
+        driver.loud(20)
+        driver.quiet(5)  # 160 ms.
+        (final,) = driver.jobs.values()
+        self.assertEqual((final.start, final.end, final.final), (10 * FRAME - 3200, 35 * FRAME, True))
+        driver.answer(final.job)
+        self.assertEqual([c.kind for c in driver.stored], ["silence"])
+        driver.quiet(10)
+        self.assertEqual(len(driver.stored), 1)
+        driver.quiet(1)  # 512 ms: the first frame at or after the endpoint.
+        self.assertEqual((driver.stored[-1].kind, driver.stored[-1].end_sample), ("speech", 35 * FRAME))
+        self.assertEqual(driver.stored[-1].text.split(), words_of(final.start, final.end))
+
+    def test_speech_again_withdraws_the_final_and_one_loud_frame_does_not(self):
+        driver = self.driver(partials=False)
+        driver.loud(20)
+        driver.quiet(5)
+        (first,) = driver.jobs
+        driver.frame(0.9, 5000)
+        driver.quiet(1)
+        self.assertEqual(list(driver.jobs), [first])
+        driver.loud(2)
+        self.assertEqual((driver.jobs, len(driver.dead)), ({}, 1))
+        self.assertEqual(driver.core.on_result(first, Recognition("late")), [])
+        self.assertEqual(driver.core.late_results, 1)
+        driver.quiet(16)
+        driver.answer(*driver.jobs)
+        self.assertEqual(driver.stored[-1].end_sample, (20 + 7 + 2 + 5) * FRAME)
+
+    def test_partials_never_queue_and_stable_text_only_grows(self):
+        driver = self.driver()
+        driver.loud(100)
+        self.assertEqual(len(driver.jobs), 1)  # A slow engine gets one request, not twelve.
+        for text in ("one two three", "one two three four", "one too three four five", "one two three four five six"):
+            driver.answer(*driver.jobs, text)
+            driver.loud(8)
+        partials = [e for e in driver.events if isinstance(e, Partial)]
+        self.assertEqual([p.stable for p in partials], ["", "one", "one", "one"])
+        self.assertEqual("".join((partials[2].stable, partials[2].pending)), "one too three four five")
+        driver.quiet(16)
+        driver.answer(*driver.jobs, "Won two.")
+        self.assertTrue(driver.stored[-1].revised)
+
+    def test_revised_ignores_case_and_punctuation(self):
+        for text, revised in (("Hello, world and more", False), ("hello word and more", True), ("", True)):
+            driver = self.driver(stable_holdback=0)
+            driver.loud(12)
+            driver.answer(*driver.jobs, "hello world")
+            driver.loud(10)
+            driver.answer(*driver.jobs, "hello world and")
+            driver.quiet(16)
+            driver.answer(*driver.jobs, text)
+            self.assertEqual(driver.stored[-1].revised, revised, text)
+
+    def test_mandarin_units_are_characters(self):
+        self.assertEqual(split_units("等等，go on 等"), ["等", "等", "，", "go", " on", " ", "等"])
+        driver = self.driver()
+        driver.loud(12)
+        for text in ("我们明天", "我们明天再讨论", "我们明天再讨论吧"):
+            driver.answer(*driver.jobs, text)
+            driver.loud(8)
+        self.assertEqual([e.stable for e in driver.events], ["", "我们", "我们明天再"])
+
+    def test_forced_cut_takes_the_quietest_frame_and_keeps_speaking(self):
+        driver = Driver(self, LiveOptions(partials=False), EngineInfo("short", max_seconds=5))
+        for n in range(400):
+            driver.frame(0.55 if n % 50 == 40 else 1.0, 9000)
+        driver.finish()
+        speech = [c for c in driver.stored if c.kind == "speech"]
+        self.assertEqual([c.end_sample for c in speech[:-1]], [140 * FRAME + 256, 290 * FRAME + 256])
+        self.assertEqual([c.forced for c in speech], [True, True, False])
+        self.assertEqual(driver.ranges()[0][1], 0)
+
+    def test_silence_after_a_forced_cut_is_not_decoded(self):
+        driver = Driver(self, LiveOptions(partials=False, endpoint_ms=2000, speculate_ms=0),
+                        EngineInfo("short", max_seconds=1))
+        driver.loud(20)
+        driver.quiet(80)
+        driver.finish()
+        self.assertEqual([c.kind for c in driver.stored], ["speech", "silence"])
+
+    def test_long_silence_moves_the_cursor_and_keeps_its_level(self):
+        driver = self.driver()
+        for n in range(3000):
+            driver.frame(0.0, 92 if n == 100 else 10)
+        self.assertEqual([c.level_dbfs for c in driver.stored], [-51.0, -70.3, -70.3])
+        self.assertEqual(driver.now - driver.confirmed < 31 * SAMPLE_RATE, True)
+        driver.loud(3)
+        self.assertEqual(driver.stored[-1].end_sample, 3000 * FRAME - 3200)
+        digital = self.driver()
+        digital.quiet(5)
+        digital.finish()
+        self.assertEqual(digital.stored[0].level_dbfs, -96.3)
+
+    def test_failed_final_is_tried_twice_then_waits_for_the_host(self):
+        for skip in (False, True):
+            driver = self.driver(partials=False)
+            driver.loud(20)
+            driver.quiet(20)
+            driver.fail(*driver.jobs)
+            self.assertEqual((driver.events, len(driver.jobs)), ([], 1))
+            driver.fail(*driver.jobs, "engine-timeout")
+            (problem,) = driver.events
+            self.assertEqual((problem.code, problem.recoverable, problem.retry_from_sample),
+                             ("engine-timeout", True, 0))
+            driver.loud(20)
+            driver.quiet(20)
+            self.assertEqual(driver.jobs, {})
+            driver.run(driver.core.on_resume(skip))
+            driver.finish()
+            kinds = [(c.kind, c.reason) for c in driver.stored]
+            self.assertEqual(kinds[0], ("gap", "engine-failed") if skip else ("speech", None))
+            self.assertEqual(kinds[2], ("speech", None))
+            self.assertEqual(driver.events[-1].state, "completed")
+
+    def test_a_failed_speculative_final_reports_only_if_the_utterance_ends(self):
+        driver = self.driver(partials=False)
+        driver.loud(20)
+        driver.quiet(5)
+        driver.fail(*driver.jobs)
+        driver.fail(*driver.jobs)
+        self.assertEqual(driver.events, [])
+        driver.loud(2)
+        driver.quiet(16)
+        driver.finish()
+        self.assertEqual([type(e) for e in driver.events], [Commit, Commit, End])
+
+    def test_invalid_results_are_failures(self):
+        for bad in (None, "text", Recognition(3), Recognition("x", (TimedWord(0, 10**9, "x"),)),
+                    Recognition("x", (TimedWord(5, 5, "x"),)), Recognition("x", language=1)):
+            driver = self.driver(partials=False)
+            driver.loud(20)
+            driver.quiet(16)
+            for _ in range(2):
+                (job,) = driver.jobs
+                del driver.jobs[job]
+                driver.run(driver.core.on_result(job, bad))
+            self.assertEqual((driver.events[0].code, driver.events[0].detail), ("engine-failed", "invalid-result"))
+
+    def test_word_positions_become_absolute(self):
+        driver = self.driver(partials=False)
+        driver.quiet(20)
+        driver.loud(20)
+        driver.quiet(16)
+        (action,) = driver.jobs.values()
+        driver.jobs.clear()
+        driver.run(driver.core.on_result(action.job, Recognition(" hi", (TimedWord(10, 20, " hi", "e"),), "en")))
+        commit = driver.stored[-1]
+        self.assertEqual(commit.words, (TimedWord(action.start + 10, action.start + 20, " hi", "e"),))
+        self.assertEqual((commit.text, commit.language), ("hi", "en"))
+
+    def test_storage_failure_keeps_the_commit_and_the_end(self):
+        core = LiveCore(LiveOptions(), EngineInfo("fake"), FRAME, StoredRecording("r"))
+        core.on_frame(0, 0, FRAME)
+        (store,) = core.on_finish()
+        (problem,) = core.on_store_failed(0, "OSError")
+        self.assertEqual(problem.event.code, "storage-failed")
+        self.assertEqual(core.on_resume(False), [store])
+        *_, end = core.on_stored(0)
+        self.assertIsInstance(end.event, End)
+        core.on_store_failed(1, "OSError")
+        self.assertEqual(core.on_resume(False), [end])
+
+    def test_adjacent_gaps_merge_and_stay_bounded(self):
+        driver = self.driver(partials=False)
+        driver.loud(20)
+        for n in range(5000):  # The final before them never returns.
+            driver.gap(10, "a" if n < 2500 else "ab"[n % 2])
+        self.assertLess(len(driver.core._queue), 1030)
+        driver.finish()
+        self.assertEqual(driver.stored[-1].end_sample, 20 * FRAME + 50_000)
+
+    def test_a_detector_frame_must_fit_the_engine_limit(self):
+        with self.assertRaises(ValueError):
+            LiveCore(LiveOptions(), EngineInfo("tiny", max_seconds=0.1), FRAME, StoredRecording("r"))
+
+
+if __name__ == "__main__":
+    unittest.main()
