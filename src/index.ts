@@ -130,6 +130,21 @@ function fits(value: string, limit: number): boolean {
   return read === value.length && written <= limit
 }
 
+const LONE_SURROGATE = /[\ud800-\udfff]/u
+/** Replace a lone surrogate, which UTF-8 cannot store, by U+FFFD. Both take three bytes in a limit. */
+function wellFormed(text: string): string {
+  // Not toWellFormed(): browsers before 2023 do not have it.
+  return LONE_SURROGATE.test(text) ? text.replace(/[\ud800-\udfff]/gu, "\ufffd") : text
+}
+
+/** The same for each string of a fresh snapshot. */
+function repair(snapshot: object): void {
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (typeof value === "string") (snapshot as Record<string, unknown>)[key] = wellFormed(value)
+    else if (value && typeof value === "object") repair(value)
+  }
+}
+
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && fits(value, VOICE_STREAM_MAX_RECORDING_ID_LENGTH)
 }
@@ -411,7 +426,9 @@ export function createVoiceSession(options: VoiceSessionOptions = {}): BufferedV
 }
 
 function makeSession(
-  options: VoiceSessionOptions, unregister?: () => void, onSegmentLimit?: (event: VoiceTranscriptEvent) => void,
+  options: VoiceSessionOptions, unregister?: () => void,
+  /** The consumer and the replay repair each event before it is compared, as Python does. */
+  transcript?: ReturnType<typeof transcriptOptions>,
 ): BufferedVoiceSession {
   const recordingId = options.recordingId
   const ledger = revisions(recordingId, options.maxSegments ?? DEFAULT_MAX_SEGMENTS)
@@ -473,6 +490,7 @@ function makeSession(
       // A proxy descriptor trap may have synchronously revoked this recording.
       if (terminal) return ignore("terminal")
       if (!event) return ignore("invalid")
+      if (transcript) repair(event)
       const id = tagOf(event)
       if (recordingId !== undefined && id !== recordingId) return ignore("recording-mismatch")
       if (event.type === "transcript") {
@@ -483,7 +501,7 @@ function makeSession(
         }
         if (reason) {
           const result = ignore(reason)
-          if (reason === "segment-limit") onSegmentLimit?.(event)
+          if (reason === "segment-limit") transcript?.refuse(event)
           return result
         }
         queue.push(event)
@@ -682,11 +700,6 @@ function isOffset(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
-/** Replace a lone surrogate, which UTF-8 cannot store, by U+FFFD. Both take three bytes in a limit. */
-function wellFormed(text: string): string {
-  return (text as string & { toWellFormed(): string }).toWellFormed() // ES2024, newer than the compile target.
-}
-
 const MAX_LISTED_GAPS = 1000
 
 // Scripts written without spaces between words. Hangul is excluded.
@@ -746,7 +759,7 @@ function addExtras(raw: object, segment: LongAudioSegment): void {
   if (kind === "speech" || kind === "silence") segment.kind = kind
   else if (kind === "gap" && segment.isFinal && !segment.text && isId(reason)) {
     segment.kind = kind
-    segment.reason = reason
+    segment.reason = wellFormed(reason)
   }
   if (stableText !== undefined && segment.text.startsWith(stableText)) segment.stableText = stableText
   if (typeof language === "string" && language && fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH)) segment.language = wellFormed(language)
@@ -769,15 +782,16 @@ function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
     }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
     const type = field(raw, "type")
-    const recordingId = field(raw, "recordingId")
-    if (!isId(recordingId)) return null
+    const rawId = field(raw, "recordingId")
+    if (!isId(rawId)) return null
+    const recordingId = wellFormed(rawId)
     if (type === "error") {
       const reason = field(raw, "reason")
       const retryHint = field(raw, "retryHint")
       const recoverable = field(raw, "recoverable")
       if (!isId(reason) || typeof retryHint !== "string" || !retryHint ||
           !fits(retryHint, VOICE_STREAM_MAX_TEXT_BYTES) || typeof recoverable !== "boolean") return null
-      return { type, recordingId, reason, retryHint, recoverable }
+      return { type, recordingId, reason: wellFormed(reason), retryHint: wellFormed(retryHint), recoverable }
     }
     const endSample = field(raw, "endSample")
     if (!isOffset(endSample)) return null
@@ -794,7 +808,7 @@ function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
       const reason = field(raw, "reason")
       if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) || !isId(reason)) return null
       return { type: "transcript", recordingId, segmentIndex: segmentIndex + 0, revision: 0, text: "", isFinal: true,
-        startSample: startSample + 0, endSample, kind: "gap", reason }
+        startSample: startSample + 0, endSample, kind: "gap", reason: wellFormed(reason) }
     }
     const revision = field(raw, "revision")
     const text = field(raw, "text")
@@ -822,6 +836,7 @@ export function createLongAudioSession({
   recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true,
 }: LongAudioSessionOptions): LongAudioSession {
   if (!isId(recordingId)) throw new RangeError("Invalid recordingId")
+  recordingId = wellFormed(recordingId)
   assertPositiveSafeInteger(maxSegments, "maxSegments")
   if (typeof collectText !== "boolean") throw new TypeError("Invalid collectText")
   const pending = new Map<number, LongAudioSegment>()
@@ -1350,6 +1365,7 @@ function transcriptOptions({ onOverflow = "drop", join = "space" }: VoiceTranscr
       if (event.isFinal) refused++
       if (onOverflow === "throw") throw new Error("Too many voice transcript segments")
     },
+    id: (recordingId: string | undefined) => (typeof recordingId === "string" ? wellFormed(recordingId) : recordingId),
     dropped: () => (refused ? { droppedSegments: refused } : {}),
     join: (parts: string[]) => (join === "script" ? joinTranscript(parts) : parts.join(" ")),
   }
@@ -1359,7 +1375,7 @@ function toConfirmedSegment(event: VoiceTranscriptEvent): VoiceConfirmedSegment 
   const segment: VoiceConfirmedSegment = {
     segmentId: event.segmentId,
     revision: event.revision,
-    text: wellFormed(event.text),
+    text: event.text,
   }
   if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
     segment.detectedLanguage = event.detectedLanguage
@@ -1389,7 +1405,8 @@ export function createHeadlessTranscriptConsumer(
   options: VoiceSessionOptions & VoiceTranscriptOptions = {},
 ): HeadlessTranscriptConsumer {
   const transcript = transcriptOptions(options)
-  const recordingId = options.recordingId
+  const { onReleaseDevice } = options
+  const recordingId = transcript.id(options.recordingId)
   const userOnTerminal = options.onTerminal
   const interimBySegment = new Map<string, string>()
   const pendingFinals: VoiceConfirmedSegment[] = []
@@ -1407,17 +1424,17 @@ export function createHeadlessTranscriptConsumer(
   }
 
   const sessionOptions: VoiceSessionOptions = {
-    ...(options.recordingId !== undefined ? { recordingId: options.recordingId } : {}),
+    ...(recordingId !== undefined ? { recordingId } : {}),
     ...(options.maxSegments !== undefined ? { maxSegments: options.maxSegments } : {}),
     ...(options.maxBufferedEvents !== undefined ? { maxBufferedEvents: options.maxBufferedEvents } : {}),
-    ...(options.onReleaseDevice !== undefined ? { onReleaseDevice: options.onReleaseDevice } : {}),
+    ...(onReleaseDevice !== undefined ? { onReleaseDevice: (event) => onReleaseDevice(marked(event)) } : {}),
     onTerminal: (event) => {
       finalize(event.status)
       userOnTerminal?.(marked(event))
     },
   }
 
-  const session = makeSession(sessionOptions, undefined, transcript.refuse)
+  const session = makeSession(sessionOptions, undefined, transcript)
 
   function marked(event: VoiceSessionTerminalEvent): VoiceSessionTerminalEvent {
     return event.status === "end" ? { ...event, ...transcript.dropped() } : event
@@ -1438,7 +1455,7 @@ export function createHeadlessTranscriptConsumer(
             interimBySegment.delete(ev.segmentId)
             pendingFinals.push(toConfirmedSegment(ev))
           } else {
-            interimBySegment.set(ev.segmentId, wellFormed(ev.text))
+            interimBySegment.set(ev.segmentId, ev.text)
           }
         }
       }
@@ -1478,16 +1495,17 @@ export function replayVoiceStreamEvents(
   events: Iterable<unknown>,
   options: VoiceStreamReplayOptions = {},
 ): VoiceStreamReplayResult {
-  const { recordingId, maxSegments, abortAfterEventIndex } = options
+  const { maxSegments, abortAfterEventIndex } = options
   if (abortAfterEventIndex !== undefined && (!Number.isSafeInteger(abortAfterEventIndex) || abortAfterEventIndex < 0)) {
     throw new RangeError("abortAfterEventIndex must be a non-negative integer")
   }
   const transcript = transcriptOptions(options)
+  const recordingId = transcript.id(options.recordingId)
   const sessionOptions: VoiceSessionOptions = {
     ...(recordingId !== undefined ? { recordingId } : {}),
     ...(maxSegments !== undefined ? { maxSegments } : {}),
   }
-  const session = makeSession(sessionOptions, undefined, transcript.refuse)
+  const session = makeSession(sessionOptions, undefined, transcript)
   const interimHistory: VoiceTranscriptEvent[] = []
   const pendingFinals: VoiceConfirmedSegment[] = []
   const confirmedSegments: VoiceConfirmedSegment[] = []
@@ -1500,7 +1518,7 @@ export function replayVoiceStreamEvents(
         const drained = session.drainEvents()
         for (const ev of drained) {
           if (ev.isFinal) pendingFinals.push(toConfirmedSegment(ev))
-          else interimHistory.push({ ...ev, text: wellFormed(ev.text) })
+          else interimHistory.push(ev)
         }
       } else if (result.event.type === "end") {
         for (const segment of pendingFinals) confirmedSegments.push(segment)

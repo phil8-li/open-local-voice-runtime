@@ -17,7 +17,9 @@ const long = (extra) => ({ type: "transcript", recordingId: "r", segmentIndex: 0
 
 test("a consumer says how many finals it refused, in every place that reports the end", () => {
   let told = null
-  const consumer = createHeadlessTranscriptConsumer({ maxSegments: 4096, onTerminal: (event) => { told = event } })
+  let released = null
+  const consumer = createHeadlessTranscriptConsumer({ maxSegments: 4096, onTerminal: (event) => { told = event },
+    onReleaseDevice: (event) => { released = event } })
   for (let i = 0; i < 4200; i++) {
     const result = consumer.push(final(i))
     assert.equal(result.status, i < 4096 ? "accepted" : "ignored")
@@ -30,6 +32,7 @@ test("a consumer says how many finals it refused, in every place that reports th
   assert.deepEqual(consumer.stop(), end)
   assert.deepEqual(consumer.state().terminal, end)
   assert.deepEqual(told, end)
+  assert.deepEqual(released, end)
   assert.equal(consumer.confirmedSegments().length, 4096)
   assert.equal(consumer.stats().rejections["segment-limit"], 105)
 })
@@ -100,6 +103,47 @@ test("a lone surrogate becomes U+FFFD before the size check", () => {
   consumer.push(events[1])
   consumer.stop()
   assert.equal(consumer.confirmedText(), "\ufffd😀")
+})
+
+test("no string of a result has a lone surrogate", () => {
+  const half = "\ud800"
+  const recordingId = `r${half}`
+  const extra = { recordingId, segmentId: `s${half}`, detectedLanguage: `en${half}`,
+    timestamps: { startMs: 0, endMs: 9, words: [{ word: `w${half}`, startMs: 0, endMs: 9 }] } }
+  const events = [final(0, `x${half}`, { ...extra, isFinal: false }), final(1, `y${half}`, { ...extra, revision: 1 }),
+    { type: "end", recordingId }]
+  const whole = (value) => assert.doesNotMatch(JSON.stringify(value), /\\ud/)
+  const consumer = createHeadlessTranscriptConsumer({ recordingId, onTerminal: whole, onReleaseDevice: whole })
+  for (const event of events.slice(0, 2)) whole(consumer.push(event))
+  whole([consumer.state(), consumer.stop(), consumer.state(), consumer.confirmedSegments()])
+  assert.equal(consumer.confirmedText(), "y\ufffd")
+  const replay = replayVoiceStreamEvents(events, { recordingId })
+  whole(replay)
+  assert.deepEqual([replay.recordingId, replay.confirmedText, replay.interimHistory.length], ["r\ufffd", "y\ufffd", 1])
+  assert.equal(events[0].recordingId, recordingId) // The host's event stays.
+  // The same recording and the same segment, whichever half arrives.
+  assert.equal(replayVoiceStreamEvents([final(0, "a", { recordingId: "r\udfff" })], { recordingId }).acceptedEvents, 1)
+
+  const session = createLongAudioSession({ recordingId })
+  session.push({ type: "input", recordingId, endSample: 32000 })
+  whole(session.push({ type: "gap", recordingId, segmentIndex: 0, startSample: 0, endSample: 8000, reason: `why${half}` }))
+  whole(session.push(long({ recordingId, segmentIndex: 1, startSample: 8000, text: "", kind: "gap", reason: `why${half}` })))
+  session.push({ type: "error", recordingId, reason: `err${half}`, retryHint: `hint${half}`, recoverable: true })
+  assert.equal(session.state().gaps.length, 2)
+  whole(session.state())
+})
+
+test("a browser without String.prototype.toWellFormed can use the long session", () => {
+  const method = Object.getOwnPropertyDescriptor(String.prototype, "toWellFormed")
+  delete String.prototype.toWellFormed
+  try {
+    const session = createLongAudioSession({ recordingId: "r" })
+    session.push({ type: "input", recordingId: "r", endSample: 16000 })
+    assert.equal(session.push(long({ text: "a\udfff😀" })).commits[0].text, "a\ufffd😀")
+    assert.equal(replayVoiceStreamEvents([final(0, "a"), { type: "end" }]).confirmedText, "a")
+  } finally {
+    Object.defineProperty(String.prototype, "toWellFormed", method)
+  }
 })
 
 test("no number of a result is -0", () => {
