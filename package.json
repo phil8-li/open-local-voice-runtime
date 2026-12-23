@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-local-voice-runtime",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -14,18 +14,23 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./pcm": {
+      "types": "./dist/pcm.d.ts",
+      "import": "./dist/pcm.js",
+      "default": "./dist/pcm.js"
     }
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs",
+    "test": "npm run build && node --test test.mjs test_pcm.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "typescript": "5.9.3"
   },
-  "description": "Validate live transcript events and merge speech revisions.",
+  "description": "Validate live transcript events, merge speech revisions and convert captured audio to 16 kHz PCM.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/phil8-li/open-local-voice-runtime.git"

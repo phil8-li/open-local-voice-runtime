@@ -1,5 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 
 import {
   DEFAULT_MAX_SEGMENTS,
@@ -13,6 +15,7 @@ import {
   createVoiceSession,
   createRecordingRouter,
   createLongAudioSession,
+  joinTranscript,
   probeVoiceProviderCapabilities,
   replayVoiceStreamEvents,
   createHeadlessTranscriptConsumer,
@@ -1715,4 +1718,283 @@ test("replayVoiceStreamEvents enforces exact parity contract for stop, abort, er
   // 7. Invalid abortAfterEventIndex throws RangeError
   assert.throws(() => replayVoiceStreamEvents([], { abortAfterEventIndex: -1 }), RangeError)
   assert.throws(() => replayVoiceStreamEvents([], { abortAfterEventIndex: 1.5 }), RangeError)
+})
+
+// --- Gaps, producer end and optional fields of long sessions ---
+
+function gap(segmentIndex, overrides = {}) {
+  return { type: "gap", recordingId: "long", segmentIndex, startSample: segmentIndex * 16000,
+    endSample: (segmentIndex + 1) * 16000, reason: "overrun", ...overrides }
+}
+
+/** Deterministic numbers below `count`, the same in every runtime. */
+function lehmer(seed) {
+  return (count) => (seed = seed * 48271 % 2147483647) % count
+}
+
+test("a recording with a gap completes, and the gap stays visible", () => {
+  for (const at of [0, 1, 2]) { // First, middle and last.
+    const s = longSession(3)
+    const commits = []
+    for (let i = 0; i < 3; i++) commits.push(...s.push(i === at ? gap(i) : longSegment(i)).commits)
+    assert.equal(commits.length, 3)
+    assert.deepEqual(commits[at], { type: "transcript", recordingId: "long", segmentIndex: at, revision: 0, text: "",
+      isFinal: true, startSample: at * 16000, endSample: (at + 1) * 16000, kind: "gap", reason: "overrun" })
+    const done = s.finish()
+    assert.equal(done.state, "completed")
+    assert.equal(done.finalText, "check check")
+    assert.equal(done.gapSamples, 16000)
+    assert.equal(done.gaps.length, 1)
+    assert.deepEqual({ ...done.gaps[0], retryHint: "" }, { startSample: at * 16000, endSample: (at + 1) * 16000,
+      reason: "overrun", recoverable: false, retryHint: "" })
+    assert.ok(done.gaps[0].retryHint)
+    done.gaps[0].reason = "changed"
+    assert.equal(s.state().gaps[0].reason, "overrun")
+  }
+})
+
+test("a gap waits for earlier segments, takes one index and replaces a partial", () => {
+  const s = longSession(3, { maxSegments: 2 })
+  assert.deepEqual(s.push(gap(1)).commits, [])
+  assert.equal(s.state().gapSamples, 0)
+  assert.equal(s.push(gap(2)).status, "backpressure")
+  assert.equal(s.push(gap(1)).reason, "stale-or-duplicate")
+  assert.equal(s.push(longSegment(1, { revision: 9 })).reason, "stale-or-duplicate")
+  s.push(longSegment(0, { isFinal: false, revision: 4, text: "che" }))
+  const commits = s.push(gap(0, { reason: "engine-failed" })).commits
+  assert.deepEqual(commits.map((c) => [c.kind, c.reason, c.revision]), [["gap", "engine-failed", 5], ["gap", "overrun", 0]])
+  assert.equal(s.push(gap(0)).reason, "stale-or-duplicate")
+  assert.equal(s.push(gap(2, { startSample: 32001 })).reason, "invalid")
+  assert.equal(s.push(gap(2, { endSample: 48001 })).reason, "invalid")
+  for (const bad of [{ reason: "" }, { reason: "x".repeat(129) }, { reason: 7 }, { startSample: 48000 }, { segmentIndex: -1 }]) {
+    assert.equal(s.push(gap(2, bad)).reason, "invalid")
+  }
+  s.push({ type: "error", recordingId: "long", reason: "network", recoverable: true, retryHint: "replay" })
+  assert.equal(s.push(gap(2)).reason, "paused")
+  assert.deepEqual(s.state().gaps.map((g) => [g.reason, g.recoverable]),
+    [["engine-failed", false], ["overrun", false], ["network", true]])
+  s.resume()
+  assert.equal(s.push(gap(2)).commits.length, 1)
+  assert.equal(s.finish().state, "completed")
+  assert.equal(s.state().gaps.length, 2) // The two "overrun" ranges touch.
+  assert.equal(s.state().gapSamples, 48000)
+})
+
+test("the gap list is bounded and the sample count is not", () => {
+  const s = longSession(3000)
+  for (let i = 0; i < 3000; i++) s.push(i % 2 ? longSegment(i) : gap(i))
+  const done = s.finish()
+  assert.equal(done.state, "completed")
+  assert.equal(done.gaps.length, 1000)
+  assert.equal(done.gapSamples, 1500 * 16000)
+})
+
+test("the producer's end completes, cancels or fails the session", () => {
+  const end = (state, endSample = 16000) => ({ type: "end", recordingId: "long", state, endSample, segments: 1, gaps: 0 })
+  const one = () => { const s = longSession(1); s.push(longSegment(0)); return s }
+
+  let s = one()
+  assert.deepEqual(s.push(end("completed")), { status: "accepted", commits: [] })
+  assert.equal(s.state().state, "completed")
+  assert.equal(s.push(end("cancelled")).reason, "terminal")
+
+  s = one()
+  s.push(end("cancelled"))
+  assert.equal(s.state().state, "cancelled")
+  assert.equal(s.state().finalText, "")
+
+  s = one()
+  s.push(end("failed", 32000))
+  assert.equal(s.state().state, "failed")
+  assert.equal(s.state().error.reason, "producer-failed")
+  assert.equal(s.state().finalText, "check")
+  assert.deepEqual([s.state().gaps[0].startSample, s.state().gaps[0].endSample], [16000, 32000])
+
+  s = one() // The end names audio that never arrived.
+  s.push(end("completed", 32000))
+  assert.equal(s.state().state, "recoverable")
+  assert.deepEqual(s.state().pendingTail, { startSample: 16000, endSample: 32000 })
+
+  s = createLongAudioSession({ recordingId: "long" }) // Pressed and released at once.
+  assert.equal(s.push(end("completed", 0)).status, "accepted")
+  assert.equal(s.state().state, "completed")
+  assert.equal(createLongAudioSession({ recordingId: "long" }).finish().state, "recoverable")
+
+  s = one()
+  for (const bad of [end("done"), end(undefined), end("completed", -1), { ...end("completed"), recordingId: "" }]) {
+    assert.equal(s.push(bad).reason, "invalid")
+  }
+  assert.equal(s.push({ ...end("completed"), recordingId: "other" }).reason, "recording-mismatch")
+  assert.equal(s.state().state, "recording")
+})
+
+test("valid optional fields arrive, bad ones never cost a final", () => {
+  const extras = { kind: "speech", stableText: "ch", language: "zh", forced: true, revised: false, levelDbfs: -51.5,
+    words: [{ text: "check", startSample: 100, endSample: 9000 }] }
+  const s = longSession(3)
+  assert.deepEqual(s.push(JSON.stringify(longSegment(0, { ...extras, revision: 1, isFinal: false, unknown: 1 }))).commits, [])
+  assert.equal(s.state().stableText, "ch")
+  assert.deepEqual(s.push(longSegment(0, { ...extras, revision: 2, unknown: 1 })).commits,
+    [longSegment(0, { ...extras, revision: 2 })])
+  assert.equal(s.state().stableText, "")
+
+  const revoked = Proxy.revocable([], {})
+  revoked.revoke()
+  const bad = { kind: "music", stableText: "other", language: "", forced: 1, revised: "no", levelDbfs: NaN, reason: "no gap", words: [
+    { text: "check", startSample: 2, endSample: 1 }] }
+  const accessor = Object.defineProperty(longSegment(1, { ...bad }), "language", { get() { throw Error("getter") } })
+  for (const event of [longSegment(1, bad), longSegment(1, { kind: "gap", reason: "overrun" }), longSegment(1, { ...bad, words: revoked.proxy }),
+    longSegment(1, { words: Array(2049).fill({ text: "a", startSample: 0, endSample: 1 }) }),
+    longSegment(1, { words: [null] }), longSegment(1, { words: [{ text: "a".repeat(257), startSample: 0, endSample: 1 }] }), accessor]) {
+    const copy = longSession(2)
+    copy.push(longSegment(0))
+    assert.deepEqual(copy.push(event).commits, [longSegment(1)])
+  }
+  const longest = Array.from({ length: 2048 }, (_, i) => ({ text: "a", startSample: i, endSample: i }))
+  assert.equal(s.push(longSegment(1, { words: longest })).commits[0].words.length, 2048)
+})
+
+test("a host restores a session from the commits it stored", () => {
+  const live = longSession(4)
+  live.push(longSegment(0, { kind: "speech", language: "en" }))
+  live.push(gap(1))
+  const journal = [
+    { type: "journal", version: 1, recordingId: "long", sampleRate: 16000, crc32: "00000000" },
+    longSegment(0, { kind: "speech", forced: false, revised: false, crc32: "00000000" }), gap(1, { crc32: "00000000" }),
+  ].map((line) => JSON.stringify(line))
+  const own = [longSegment(0), { ...longSegment(1), text: "", kind: "gap", reason: "overrun" }] // From push().commits.
+  for (const stored of [journal, own]) {
+    const restored = createLongAudioSession({ recordingId: "long" })
+    for (const line of stored) {
+      const event = typeof line === "string" ? JSON.parse(line) : line
+      if (event.type === "journal") continue
+      restored.push({ type: "input", recordingId: "long", endSample: event.endSample })
+      assert.equal(restored.push(event).commits.length, 1)
+    }
+    const { finalText, gaps, retryFromSample, segmentIndex } = restored.state()
+    assert.deepEqual({ finalText, gaps, retryFromSample, segmentIndex },
+      { finalText: "check", gaps: live.state().gaps, retryFromSample: 32000, segmentIndex: 2 })
+    restored.push({ type: "input", recordingId: "long", endSample: 48000 })
+    restored.push(longSegment(2))
+    assert.equal(restored.finish().state, "completed")
+  }
+})
+
+test("finals join like the Python runtime", () => {
+  assert.equal(joinTranscript(["我们明天", "再讨论", "", "open source", "项目。", "ok"]), "我们明天再讨论 open source 项目。 ok")
+  const alphabet = [..."aZ9 .。，！　のカー我们㐀龥豈Ａ￥𠀀𫝀한글éя😀\u2fff\u3100\u33ff\u4dc0\ua000\ufb00\ufff0"]
+  const pick = lehmer(7)
+  const joined = Array.from({ length: 500 }, () => joinTranscript(Array.from({ length: pick(6) }, () =>
+    Array.from({ length: pick(4) }, () => alphabet[pick(alphabet.length)]).join(""))))
+  // The digest of join_transcript in local_voice_runtime/contracts.py on the same 500 inputs.
+  assert.equal(createHash("sha256").update(joined.join("\n")).digest("hex"), "a75ec150f21ba3c0951292fe3d51acb8eb41bf7b930e0d9394c52497c967cbf9")
+
+  const s = longSession(3)
+  for (const [i, text] of ["我们明天", "再讨论", "ok"].entries()) s.push(longSegment(i, { text }))
+  assert.equal(s.finish().finalText, "我们明天再讨论 ok")
+})
+
+// The 0.1.0 build. A shallow clone does not have it; CI fetches the whole history.
+const BASELINE = "63d456aac28a8795c0b2a7e34dbd5b881a942fc7"
+function baseline() {
+  try {
+    const source = execFileSync("git", ["show", `${BASELINE}:dist/index.js`],
+      { cwd: import.meta.dirname, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 2 ** 24 })
+    return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)
+  } catch (error) {
+    if (process.env.CI) throw error
+    return null
+  }
+}
+
+/** Mostly valid traffic with loss, reorder, replays, stale revisions, faults and lifecycle calls. */
+function randomStream(pick, gaps) {
+  const words = ["check", "", "a b", "明天", "再说。", "ok"]
+  const calls = []
+  let end = 0
+  const ranges = Array.from({ length: 1 + pick(8) }, (_, segmentIndex) => {
+    const startSample = end
+    end += 1 + pick(3)
+    return { segmentIndex, startSample, endSample: end }
+  })
+  let input = 0
+  for (let step = 0, at = 0; step < 24; step++) {
+    const range = ranges[pick(5) ? Math.min(at, ranges.length - 1) : pick(ranges.length)]
+    const tag = { recordingId: pick(40) ? "long" : "other" }
+    const kind = pick(20)
+    if (kind < 5) calls.push(["push", { type: "input", ...tag, endSample: input = pick(9) ? Math.min(end, input + pick(4)) : pick(end + 2) }])
+    else if (kind < 16) {
+      const isFinal = pick(3) > 0
+      const shift = pick(25) ? 0 : 1
+      if (input < range.endSample && pick(6)) calls.push(["push", { type: "input", ...tag, endSample: input = range.endSample }])
+      if (gaps && range.segmentIndex % 3 === 1) calls.push(["push", { type: "gap", ...tag, ...range, reason: "overrun" }])
+      else calls.push(["push", { type: "transcript", ...tag, ...range, startSample: range.startSample + shift, revision: pick(4), isFinal,
+        text: words[pick(words.length)] }])
+      if (isFinal) at++
+    } else if (kind === 16) calls.push(["push", { type: "error", ...tag, reason: "network", retryHint: "replay", recoverable: pick(6) > 0 }])
+    else if (kind === 17) calls.push(["push", [null, "{", { type: "transcript" }, 7][pick(4)]])
+    else calls.push([pick(9) ? "resume" : pick(2) ? "finish" : "cancel"])
+  }
+  calls.push(["finish"])
+  return calls
+}
+
+test("5,000 random streams: same results as 0.1.0", async (t) => {
+  const old = await baseline()
+  if (!old) return t.skip("needs the full Git history")
+  const pick = lehmer(20261223)
+  const seen = { completed: 0, recoverable: 0, failed: 0, cancelled: 0 }
+  let commits = 0
+  for (let run = 0; run < 5000; run++) {
+    const options = { recordingId: "long", maxSegments: 1 + pick(4) }
+    const [a, b] = [old.createLongAudioSession(options), createLongAudioSession(options)]
+    const finals = []
+    for (const [method, event] of randomStream(pick, false)) {
+      const [before, after] = [a[method](event), b[method](event)]
+      if (method === "push") {
+        assert.deepEqual(after, before)
+        for (const commit of after.commits ?? []) finals.push(commit.text)
+      }
+      const { stableText, gapSamples, finalText, ...rest } = b.state()
+      const { finalText: spaced, ...expected } = a.state()
+      assert.deepEqual(rest, expected)
+      assert.equal(stableText, "")
+      assert.equal(gapSamples, 0)
+      // The only intended change: no space between two CJK characters.
+      assert.equal(finalText, rest.state === "cancelled" ? "" : joinTranscript(finals))
+      assert.equal(spaced, rest.state === "cancelled" ? "" : finals.filter(Boolean).join(" "))
+    }
+    seen[b.state().state]++
+    commits += finals.length
+  }
+  assert.ok(commits > 5000 && Object.values(seen).every((count) => count > 50), JSON.stringify({ commits, seen }))
+})
+
+test("0.1.0 never calls a recording with a gap complete", async (t) => {
+  const old = await baseline()
+  if (!old) return t.skip("needs the full Git history")
+  const pick = lehmer(99)
+  let completed = 0
+  for (let run = 0; run < 2000; run++) {
+    const [a, b] = [old.createLongAudioSession({ recordingId: "long" }), createLongAudioSession({ recordingId: "long" })]
+    let gapSamples = 0
+    for (const [method, event] of randomStream(pick, true)) {
+      a[method](event)
+      b[method](event)
+      gapSamples = b.state().gapSamples
+      const { startSample, endSample } = b.state().pendingTail
+      assert.ok(startSample <= endSample)
+    }
+    if (b.state().state !== "completed" || !gapSamples) continue
+    completed++
+    assert.notEqual(a.state().state, "completed")
+  }
+  assert.ok(completed > 50, String(completed))
+})
+
+test("strict hosts written for 0.1.0 and 0.2.0 compile", () => {
+  const files = ["fixtures/consumer-0.1.0.mts", "fixtures/consumer-0.2.0.mts"]
+  const flags = "--noEmit --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess --module nodenext --target es2022 --lib es2022"
+  execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", ...flags.split(" "), ...files],
+    { cwd: import.meta.dirname, encoding: "utf8" })
 })
