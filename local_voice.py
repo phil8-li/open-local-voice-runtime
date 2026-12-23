@@ -952,21 +952,30 @@ class LongAudioSession:
                 return
             text = "".join(word.text for word in words).strip()
             result = SegmentResult(start, start + size, self._index, text, words)
-            if self._on_segment is not None:
-                self._on_segment(result)
-            if self._state != "recording":
-                return
-            if self._parts is not None and text:
-                self._parts.append(text)
             self._prompt = text[-160:]
             overlap = self.segmenter.overlap
             self._context = pcm[-2 * overlap:] if overlap else b""
             self._ids = {word.event_id for word in words if word.event_id is not None}
             del self._pending[:size * 2]
+            # Stage before calling the sink: a synchronous pause must observe the
+            # new cursor, and resume must not deliver this same segment again.
+            if self._parts is not None and text:
+                self._parts.append(text)
             self._confirmed += size
             self._index += 1
+            if self._on_segment is not None:
+                try:
+                    self._on_segment(result)
+                except BaseException:
+                    # A sink may have had side effects. Roll back the reported
+                    # prefix, but do not automatically retry an ambiguous write.
+                    self._confirmed = start
+                    self._index = result.segment_index
+                    if self._parts is not None and text:
+                        self._parts.pop()
+                    raise
         except BaseException:
-            if self._state == "recording":
+            if self._state in ("recording", "recoverable"):
                 self._end("failed", "interrupted")
             raise
         finally:

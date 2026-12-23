@@ -260,6 +260,56 @@ class AudioTests(unittest.TestCase):
             session.finish()
         self.assertEqual(session.finish().state, 'failed')
 
+    def test_reentrant_sink_pause_does_not_duplicate_any_delivered_commit(self):
+        for duration in (1, 5):
+            with self.subTest(duration=duration):
+                delivered = []
+                paused = []
+
+                def sink(segment):
+                    delivered.append((segment.segment_index, segment.start_sample, segment.end_sample))
+                    if len(delivered) == 1:
+                        paused.append(session.interrupt('disconnected'))
+
+                session = LongAudioSession(Fixture(), segment_seconds=5, on_segment=sink)
+                session.feed(SECOND * duration)
+                self.assertEqual(session.finish().state, 'recoverable')
+                session.resume()
+                result = session.finish()
+                self.assertEqual(delivered, [(0, 0, duration * SAMPLE_RATE)])
+                self.assertEqual(paused[0].retry_from_sample, duration * SAMPLE_RATE)
+                self.assertEqual((result.state, result.segment_index, result.text), ('completed', 1, 'check'))
+
+    def test_sink_exception_invalidates_retry_even_if_sink_requested_pause(self):
+        def sink(segment):
+            if segment.segment_index == 1:
+                session.interrupt('disconnected')
+                raise RuntimeError('sink failed')
+
+        session = LongAudioSession(Fixture(), segment_seconds=5, on_segment=sink)
+        session.feed(SECOND * 6)
+        with self.assertRaisesRegex(RuntimeError, 'sink failed'):
+            session.finish()
+        result = session.resume()
+        self.assertEqual((result.state, result.segment_index, result.text), ('failed', 1, 'check'))
+        self.assertEqual(result.pending_tail_range, SampleRange(80000, 96000))
+        self.assertEqual(session.finish(), result)
+
+    def test_cancel_inside_successful_sink_is_terminal_and_drops_text(self):
+        delivered = []
+
+        def sink(segment):
+            delivered.append(segment.segment_index)
+            session.cancel()
+
+        session = LongAudioSession(Fixture(), segment_seconds=5, on_segment=sink)
+        session.feed(SECOND * 6)
+        self.assertEqual(session.resume().state, 'cancelled')
+        result = session.finish()
+        self.assertEqual(delivered, [0])
+        self.assertEqual((result.state, result.text), ('cancelled', ''))
+        self.assertFalse(session._pending or session._context or session._prompt)
+
     def test_reentrant_cancel_discards_late_words_and_sensitive_buffers(self):
         class Engine:
             def recognize(self, pcm, *, initial_prompt):
