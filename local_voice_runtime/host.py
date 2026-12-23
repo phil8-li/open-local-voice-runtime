@@ -546,19 +546,19 @@ class EngineHost:
             if not isinstance(result, (Recognition, EngineError)):
                 result = EngineError("engine-failed", "invalid-result")
         except (_Timeout, _Died) as error:
-            stopped = error
+            stopped = type(error)  # The exception itself would hold this frame, and with it the audio.
             result = (
                 EngineError("engine-timeout", f"No result after {self._timeout:g} s")
-                if isinstance(error, _Timeout)
+                if stopped is _Timeout
                 else EngineError("engine-failed", "process-died")
             )
-        stalled = isinstance(stopped, _Timeout) and self._isolation == "thread"
+        stalled = stopped is _Timeout and self._isolation == "thread"
         jobs: list[_Job] = []
         with self._lock:
             self._running = None
             self._busy += monotonic() - begin
             self._counts["finals" if job.request.final else "partials"] += 1
-            self._counts["timeouts"] += isinstance(stopped, _Timeout)
+            self._counts["timeouts"] += stopped is _Timeout
             if job.stop.withdrawn:
                 self._counts["late"] += 1
             elif job.stop.preempted and stopped is None:

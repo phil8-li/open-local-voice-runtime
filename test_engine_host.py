@@ -327,6 +327,17 @@ class ProcessHostTests(HostCase):
         self.assertNotEqual(second, third)
         self.assertEqual(host.stats()["restarts"], 2)
 
+    def test_a_crash_frees_the_audio_without_the_garbage_collector(self):
+        host = self.process_host()
+        ask(host)[1].get(timeout=WAIT)
+        gc.disable()
+        self.addCleanup(gc.enable)
+        audio = b"k" * 200_000
+        before = sys.getrefcount(audio)
+        host.submit(RecognitionRequest(audio, 0, True), owner=1, done=lambda _: None)
+        ask(host)[1].get(timeout=WAIT)
+        until(lambda: sys.getrefcount(audio) == before, 5)
+
     def test_a_hung_call_is_killed_at_the_deadline(self):
         host = self.process_host(timeout_s=0.3)
         self.assertEqual(ask(host, b"h")[1].get(timeout=WAIT).code, "engine-timeout")
