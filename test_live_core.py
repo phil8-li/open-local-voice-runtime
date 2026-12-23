@@ -505,7 +505,11 @@ class PolicyTests(unittest.TestCase):
 
     def test_invalid_results_are_failures(self):
         for bad in (None, "text", Recognition(3), Recognition("x", (TimedWord(0, 10**9, "x"),)),
-                    Recognition("x", (TimedWord(5, 5, "x"),)), Recognition("x", language=1)):
+                    Recognition("x", (TimedWord(5, 5, "x"),)), Recognition("x", language=1),
+                    Recognition("a\ud800b"), Recognition("字" * 11_000),  # No store or wire can hold these.
+                    Recognition("x", (TimedWord(0, 1, "\udc00"),)), Recognition("x", language="\ud800"),
+                    Recognition("x", None),
+                    Recognition("x", tuple(TimedWord(n, n + 1, "x") for n in range(2049)))):
             driver = self.driver(partials=False)
             driver.loud(20)
             driver.quiet(16)

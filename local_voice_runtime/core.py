@@ -18,6 +18,12 @@ from math import log10
 import re
 from typing import Union
 
+from local_voice import (
+    VOICE_STREAM_MAX_LANGUAGE_LENGTH,
+    VOICE_STREAM_MAX_TEXT_BYTES,
+    VOICE_STREAM_MAX_TIMESTAMP_WORDS,
+)
+
 from .contracts import (
     SAMPLE_RATE,
     Commit,
@@ -550,10 +556,13 @@ class LiveCore:
 
 
 def _valid(result: object, samples: int) -> bool:
+    """A result that no store or wire can hold is an engine failure. It must not end the recording."""
     return (
         isinstance(result, Recognition)
-        and isinstance(result.text, str)
-        and (result.language is None or isinstance(result.language, str))
+        and _fits(result.text, VOICE_STREAM_MAX_TEXT_BYTES)
+        and (result.language is None or _fits(result.language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
+        and isinstance(result.words, (tuple, list))
+        and len(result.words) <= VOICE_STREAM_MAX_TIMESTAMP_WORDS
         and all(
             isinstance(word, TimedWord)
             and isinstance(word.text, str)
@@ -562,4 +571,12 @@ def _valid(result: object, samples: int) -> bool:
             and 0 <= word.start_sample < word.end_sample <= samples
             for word in result.words
         )
+        and _fits("".join(word.text for word in result.words), VOICE_STREAM_MAX_TEXT_BYTES)
     )
+
+
+def _fits(value: object, limit: int) -> bool:
+    try:
+        return isinstance(value, str) and len(value.encode()) <= limit
+    except UnicodeEncodeError:  # Half of a surrogate pair.
+        return False
