@@ -23,7 +23,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs test_pcm.mjs",
+    "test": "npm run build && node --test test.mjs test_pcm.mjs test_hardening.mjs",
     "test:smoke": "npm run build && node examples/long.mjs && node examples/live_view.mjs --demo && python3 examples/live.py --demo",
     "test:regression": "npm run typecheck && npm test && python3 -m unittest",
     "test:compatibility": "npm run build && node --test --test-name-pattern=0.1.0 test.mjs && python3 -m unittest test_voice test_long_audio test_examples",

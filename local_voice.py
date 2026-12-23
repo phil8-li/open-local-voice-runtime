@@ -1486,8 +1486,8 @@ class LongAudioSession:
         self._ids: set[str] = set()
         self._recent: tuple[TimedWord, ...] = ()  # Committed words that the overlap can repeat.
         self._held: tuple[TimedWord, ...] = ()  # Words behind the last cut. The next window hears them again.
-        self._refused = bytearray()  # Offered, not taken yet, from the next byte on. At most MAX_CLIP_BYTES.
-        self._starts: list[int] = []  # Where the refused chunks begin.
+        self._refused = bytearray()  # Offered, not taken yet, from the next byte on. At most one minute.
+        self._last = 0  # Where the last refused chunk begins in it.
         self._trailing = 0
         self._confirmed = self._offered = self._index = 0
         self._state = "recording"
@@ -1518,7 +1518,6 @@ class LongAudioSession:
         self._ids.clear()
         self._recent = self._held = ()
         self._refused.clear()
-        self._starts.clear()
         self._recognizer = self._on_segment = None
         if state == "cancelled":
             self._parts, self._text = None, ""
@@ -1642,43 +1641,41 @@ class LongAudioSession:
     def _offer(self, data: bytes | memoryview) -> int:
         """Count audio that waits for a later feed, once. Return its place in the refused audio.
 
-        The host may offer a refused chunk again, or a longer one that starts with it.
-        Everything else is new audio.
+        The host may offer refused audio again: all of it, a part, or a longer chunk
+        that starts with it. Everything else is new.
         """
         waiting, size, position = self._refused, len(data), self._next_byte()
         if not waiting:
+            self._last = 0
             self._offered = max(self._offered, position + size)
-        # False when more is missing than `waiting` can hold or ever saw.
+        # False when more audio is missing than `waiting` holds.
         whole = self._offered - position <= (len(waiting) or size)
-        for at in self._starts:
-            rest = len(waiting) - at
-            if waiting.startswith(data[:rest], at) and (whole or size <= rest):
-                self._offered = max(self._offered, position + at + size)
-                break
-        else:
-            at, rest = len(waiting), 0
+        # A few samples can match anywhere by chance, so they count as a repeat only at the start.
+        at = waiting.find(data, 0, None if size >= 16 else size)
+        if at < 0:
+            longer = [start for start in (0, self._last) if whole and waiting[start:] == data[:len(waiting) - start]]
+            at = min(longer, default=len(waiting))
+            known = len(waiting) - at
             if waiting:
-                self._offered += size
-            if whole and size and at < MAX_CLIP_BYTES:
-                self._starts.append(at)
-                del self._starts[1:-255]  # A replay begins at the first one, a retry at a recent one.
-        if whole:
-            waiting += data[rest:][:MAX_CLIP_BYTES - len(waiting)]
+                self._offered += size - known
+            if whole:
+                waiting += data[known:][:120 * SAMPLE_RATE - len(waiting)]
+        self._last = at
         return at
 
     def _taken(self, at: int, size: int) -> None:
         del self._refused[at:at + size]
-        moved = {start if start <= at else max(at, start - size) for start in self._starts}
-        self._starts = sorted(start for start in moved if start < len(self._refused))
+        self._last = min(self._last, max(at, self._last - size))
 
     def feed(self, pcm: bytes | bytearray | memoryview, *, start_sample: int | None = None) -> int:
         """Return bytes consumed. Stop on a short return, or on a non-recording state.
 
         While paused, or after a short return, the host must keep what was not
-        consumed and offer it again. Audio that never comes back is a gap in
-        finish(). The session finds out by comparing the bytes: the same chunk, or a
-        longer one that starts with it, is a repeat, and other audio is new. Two equal
-        chunks, for example digital silence, look like one.
+        consumed and offer it again, in order. Audio that never comes back is a gap in
+        finish(). The session finds out by comparing the bytes: refused audio, or a
+        longer chunk that starts with it, is a repeat, and other audio is new. Two
+        equal chunks, for example digital silence, look like one, and only the first
+        minute of refused audio is compared.
 
         start_sample is the exact answer: the position of pcm[0] in the recording.
         Audio that was already fed is dropped and counts as consumed. Audio after a
@@ -1701,7 +1698,6 @@ class LongAudioSession:
         at = None
         if start_sample is not None:
             self._refused.clear()
-            self._starts.clear()
             self._offered = max(self._offered, 2 * start_sample + len(source))
             ahead = start_sample - self._next_byte() // 2
             if self._state == "recoverable" or ahead > 0:
