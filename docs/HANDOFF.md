@@ -1,5 +1,40 @@
 # Open Local Voice Runtime handoff
 
+## State of 0.2.0
+
+New: the live runtime in `local_voice_runtime/`, the command `local-voice-live`, `gap` and `end` events, the `./pcm` entry, hashed installs in CI. Everything of 0.1.0 still works: [migration](MIGRATION.md).
+
+Read in this order: [architecture](ARCHITECTURE.md) for the invariants, [API](API.md), [tests](TESTING.md), then the module you change.
+
+| To change | Edit | Then run |
+| --- | --- | --- |
+| When a partial, final or cut happens | `local_voice_runtime/core.py` | `python -m unittest test_live_core` |
+| Threads, buffer, callbacks | `live.py`, `host.py` | `test_live_session`, `test_engine_host` |
+| Files on disk | `journal.py` | `test_journal`. A new format needs a new version number |
+| The filter | `audio.py` **and** `src/pcm.ts` | `test_audio`, `test_pcm.mjs`. Both must match `fixtures/resample-vectors.json` |
+| Join rule | `join_transcript`, its copy in `local_voice.py`, and `joinTranscript` | `test.mjs`, `test_long_audio` |
+| Event fields | `to_wire` in `contracts.py` **and** `src/index.ts` | `npm run test:compatibility` |
+| An engine | `engines.py`, `mlx_qwen.py` | `test_engines`, then `bench_live.py` with real speech |
+
+**Release.** Merge, then run in this order:
+
+1. `npm run test:regression`, on every supported Python and Node.
+2. `node site/aeo-gen.mjs --set pythonTests=N --set typescriptTests=N`, with the counts that the tests printed.
+3. Commit. Then `node site/aeo-gen.mjs --set pinnedSha=<full SHA of that commit>`, and commit the new pin.
+
+**Traps.**
+
+- `mlx-audio` is pinned to one version, because the engine uses some of its private methods. It checks them at load.
+- V8 14.6 (Node 26) does not match characters above U+FFFF before `$` in a regular expression. `joinTranscript` tests the last character by itself.
+- PocketSphinx has ready builds for Python 3.11 and 3.13 only. CI refuses source builds, since their build tools would arrive without hashes.
+- The comparison with 0.1.0 reads that build from Git history. A shallow clone skips it; CI fetches everything.
+
+**Open.** Real devices, 4 and 8 hours at real speed, energy: [limitations](LIMITATIONS.md) and the [device protocol](DEVICE_PROTOCOL.md).
+
+## Record of 0.1.0
+
+The rest of this page describes the clip tools and the TypeScript sessions, with their measurements on another machine.
+
 The offline Python decoder (`local_voice.py`) and the TypeScript event parser/session runtime (`src/index.ts`) are independent and share an exact JSON wire event schema (`ready`, `transcript`, `end`, `error`) with optional `recordingId`, `detectedLanguage`, and `timestamps`. Call `parseVoiceStreamEvent` / `parse_voice_stream_event` on wire text, `createVoiceStreamTranscriptReducer({ recordingId })` / `VoiceStreamTranscriptReducer(recording_id=...)` for single-recording revision merging, `createVoiceSession({ recordingId })` / `createHeadlessTranscriptConsumer({ recordingId })` or `DecodeSession(..., recording_id=..., on_event=...)` for bounded streaming with single device release and single terminal notification, and `probe_capabilities` / `probeVoiceProviderCapabilities` for explicit provider capability probing.
 
 ## Start here
@@ -10,7 +45,7 @@ User outcome: in a Chinese-English code-switched utterance, the speaker sees liv
 
 ## Long recordings
 
-The five-minute guard still applies to `transcribe()` and the default `DecodeSession`. At baseline `0964fd6`, 119/120/121 and 299/300 s passed with a deterministic engine; 301 s failed with “Expected complete PCM samples up to five minutes” / “Audio stream exceeded max_bytes limit (9600000)”. There was no two-minute cutoff. At 300 s the legacy reader delivered one 9,600,000-byte buffer. The old event session ignored segment 4,097 with `segment-limit` after 4,096 distinct opaque IDs. Use the new opt-in [session contracts](../README.md#longer-recordings-opt-in), not a higher lifetime identifier cap.
+The five-minute guard still applies to `transcribe()` and the default `DecodeSession`. At baseline `0964fd6`, 119/120/121 and 299/300 s passed with a deterministic engine; 301 s failed with “Expected complete PCM samples up to five minutes” / “Audio stream exceeded max_bytes limit (9600000)”. There was no two-minute cutoff. At 300 s the legacy reader delivered one 9,600,000-byte buffer. The old event session ignored segment 4,097 with `segment-limit` after 4,096 distinct opaque IDs. Use the new opt-in [session contracts](API.md#longer-recordings-with-longaudiosession), not a higher lifetime identifier cap.
 
 **Reproduction:** [test guide](TESTING.md#long-audio). Linux x86-64, AMD EPYC 7B13 (32 cores, 64 vCPUs), 117.9 GiB RAM, Python 3.13.18, PocketSphinx 5.1.1, faster-whisper 1.2.1, CTranslate2 4.9.3 CPU INT8, Edge TTS 7.4.2, Node 24.23.0, npm 11.21.3, TypeScript 5.9.3. Tests ran concurrently on a shared host. Timings are observations, not isolated speedups. Offline recordings are synthetic, not microphone capture. No audio, labels or hypotheses are shipped.
 
