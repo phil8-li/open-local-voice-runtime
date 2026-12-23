@@ -49,16 +49,24 @@ from local_voice import (
     SAMPLE_WIDTH,
     apply_hotwords,
     decode,
+    iter_wav_pcm,
     replay_voice_stream_events,
     transcribe,
+    transcribe_long_audio,
 )
 
 if TYPE_CHECKING:
     from local_voice import SegmentRecognizer
 
-_ENGLISH_TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
-_MIXED_TOKEN_RE = re.compile(_ENGLISH_TOKEN_RE.pattern + r"|[^\W_]", re.UNICODE)
-_ENTITY_TOKEN_RE = re.compile(r"[$¥€£%+-]|[0-9]+(?:[.,][0-9]+)+|" + _MIXED_TOKEN_RE.pattern)
+# Scores of two versions do not compare. 1: English lost accented letters, mixed text
+# was split at them, and Chinese kept symbols and full-width digits. 2: see _tokens.
+TOKENIZER_VERSION = 2
+
+# Patterns over the kinds of _kinds, one letter for each character.
+_WORD_KINDS = "[a0][a0m]*(?:'[a0][a0m]*)*|cm*"
+_WORDS = re.compile(_WORD_KINDS)
+_CHARACTERS = re.compile("[a0c]m*")
+_ENTITIES = re.compile(r"\$|0+(?:\.0+)+|" + _WORD_KINDS)
 
 DEFAULT_HOLDOUT_SEED = 20260401
 HOLDOUT_LANGUAGES: tuple[str, ...] = ("en", "zh", "zh-en")
@@ -129,41 +137,62 @@ class HoldoutClip:
     pcm_sha256: str
 
 
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).lower().replace("\u2019", "'").replace("\u2018", "'")
+
+
+def _kind(char: str) -> str:
+    """0 digit, a letter, c Chinese or Japanese character, m combining mark, or the sign itself."""
+    if char == "'":
+        return char
+    if char in "$¥€£%+-":
+        return "$"
+    if char in ".,":
+        return "."
+    if char in "0123456789":
+        return "0"
+    category = unicodedata.category(char)[0]
+    if category == "M":
+        return "m"
+    if category not in "LN":
+        return " "
+    return "c" if ("\u3005" <= char <= "\u3007" or "\u3040" <= char <= "\u312f" or "\u31f0" <= char <= "\u31ff"
+                   or "\u3400" <= char <= "\u4dbf" or "\u4e00" <= char <= "\u9fff"
+                   or "\uf900" <= char <= "\ufaff" or "\U00020000" <= char <= "\U0003ffff") else "a"
+
+
+def _tokens(pattern: re.Pattern[str], text: str) -> list[str]:
+    """Split NFKC-folded lowercase text. An accent stays with its letter, in every script."""
+    text = _fold(text)
+    return [text[match.start():match.end()] for match in pattern.finditer("".join(map(_kind, text)))]
+
+
 def normalize_english_words(text: str) -> list[str]:
-    """Normalize English text into lowercase word tokens (preserving contractions)."""
-    normalized = unicodedata.normalize("NFC", text).lower()
-    normalized = normalized.replace("\u2019", "'").replace("\u2018", "'")
-    return _ENGLISH_TOKEN_RE.findall(normalized)
+    """Normalize English text into lowercase word tokens (preserving contractions).
+
+    Same tokens as normalize_mixed_tokens: a foreign word that an engine invents counts.
+    """
+    return _tokens(_WORDS, text)
 
 
 def normalize_chinese_chars(text: str) -> list[str]:
-    """Normalize Chinese (or mixed CJK/Latin) text into character tokens for CER."""
-    normalized = unicodedata.normalize("NFC", text).lower()
-    chars: list[str] = []
-    for ch in normalized:
-        if ch.isspace():
-            continue
-        category = unicodedata.category(ch)
-        if category and category[0] in ("P", "Z", "C"):
-            continue
-        chars.append(ch)
-    return chars
+    """Normalize Chinese (or mixed CJK/Latin) text into character tokens for CER.
 
-
-def _fold(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).lower().replace("\u2019", "'").replace("\u2018", "'")
+    Only letters and numbers count, not punctuation, currency signs or other symbols.
+    """
+    return _tokens(_CHARACTERS, text)
 
 
 def normalize_mixed_tokens(text: str) -> list[str]:
     """Normalize code-switched zh-en text into fixed mixed tokens.
 
     Folds fullwidth ASCII alphanumerics, case, and curly/fullwidth apostrophes via
-    NFKC; ignores punctuation and whitespace; keeps contiguous ASCII alphanumeric
-    words (with internal contractions) as single tokens; and emits each CJK ideograph
-    or other non-ASCII letter/digit as a single token without rewriting numerals or
+    NFKC; ignores punctuation, symbols and whitespace; keeps contiguous words of any
+    script (with accents and internal contractions) as single tokens; and emits each
+    Chinese or Japanese character as a single token without rewriting numerals or
     converting between traditional and simplified Chinese.
     """
-    return _MIXED_TOKEN_RE.findall(_fold(text))
+    return _tokens(_WORDS, text)
 
 
 def entity_hits(expected: Sequence[str], hypothesis: str) -> tuple[int, int]:
@@ -173,10 +202,10 @@ def entity_hits(expected: Sequence[str], hypothesis: str) -> tuple[int, int]:
     precision). Currency, signs, percent and decimal/group separators count.
     Each repeated label needs a distinct, non-overlapping occurrence.
     """
-    labels = Counter(tuple(_ENTITY_TOKEN_RE.findall(_fold(label))) for label in expected)
+    labels = Counter(tuple(_tokens(_ENTITIES, label)) for label in expected)
     if () in labels:
         raise ValueError("Empty entity label")
-    tokens = _ENTITY_TOKEN_RE.findall(_fold(hypothesis))
+    tokens = _tokens(_ENTITIES, hypothesis)
     hits = 0
     for label, count in labels.items():
         i = 0
@@ -1234,6 +1263,7 @@ def run_holdout_evaluation(
     gate = evaluate_comparison_gate(baseline_rates, candidate_rates)
     return {
         "sample_origin": "synthetic",
+        "tokenizer_version": TOKENIZER_VERSION,
         "seed": seed,
         "event_pipeline_synthetic": {
             "status": "verified_synthetic",
@@ -2360,6 +2390,48 @@ class _MeasuredRecognizer:
         self._process(data, no_search, full_utt)
 
 
+def _load_recognizer(
+    factory: Callable[[str, str], Recognizer | SegmentRecognizer] | None, row: dict[str, str], index: int,
+    long_audio: bool,
+) -> Recognizer | SegmentRecognizer:
+    try:
+        if factory is not None:
+            recognizer = factory(row["language"], row["model"])
+        elif long_audio:
+            from local_voice import PocketSphinxRecognizer
+            recognizer = PocketSphinxRecognizer()
+        else:
+            from pocketsphinx import Decoder
+            recognizer = Decoder(samprate=SAMPLE_RATE)
+    except ImportError:
+        raise ImportError(f"Speech recognizer dependency unavailable at manifest index {index}") from None
+    except RuntimeError:
+        raise RuntimeError(f"Recognizer failed at manifest index {index}") from None
+    except Exception:
+        raise RuntimeError(f"Manifest evaluation failed at manifest index {index}") from None
+    if long_audio and not callable(getattr(recognizer, "recognize", None)):
+        raise ValueError("--long requires a segment recognizer")
+    return recognizer
+
+
+def _warm_up(recognizer: Recognizer | SegmentRecognizer, wav: Path, long_audio: bool) -> None:
+    """Decode up to 10 s once. An error here comes back in the timed run, which reports it."""
+    try:
+        pcm = b"".join(block for _, block in zip(range(100), iter_wav_pcm(wav)))
+        if long_audio:
+            for _ in recognizer.recognize(pcm, initial_prompt=""):  # type: ignore[union-attr]
+                pass
+        else:
+            recognizer.start_utt()  # type: ignore[union-attr]
+            try:
+                recognizer.process_raw(pcm, False, True)  # type: ignore[union-attr]
+            finally:
+                recognizer.end_utt()  # type: ignore[union-attr]
+            recognizer.hyp()  # type: ignore[union-attr]
+    except Exception:
+        pass
+
+
 def run_manifest(
     path: Path,
     factory: Callable[[str, str], Recognizer | SegmentRecognizer] | None = None,
@@ -2370,6 +2442,10 @@ def run_manifest(
 
     Long mode (--long) segments files through transcribe_long_audio and requires a
     SegmentRecognizer when a custom factory is supplied; incomplete transcripts are rejected.
+
+    All clips of one language and model share one recognizer, and only one is in memory
+    at a time. Its load time and its warm-up are reported apart: real_time_factor covers
+    reading and decoding of the clips only.
     """
     try:
         raw_text = path.read_text(encoding="utf-8")
@@ -2403,66 +2479,54 @@ def run_manifest(
             if not isinstance(cat, str) or not cat.strip():
                 raise ValueError("category must be a non-empty string")
 
-    groups: dict[tuple[str, ...], dict[str, object]] = {}
-    for row_idx, row in enumerate(rows):
+    groups: dict[tuple[str, ...], dict[str, object] | None] = dict.fromkeys(  # In the order of the manifest.
+        (*(row[k] for k in fields), row.get("sample_origin") or "unspecified") for row in rows)
+    engines = list(dict.fromkeys((row["language"], row["model"]) for row in rows))
+    order = sorted(range(len(rows)), key=lambda index: engines.index((rows[index]["language"], rows[index]["model"])))
+    recognizer = loaded = None
+    recognizers = []
+    for row_idx in order:
+        row = rows[row_idx]
         sample_origin = row.get("sample_origin") or "unspecified"
         key = (*(row[k] for k in fields), sample_origin)
-        start = time.perf_counter()
         wav = path.parent / row["wav"]
-        if long_audio:
-            from local_voice import transcribe_long_audio
-            try:
-                recognizer = factory(row["language"], row["model"]) if factory is not None else None
-            except ImportError:
-                raise ImportError(f"Speech recognizer dependency unavailable at manifest index {row_idx}") from None
-            except RuntimeError:
-                raise RuntimeError(f"Recognizer failed at manifest index {row_idx}") from None
-            except Exception:
-                raise RuntimeError(f"Manifest evaluation failed at manifest index {row_idx}") from None
-            if factory is not None and not callable(getattr(recognizer, "recognize", None)):
-                raise ValueError("--long requires a segment recognizer")
-            try:
+        if loaded != (row["language"], row["model"]):
+            recognizer = None  # Free the last model before the next one loads.
+            start = time.perf_counter()
+            recognizer = _load_recognizer(factory, row, row_idx, long_audio)
+            loading = time.perf_counter() - start
+            _warm_up(recognizer, wav, long_audio)
+            loaded = (row["language"], row["model"])
+            recognizers.append({"language": row["language"], "model": row["model"], "load_seconds": loading,
+                                "warm_up_seconds": time.perf_counter() - start - loading})
+        start = time.perf_counter()
+        try:
+            if long_audio:
                 outcome = transcribe_long_audio(wav, recognizer)  # type: ignore[arg-type]
-            except ImportError:
-                raise ImportError(f"Speech recognizer dependency unavailable at manifest index {row_idx}") from None
-            except InvalidAudioError:
-                raise InvalidAudioError(f"Invalid WAV fixture at manifest index {row_idx}") from None
-            except OSError:
-                raise OSError(f"Unreadable WAV fixture at manifest index {row_idx}") from None
-            except RuntimeError:
-                raise RuntimeError(f"Recognizer failed at manifest index {row_idx}") from None
-            except Exception:
-                raise RuntimeError(f"Manifest evaluation failed at manifest index {row_idx}") from None
+            else:
+                engine = _MeasuredRecognizer(recognizer)  # type: ignore[arg-type]
+                hypothesis = transcribe(wav, engine)
+                samples = engine.samples
+        except ImportError:
+            raise ImportError(f"Speech recognizer dependency unavailable at manifest index {row_idx}") from None
+        except InvalidAudioError:
+            raise InvalidAudioError(f"Invalid WAV fixture at manifest index {row_idx}") from None
+        except OSError:
+            raise OSError(f"Unreadable WAV fixture at manifest index {row_idx}") from None
+        except RuntimeError:
+            raise RuntimeError(f"Recognizer failed at manifest index {row_idx}") from None
+        except Exception:
+            raise RuntimeError(f"Manifest evaluation failed at manifest index {row_idx}") from None
+        if long_audio:
             if outcome.state != "completed" or outcome.gaps:
                 raise ValueError("Incomplete recognition; refusing to score a partial transcript")
             samples = outcome.confirmed_range.end_sample
             hypothesis = outcome.text
-        else:
-            try:
-                if factory is None:
-                    from pocketsphinx import Decoder
-                    recognizer = Decoder(samprate=SAMPLE_RATE)
-                else:
-                    recognizer = factory(row["language"], row["model"])
-                engine = _MeasuredRecognizer(recognizer)  # type: ignore[arg-type]
-                hypothesis = transcribe(wav, engine)
-                samples = engine.samples
-            except ImportError:
-                raise ImportError(f"Speech recognizer dependency unavailable at manifest index {row_idx}") from None
-            except InvalidAudioError:
-                raise InvalidAudioError(f"Invalid WAV fixture at manifest index {row_idx}") from None
-            except OSError:
-                raise OSError(f"Unreadable WAV fixture at manifest index {row_idx}") from None
-            except RuntimeError:
-                raise RuntimeError(f"Recognizer failed at manifest index {row_idx}") from None
-            except Exception:
-                raise RuntimeError(f"Manifest evaluation failed at manifest index {row_idx}") from None
         elapsed = time.perf_counter() - start
         metric_name, metric_fn = _metric_for_language(row["language"])
         score = metric_fn(row["reference"], hypothesis)
-        totals = groups.setdefault(
-            key,
-            {
+        if groups[key] is None:
+            groups[key] = {
                 "clips": 0,
                 "samples": 0,
                 "seconds": 0.0,
@@ -2472,8 +2536,8 @@ def run_manifest(
                 "has_proper_nouns": False,
                 "noun_items": [],
                 "categories": {},
-            },
-        )
+            }
+        totals = groups[key]
         totals["clips"] = int(totals["clips"]) + 1  # type: ignore[arg-type]
         totals["samples"] = int(totals["samples"]) + samples  # type: ignore[arg-type]
         totals["seconds"] = float(totals["seconds"]) + elapsed  # type: ignore[arg-type]
@@ -2531,7 +2595,8 @@ def run_manifest(
                 for cat, cat_entry in cat_map.items()  # type: ignore[union-attr]
             }
         results.append(entry)
-    return {"groups": results, "process_max_rss_kib": _max_rss_kib()}
+    return {"tokenizer_version": TOKENIZER_VERSION, "recognizers": recognizers, "groups": results,
+            "process_max_rss_kib": _max_rss_kib()}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
