@@ -9,6 +9,7 @@ import {
   createVoiceStreamTranscriptReducer,
   createVoiceSession,
   createRecordingRouter,
+  createLongAudioSession,
 } from "./dist/index.js"
 
 const encoder = new TextEncoder()
@@ -821,4 +822,127 @@ test("10000 recordings with seeded callback faults, reentrant teardown and late 
   assert.equal(router.stats().releaseFailures, failures)
   assert.equal(released, 10000)
   assert.equal(notified, 10000)
+})
+
+function longSegment(segmentIndex, overrides = {}) {
+  return { type: "transcript", recordingId: "long", segmentIndex, revision: 0, isFinal: true,
+    text: "check", startSample: segmentIndex * 16000, endSample: (segmentIndex + 1) * 16000, ...overrides }
+}
+
+function longSession(seconds, options = {}) {
+  const s = createLongAudioSession({ recordingId: "long", ...options })
+  assert.equal(s.push({ type: "input", recordingId: "long", endSample: seconds * 16000 }).status, "accepted")
+  return s
+}
+
+test("120 minutes: compact contiguous finals, preserve repetition, permanently reject replay", () => {
+  for (const options of [{}, { maxSegments: 1, collectText: false }]) {
+    const s = longSession(7200, options)
+    for (let i = 0; i < 7200; i++) {
+      const segment = longSegment(i)
+      const result = s.push(segment)
+      assert.deepEqual(result.commits, [segment])
+      assert.equal(s.push(longSegment(i, { revision: 1 })).reason, "stale-or-duplicate")
+    }
+    assert.equal(s.push(longSegment(0, { revision: 9999 })).reason, "stale-or-duplicate")
+    const done = s.finish()
+    assert.equal(done.state, "completed")
+    assert.equal(done.elapsedMs, 7200000)
+    assert.equal(done.segmentIndex, 7200)
+    assert.deepEqual(done.confirmedRange, done.inputRange)
+    assert.deepEqual(done.gaps, [])
+    assert.equal(done.finalText, options.collectText === false ? "" : "check ".repeat(7200).trim())
+    assert.equal(s.push(longSegment(7200)).reason, "terminal")
+  }
+})
+
+test("bounded reorder window leaves space for its head and transfers stable ordered commits", () => {
+  const s = longSession(3, { maxSegments: 2 })
+  const future = longSegment(1)
+  assert.deepEqual(s.push(future).commits, [])
+  future.text = "changed"
+  assert.equal(s.push(longSegment(1, { revision: 1 })).reason, "stale-or-duplicate")
+  assert.equal(s.push(longSegment(2)).status, "backpressure")
+  assert.equal(s.state().confirmedRange.endSample, 0)
+  assert.equal(s.state().partialText, "")
+  const partial = longSegment(0, { text: "che", isFinal: false })
+  assert.equal(s.push(JSON.stringify(partial)).status, "accepted")
+  assert.equal(s.state().partialText, "che")
+  assert.equal(s.push(longSegment(0)).reason, "stale-or-duplicate")
+  const first = longSegment(0, { revision: 1 })
+  assert.deepEqual(s.push(first).commits, [first, longSegment(1)])
+  assert.equal(s.state().partialText, "")
+  assert.equal(s.state().finalText, "check check")
+  assert.deepEqual(s.push(longSegment(2, { text: "" })).commits, [longSegment(2, { text: "" })])
+  assert.equal(s.finish().state, "completed")
+})
+
+test("a disconnect tracks the missing tail; an incomplete stop cannot publish partial text", () => {
+  const s = longSession(2)
+  s.push(longSegment(0))
+  s.push(longSegment(1, { isFinal: false, text: "unconfirmed" }))
+  const fault = { type: "error", recordingId: "long", reason: "network", recoverable: true, retryHint: "replay" }
+  s.push(fault)
+  assert.equal(s.push(longSegment(1, { revision: 1 })).reason, "paused")
+  s.push({ type: "input", recordingId: "long", endSample: 32 * 16000 })
+  const paused = s.finish()
+  assert.equal(paused.state, "recoverable")
+  assert.equal(paused.retryFromSample, 16000)
+  assert.equal(paused.partialText, "")
+  assert.equal(paused.finalText, "check")
+  assert.deepEqual(paused.gaps, [{ startSample: 16000, endSample: 512000,
+    reason: "network", retryHint: "replay", recoverable: true }])
+  paused.gaps[0].endSample = paused.error.reason = 0
+  assert.equal(s.state().error.reason, "network")
+  assert.equal(s.state().gaps[0].endSample, 512000)
+  assert.equal(s.resume().state, "recording")
+  assert.equal(s.push(longSegment(0)).reason, "stale-or-duplicate")
+  s.push(longSegment(1, { text: "", endSample: 511999 }))
+  assert.equal(s.finish().error.reason, "missing-final")
+  assert.deepEqual(s.state().pendingTail, { startSample: 511999, endSample: 512000 })
+  s.resume()
+  s.push(longSegment(2, { startSample: 511999, endSample: 512000, text: "tail" }))
+  assert.equal(s.finish().state, "completed")
+  assert.equal(s.state().finalText, "check tail")
+})
+
+test("noncontiguous out-of-order finals stop at the prefix; permanent errors cannot be resumed", () => {
+  const s = longSession(3)
+  s.push(longSegment(1, { startSample: 16001 }))
+  assert.deepEqual(s.push(longSegment(0)).commits, [longSegment(0)])
+  assert.equal(s.state().error.reason, "range-mismatch")
+  assert.equal(s.resume().retryFromSample, 16000)
+  s.push(longSegment(1))
+  s.push({ type: "error", recordingId: "long", reason: "auth-expired", recoverable: false, retryHint: "sign in" })
+  assert.equal(s.resume().state, "failed")
+  assert.equal(s.finish().finalText, "check check")
+  assert.equal(s.state().gaps[0].startSample, 32000)
+  assert.equal(s.state().gaps[0].retryHint, "sign in")
+  assert.equal(s.push(longSegment(2)).reason, "terminal")
+})
+
+test("long session rejects malformed events, recording mismatches and post-cancel finals", () => {
+  assert.throws(() => longSession(1, { recordingId: "" }), RangeError)
+  assert.throws(() => longSession(1, { maxSegments: 0 }), RangeError)
+  const s = longSession(2)
+  assert.equal(s.push(longSegment(0, { recordingId: "other" })).reason, "recording-mismatch")
+  for (const bad of [null, "{", " ".repeat(65537), longSegment(-1), longSegment(0.5), longSegment(2),
+    longSegment(0, { startSample: 1 }), longSegment(0, { endSample: 0 }), longSegment(0, { revision: NaN }),
+    longSegment(0, { text: "界".repeat(11000) }), Object.create(longSegment(0)),
+    Object.defineProperty(longSegment(0), "text", { get() { throw Error("getter") } }),
+    { type: "error", recordingId: "long", reason: "network", recoverable: true },
+    { type: "input", recordingId: "long", endSample: Number.MAX_SAFE_INTEGER + 1 }]) {
+    assert.equal(s.push(bad).reason, "invalid")
+  }
+  assert.equal(s.state().segmentIndex, 0)
+  s.push(longSegment(0))
+  s.push(longSegment(1, { isFinal: false }))
+  const late = new Proxy(longSegment(1, { revision: 1 }), {
+    getOwnPropertyDescriptor(target, key) { s.cancel(); return Reflect.getOwnPropertyDescriptor(target, key) },
+  })
+  assert.equal(s.push(late).reason, "terminal")
+  assert.equal(s.finish().state, "cancelled")
+  assert.equal(s.state().finalText, "")
+  assert.equal(s.state().partialText, "")
+  assert.equal(s.push(longSegment(1)).reason, "terminal")
 })

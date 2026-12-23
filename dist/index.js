@@ -367,3 +367,174 @@ export function createRecordingRouter(options = {}) {
         }),
     };
 }
+function isOffset(value) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function longAudioSnapshot(raw) {
+    try {
+        if (typeof raw === "string") {
+            if (!fits(raw, VOICE_STREAM_MAX_WIRE_BYTES))
+                return null;
+            raw = JSON.parse(raw);
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw))
+            return null;
+        const type = field(raw, "type");
+        const recordingId = field(raw, "recordingId");
+        if (!isId(recordingId))
+            return null;
+        if (type === "error") {
+            const reason = field(raw, "reason");
+            const retryHint = field(raw, "retryHint");
+            const recoverable = field(raw, "recoverable");
+            if (!isId(reason) || typeof retryHint !== "string" || !retryHint ||
+                !fits(retryHint, VOICE_STREAM_MAX_TEXT_BYTES) || typeof recoverable !== "boolean")
+                return null;
+            return { type, recordingId, reason, retryHint, recoverable };
+        }
+        const endSample = field(raw, "endSample");
+        if (!isOffset(endSample))
+            return null;
+        if (type === "input")
+            return { type, recordingId, endSample };
+        if (type !== "transcript")
+            return null;
+        const startSample = field(raw, "startSample");
+        const segmentIndex = field(raw, "segmentIndex");
+        const revision = field(raw, "revision");
+        const text = field(raw, "text");
+        const isFinal = field(raw, "isFinal");
+        if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) ||
+            !isOffset(revision) || typeof isFinal !== "boolean" || typeof text !== "string" ||
+            !fits(text, VOICE_STREAM_MAX_TEXT_BYTES))
+            return null;
+        return { type, recordingId, segmentIndex, revision, text, isFinal, startSample, endSample };
+    }
+    catch {
+        return null; // Bad JSON, accessors or revoked proxies.
+    }
+}
+/**
+ * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
+ * contiguous range; even silence needs an empty final. Only the confirmed prefix
+ * is durable. After a recoverable error replay from retryFromSample on resume.
+ * The host owns capture, transport, transcript approval and unique recording IDs.
+ */
+export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true, }) {
+    if (!isId(recordingId))
+        throw new RangeError("Invalid recordingId");
+    assertPositiveSafeInteger(maxSegments, "maxSegments");
+    if (typeof collectText !== "boolean")
+        throw new TypeError("Invalid collectText");
+    const pending = new Map();
+    let status = "recording";
+    let error = null;
+    let input = 0;
+    let confirmed = 0;
+    let next = 0;
+    let finalText = "";
+    function terminal() {
+        return status === "completed" || status === "cancelled" || status === "failed";
+    }
+    function state() {
+        const pendingTail = { startSample: confirmed, endSample: input };
+        return {
+            recordingId, state: status, segmentIndex: next, elapsedMs: input / 16,
+            inputRange: { startSample: 0, endSample: input },
+            confirmedRange: { startSample: 0, endSample: confirmed },
+            pendingTail, retryFromSample: confirmed, error: error && { ...error },
+            gaps: error && confirmed < input ? [{ ...pendingTail, ...error }] : [],
+            partialText: pending.get(next)?.text ?? "", finalText,
+        };
+    }
+    function interrupt(reason, retryHint, recoverable) {
+        pending.clear();
+        status = recoverable ? "recoverable" : "failed";
+        error = { reason, retryHint, recoverable };
+    }
+    function push(raw) {
+        if (terminal())
+            return { status: "ignored", reason: "terminal" };
+        const event = longAudioSnapshot(raw);
+        if (terminal())
+            return { status: "ignored", reason: "terminal" }; // Reentrant cancellation.
+        if (!event)
+            return { status: "ignored", reason: "invalid" };
+        if (event.recordingId !== recordingId)
+            return { status: "ignored", reason: "recording-mismatch" };
+        if (event.type === "error") {
+            interrupt(event.reason, event.retryHint, event.recoverable);
+            return { status: "accepted", commits: [] };
+        }
+        if (event.type === "input") {
+            // Continue measuring missing audio during a disconnect, without retaining it.
+            if (event.endSample < input)
+                return { status: "ignored", reason: "stale-or-duplicate" };
+            input = event.endSample;
+            return { status: "accepted", commits: [] };
+        }
+        if (status !== "recording")
+            return { status: "ignored", reason: "paused" };
+        const index = event.segmentIndex;
+        const previous = pending.get(index);
+        if (index < next || previous?.isFinal || (previous && event.revision <= previous.revision)) {
+            return { status: "ignored", reason: "stale-or-duplicate" };
+        }
+        // Reserve room for the missing head even when all future events arrive first.
+        if (index - next >= maxSegments)
+            return { status: "backpressure", segmentIndex: next, maxSegments };
+        if (event.endSample > input || event.startSample - confirmed < index - next ||
+            (index === next && event.startSample !== confirmed))
+            return { status: "ignored", reason: "invalid" };
+        pending.set(index, event);
+        const commits = [];
+        // The contiguous index watermark is an exact replay filter, even after eviction.
+        while (true) {
+            const head = pending.get(next);
+            if (!head)
+                break;
+            if (head.startSample !== confirmed) {
+                interrupt("range-mismatch", "Replay from the last confirmed sample", true);
+                break;
+            }
+            if (!head.isFinal)
+                break;
+            pending.delete(next++);
+            confirmed = head.endSample;
+            if (collectText && head.text)
+                finalText += (finalText ? " " : "") + head.text;
+            commits.push(head);
+        }
+        return { status: "accepted", commits };
+    }
+    return {
+        push, state,
+        resume() {
+            if (status === "recoverable") {
+                status = "recording";
+                error = null;
+            }
+            return state();
+        },
+        finish() {
+            if (status === "recording") {
+                if (!input || confirmed !== input || pending.size) {
+                    interrupt("missing-final", "Resume and replay from the last confirmed sample", true);
+                }
+                else {
+                    status = "completed";
+                }
+            }
+            return state();
+        },
+        cancel() {
+            if (!terminal()) {
+                status = "cancelled";
+                pending.clear();
+                finalText = "";
+                error = null;
+            }
+            return state();
+        },
+    };
+}
