@@ -34,10 +34,9 @@ let ignored = 0
 for await (const text of process.argv.includes("--demo") ? demo() : createInterface({ input: process.stdin })) {
   if (!text.trim()) continue
   if (!session) {
-    let recordingId
-    try { ({ recordingId } = JSON.parse(text)) } catch {}
-    if (typeof recordingId !== "string" || !recordingId) { ignored++; continue }
-    session = createLongAudioSession({ recordingId, collectText: false })
+    try {
+      session = createLongAudioSession({ recordingId: JSON.parse(text).recordingId, collectText: false })
+    } catch { ignored++; continue } // Not JSON, or no usable recording ID.
   }
   const result = session.push(text)
   if (result.status !== "accepted") { ignored++; continue }
