@@ -518,9 +518,7 @@ class Journal:
                 pos += len(raw)
                 if pos > limit:
                     break
-                obj = json.loads(
-                    raw.decode("utf-8"), parse_constant=_reject_non_json_constant
-                )
+                obj = _JSON_DECODE(raw.decode("utf-8"))
                 if obj.get("type") == "end":
                     break
                 yield commit_from_wire(obj)

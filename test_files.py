@@ -100,7 +100,7 @@ def _make_fake_modules(
     transcripts: list[str] | None = None,
     emit_partials: bool = False,
 ) -> tuple[dict[str, ModuleType], dict[str, object]]:
-    """Build lightweight fake live/host/engines/vad modules following PLAN.md signatures."""
+    """Build lightweight fake live/host/engines/vad modules following the runtime contracts."""
     state: dict[str, object] = {
         "options": [],
         "isolations": [],
@@ -628,14 +628,14 @@ class CliTests(unittest.TestCase):
 
 
 class RealLiveIntegrationTest(unittest.TestCase):
-    """Runs transcribe_file against the real LiveSession when voice-1 is merged."""
+    """Runs transcribe_file against the real LiveSession when the live module is present."""
 
     def test_transcribe_file_with_real_live_session(self) -> None:
         try:
             from local_voice_runtime.live import LiveSession  # noqa: F401
         except ImportError:
             self.skipTest(
-                "local_voice_runtime.live is owned by voice-1; runs after merge"
+                "local_voice_runtime.live is not present in this checkout"
             )
 
         class DeterministicVad:

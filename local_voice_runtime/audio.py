@@ -661,7 +661,7 @@ def _parse_wav(fp: BinaryIO, *, repair: bool) -> _WavMeta:
                 if (
                     is_rf64
                     and ds64_data is not None
-                    and ds64_data not in (0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+                    and ds64_data not in (0, 0xFFFFFFFFFFFFFFFF)
                 ):
                     size = ds64_data
                 elif repair:

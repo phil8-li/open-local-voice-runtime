@@ -345,7 +345,7 @@ class AudioTests(unittest.TestCase):
         ):
             self.assertEqual(_join_transcript(parts), join_transcript(parts))
 
-        # 2. Verify D3 Mandarin join in LongAudioSession.progress().text
+        # 2. Verify CJK join in LongAudioSession.progress().text
         class ZhEngine:
             def recognize(self, pcm, *, initial_prompt):
                 end = len(pcm) // 2
