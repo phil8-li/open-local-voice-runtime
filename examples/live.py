@@ -14,6 +14,7 @@ from array import array
 from collections.abc import Iterable, Iterator
 import math
 from pathlib import Path
+import queue
 import sys
 import time
 
@@ -22,8 +23,8 @@ if (REPO_ROOT / "local_voice_runtime").is_dir():
     sys.path.insert(0, str(REPO_ROOT))
 
 from local_voice_runtime import (  # noqa: E402
-    SAMPLE_RATE, Commit, End, EngineError, EngineInfo, EnergyVad, Event, LiveSession, Partial, Problem, Recognition,
-    RecognitionRequest, select_engine,
+    SAMPLE_RATE, Commit, End, EngineError, EngineHost, EngineInfo, EnergyVad, Event, LiveSession, Partial, Problem,
+    Recognition, RecognitionRequest, select_engine,
 )
 
 CHUNK = SAMPLE_RATE // 50  # 20 ms, the size a capture callback usually delivers.
@@ -89,6 +90,13 @@ def paced(chunks: Iterable[bytes]) -> Iterator[bytes]:
         time.sleep(max(0, start + sent / SAMPLE_RATE - time.monotonic()))
 
 
+def load(host: EngineHost) -> EngineInfo | EngineError:
+    """Wait for the model. A session also accepts audio while it loads, but the first text then comes late."""
+    answer: queue.SimpleQueue[EngineInfo | EngineError] = queue.SimpleQueue()
+    host.start(answer.put)
+    return answer.get()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -111,20 +119,25 @@ def main() -> int:
             from local_voice_runtime import open_audio
             chunks = paced(open_audio(args.audio).read(chunk_samples=CHUNK))
 
-    session = LiveSession(engine, vad=vad, on_event=show)
+    host = EngineHost(engine)  # Many sessions can share one host, and so one loaded model.
     try:
-        for pcm in chunks:
-            # A file can wait for room. A microphone cannot: use timeout=0 and overflow="gap" there.
-            if not session.feed(pcm, timeout=None):
-                break
-        report = session.finish()
-    except BaseException:
-        session.cancel()
-        raise
-    if report.state != "completed":
-        session.cancel()
-        return 3
-    return 0
+        loaded = load(host)
+        if isinstance(loaded, EngineError):
+            print(f"{loaded.detail}. {loaded.hint}", file=sys.stderr)
+            return 2
+        print(f"Engine: {loaded.name}", file=sys.stderr)
+        session = LiveSession(host, vad=vad, on_event=show)
+        try:
+            for pcm in chunks:
+                # A file can wait for room. A microphone cannot: use timeout=0 and overflow="gap" there.
+                if not session.feed(pcm, timeout=None):
+                    break
+            report = session.finish()
+        finally:
+            session.cancel()  # Changes nothing after a complete finish.
+        return 0 if report.state == "completed" else 3
+    finally:
+        host.close()
 
 
 if __name__ == "__main__":

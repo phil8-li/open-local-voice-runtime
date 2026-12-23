@@ -8,7 +8,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.12']
+        # PocketSphinx has wheels for these two. A source build would fetch its tools without hashes.
+        python-version: ['3.11', '3.13']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: python -m pip install --require-hashes -r requirements/ci.txt
+      - run: python -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
       - run: python -m pip install --no-deps --no-build-isolation .
       - run: python -m unittest -v
       - run: python -O examples/replay_parity.py --json
@@ -30,7 +31,7 @@ jobs:
           TMPDIR="$(mktemp -d)"
           python -m venv "$TMPDIR/venv"
           python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$TMPDIR" .
-          "$TMPDIR/venv/bin/python" -m pip install --require-hashes -r requirements/ci.txt
+          "$TMPDIR/venv/bin/python" -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
           "$TMPDIR/venv/bin/python" -m pip install --no-deps "$TMPDIR"/*.whl
           mkdir -p "$TMPDIR/examples"
           cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py "$TMPDIR/examples/"
@@ -194,18 +195,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci
-      - run: python -m pip install --require-hashes -r requirements/ci.txt
+      - run: python -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
       - name: Verify cross-runtime examples in a clean consumer directory
         run: |
           TMPDIR="$(mktemp -d)"
           python -m venv "$TMPDIR/venv"
           python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$TMPDIR" .
-          "$TMPDIR/venv/bin/python" -m pip install --require-hashes -r requirements/ci.txt
+          "$TMPDIR/venv/bin/python" -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
           "$TMPDIR/venv/bin/python" -m pip install --no-deps "$TMPDIR"/*.whl
           TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
           mkdir -p "$TMPDIR/examples"
