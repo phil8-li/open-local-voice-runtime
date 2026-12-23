@@ -67,6 +67,11 @@ with DecodeSession(
 - WAV validation checks RIFF length, padding, PCM format, rate, alignment, raw bits, and a single data chunk before recognizer startup. A maximum of 1,024 chunks bounds metadata scans.
 - Guarantees `on_release()` and `recognizer.end_utt()` execute at most once on completion, `cancel(reason)`, `revoke()`, `close()`, or engine/input error, never masking a primary exception.
 - Guarantees `on_terminal(outcome)` fires **exactly once** (`completed`, `cancelled`, `revoked`, or `error`); late chunks and repeated lifecycle calls after a terminal state are ignored cleanly.
+- **Streaming events, `stop()` vs `abort()`, and capability probing (optional)**:
+  - Pass `recording_id`, `segment_id`, `detected_language`, `on_event`, `emit_interim`, or `hotwords` to `DecodeSession` to emit wire-compatible JSON events (`ready`, interim/final `transcript` with optional `timestamps`, `end`, `error`). When `on_event` is omitted, no extra `hyp()` calls run.
+  - `session.stop()` flushes and returns `SessionOutcome`, emitting the confirmed final transcript once; `session.abort(reason="aborted")` discards buffered audio and emits zero confirmed text.
+  - `probe_capabilities(recognizer=None)` and `local-voice --capabilities` probe languages (`en`, `en-US`, `zh`, `zh-CN`, `zh-en`), `hotwords`, and `timestamps`, explicitly returning `status="unavailable"` with a reason when unsupported. Default PocketSphinx US English never claims Chinese (`zh`, `zh-CN`, `zh-en`) support.
+  - `parse_voice_stream_event`, `VoiceStreamTranscriptReducer`, `replay_voice_stream_events`, and `apply_hotwords` mirror the TypeScript wire contract for cross-runtime parity.
 
 ## TypeScript API
 
@@ -121,6 +126,72 @@ const revisions = recording.drainEvents() // includes type, segmentId and revisi
 
 `drain()` and `drainEvents(maxEvents?)` consume the **same** circular FIFO. The latter returns full `VoiceTranscriptEvent` objects. Both support partial drains and remain available after `end`/`error`; revoke/cancel discard queued text. `state()` still makes a defensive copy. `stats()` on sessions and routers returns independent constant-time counts without IDs, text or reasons. Session `releaseStatus` distinguishes absent hooks, success and failure. Object events must use own data properties for recognized fields, not getters. JSON parsing stays string-only.
 
+### Capability probing, timestamps, replay & headless consumer
+
+```ts
+import {
+  probeVoiceProviderCapabilities,
+  createHeadlessTranscriptConsumer,
+  replayVoiceStreamEvents,
+} from "@phil8-li/open-local-voice-runtime"
+
+const caps = probeVoiceProviderCapabilities(null)
+// caps.languages["en"].status === "available"
+// caps.languages["zh"].status === "unavailable"
+// caps.languages["zh-en"].status === "unavailable"
+
+const consumer = createHeadlessTranscriptConsumer({ recordingId: "rec-3" })
+consumer.push({ type: "ready", recordingId: "rec-3" })
+consumer.push({
+  type: "transcript",
+  recordingId: "rec-3",
+  segmentId: "seg-0",
+  revision: 1,
+  text: "打开 open local...",
+  isFinal: false,
+  detectedLanguage: "zh-en",
+})
+consumer.push({
+  type: "transcript",
+  recordingId: "rec-3",
+  segmentId: "seg-0",
+  revision: 2,
+  text: "打开 Open Local Voice Runtime",
+  isFinal: true,
+  detectedLanguage: "zh-en",
+  timestamps: { startMs: 0, endMs: 900 },
+})
+consumer.stop() // commits confirmed final once; consumer.abort() commits ""
+const confirmed = consumer.confirmedText()
+```
+
+- `timestamps` (`{ startMs, endMs, words?: [{ word, startMs, endMs }] }`, up to `2048` words) is strictly optional on transcript events, validated as non-negative safe integers (`endMs >= startMs`) with own data properties, and deep-copied in snapshots.
+- `probeVoiceProviderCapabilities(provider?, requiredLanguages?)` always returns `{ status: "unavailable", reason }` for any undeclared or unsupported capability and guards default `pocketsphinx-en-us` against claiming Chinese support.
+- `replayVoiceStreamEvents(events, options?)` and `createHeadlessTranscriptConsumer(options?)` enforce single-commit-on-`end` and zero-commit-on-`abort` semantics without introducing a second editor state.
+
+## Standalone terminal examples & cross-runtime parity
+
+Reproduce streaming dictation, cross-runtime parity, and fault handling directly in a terminal with zero editor dependencies (see [examples/](examples/)):
+
+```sh
+# 1. Exact Python vs TypeScript parity on the same odd-chunk 16 kHz PCM track (stop + abort + races)
+python3 -O examples/replay_parity.py --json
+node examples/replay_parity.mjs --demo
+
+# 2. CLI transcription consumer (interim -> proper-noun correction -> stop commits once; abort commits nothing)
+python3 examples/cli_transcribe.py --demo
+python3 examples/cli_transcribe.py --demo --abort
+python3 examples/cli_transcribe.py --capabilities
+
+# 3. Headless / UI-less stream consumer (Python & Node 24)
+python3 examples/headless_stream.py --demo --json
+node examples/headless_stream.mjs --demo --json
+
+# 4. Runnable fault & recovery scenarios (stream disconnect, no audio device, permission denied)
+python3 examples/fault_scenarios.py --scenario all --json
+node examples/fault_scenarios.mjs --scenario all --json
+```
+
 ## Errors and recovery
 
 - **Python library**:
@@ -152,7 +223,14 @@ const revisions = recording.drainEvents() // includes type, segmentId and revisi
 ]
 ```
 
-Run `python3 bench_wer_cer.py --manifest fixtures.json --json`. WAV paths resolve relative to the manifest. The default engine only handles `en` with `pocketsphinx-en-us`. For `zh` (Mandarin) or other models, pass `--recognizer your_module:factory` to explicitly load **trusted** local Python code. `factory(language, model)` must return a fresh offline recognizer for that pair. The aggregate report includes micro-WER (`en`) or micro-CER (`zh`) grouped by language/device/noise/model, real-time factor including model construction and WAV I/O, and process high-water RSS. It excludes references and hypotheses. Use non-sensitive labels, verify dataset licenses and keep fixtures outside the repository. No real-world accuracy results are claimed.
+Run `python3 bench_wer_cer.py --manifest fixtures.json --json`. WAV paths resolve relative to the manifest. The default engine only handles `en` with `pocketsphinx-en-us`. For `zh` (Mandarin), `zh-en` (code-switched), or other models, pass `--recognizer your_module:factory` to explicitly load **trusted** local Python code. `factory(language, model)` must return a fresh offline recognizer for that pair. Manifest rows also support optional `sample_origin` (`"real"` or `"synthetic"`), `proper_nouns`, and `category` fields. The aggregate report includes micro-WER (`en`), micro-CER (`zh`), or micro-MER (`zh-en`), proper-noun recall, false insertions / silence hallucinations, real-time factor, and process high-water RSS while scrubbing raw paths, references, hypotheses, and proper nouns from stdout and error messages.
+
+For offline synthetic pipeline benchmarks, the 150-clip deterministic holdout (`--holdout`), cold/warm latency, 1,000-cycle lifecycle stress, and 30-minute segmented replay (`--stress-suite`), see [docs/QUALITY_REPORT.md](docs/QUALITY_REPORT.md).
+
+## Migration & rollback
+
+- **Migration from `0f4ded0`:** Fully additive and backward-compatible. Existing Python (`transcribe`, `decode`, `DecodeSession`, `local-voice <wav>`) and TypeScript (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`, `createRecordingRouter`) callers require zero changes.
+- **Rollback:** Pin commit `0f4ded03b5a046739e482e99fe9a247597bc002e` (or `git revert` the feature merge commits). No persistent state formats or breaking wire fields were introduced.
 
 ## Consumer boundary
 
@@ -162,7 +240,7 @@ The host requests microphone permission, owns audio capture devices, controls tr
 
 Run `python3 -m unittest -v` for model-independent Python tests and `npm run typecheck && npm test` (Node 24) for TypeScript tests.
 
-Read the [handoff](docs/HANDOFF.md), [architecture](docs/ARCHITECTURE.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), and [test guide](docs/TESTING.md).
+Read the [quality report](docs/QUALITY_REPORT.md), [handoff](docs/HANDOFF.md), [architecture](docs/ARCHITECTURE.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), and [test guide](docs/TESTING.md).
 
 ## License
 
