@@ -27,7 +27,7 @@
 
 - License: MIT (PocketSphinx `>=5.0.4,<6` is a separate Python dependency; other engines are optional extras)
 - Author: Haoyang (Phil) Li (phil8-li)
-- Tests: 185 passing (134 Python + 51 Node 24 TypeScript)
+- Tests: 194 passing (138 Python + 56 Node 24 TypeScript)
 - npm package: `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
 - Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e
 - Core invariant: Late finals from cancelled recording A never affect recording B; `onReleaseDevice` runs once before `onTerminal`.

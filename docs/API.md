@@ -29,7 +29,7 @@ with LiveSession(select_engine(), on_event=on_event) as session:
 | Member | What it does |
 | --- | --- |
 | `LiveSession(engine, *, vad, options, recording_id, on_event, store, spool)` | `engine` is a factory or a shared `EngineHost`. It does not wait for the model: audio is accepted at once |
-| `feed(pcm, *, start_sample=None, timeout=0) -> bool` | Copies the audio and returns. `False` means that nothing was taken. A higher `start_sample` records a gap; a repeated range is dropped. `timeout=None` waits for room, which suits files |
+| `feed(pcm, *, start_sample=None, timeout=0) -> bool` | Copies the audio and returns. `False` means that nothing was taken. A sample may be split between two calls. A higher `start_sample` records a gap; a repeated range is dropped. `timeout=None` waits for room, which suits files |
 | `skip(samples, reason)` | Records audio that the host knows is lost: a device change, sleep, revoked access |
 | `resume(*, skip_utterance=False)` | Tries again after a recoverable `Problem`. With `skip_utterance` the failed utterance becomes a gap |
 | `finish(timeout=None) -> LiveReport` | Decodes the rest and ends. `state` is `completed`, `cancelled`, `failed` or `recoverable` |
@@ -316,7 +316,8 @@ for (const { startSample, samples } of pcm.push(planes, currentFrame)) {
 - `push(input, frameIndex?)` takes interleaved `Float32Array` or `Int16Array` samples, or one `Float32Array` for each channel. Any split of the input gives the same samples, and the same samples as the Python `PcmNormalizer`.
 - `frameIndex` is the source position of the first frame. A jump ahead starts a chunk at its real position: send that `startSample` and the runtime records the gap. A repeated range is dropped.
 - `flush()` returns the last samples when capture stops. For a device with another rate, make a new normalizer with `startSample: old.nextSample`.
-- Floats are clamped and rounded. A NaN, a wrong channel count or a broken frame throws `RangeError`, and the stream does not move.
+- Floats are clamped and rounded. A NaN, a missing channel or a broken frame throws `RangeError`, and the stream does not move.
+- Positions are exact up to `Number.MAX_SAFE_INTEGER`. A push that would go past it throws `RangeError` too.
 - Rates are whole numbers from 8,000 to 192,000 Hz. A rate that shares no factor with 16,000, for example 47,999 Hz, needs a large filter table on first use.
 
 [examples/browser-capture](../examples/browser-capture/) shows it with an audio worklet.

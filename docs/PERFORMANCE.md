@@ -37,17 +37,20 @@ The report gives a raw and a normalized error rate. The difference is number for
 
 | Measure | 0.1.0 | 0.2.0 | Target |
 | --- | --- | --- | --- |
-| Commit 28,800 finals, 8 hours of one-second segments, CPU time | 11.8 ms | 12.7 ms | 10% more at most |
-| Convert 48 kHz stereo to 16 kHz, CPU time for one second of audio | No converter | 3.4 ms | 10 ms |
+| Commit 28,800 finals, 8 hours of one-second segments, CPU time | 12.3 ms | 12.8 ms | 10% more at most |
+| Convert 48 kHz stereo to 16 kHz, CPU time for one second of audio | No converter | 3.5 ms | 10 ms |
 | A 12 kHz tone after conversion | No converter | -79.9 dB | -60 dB |
-| `dist/index.js`, gzip | 8,810 B | 10,327 B | 1,536 B more at most |
-| `dist/pcm.js`, gzip | No converter | 2,198 B | 2,048 B |
+| `dist/index.js`, gzip | 8,810 B | 10,341 B | 1,536 B more at most |
+| `dist/pcm.js`, gzip | No converter | 2,044 B | 2,048 B |
 
-The first row is the median of five paired runs with 66 rounds each: both builds in one process, in turns. The difference was 6.4% to 7.9%. The second is the median of 60 runs of 10 s of noise, in blocks of 128 frames.
+```sh
+git worktree add /tmp/voice-0.1.0 63d456aac28a8795c0b2a7e34dbd5b881a942fc7   # The build of 0.1.0 is in Git
+npm run build && node bench_web.mjs --baseline /tmp/voice-0.1.0
+```
 
-These rows use CPU time, because the machine was too busy for a stable wall time. On a free machine the two are close.
+The times are the middle one of five runs of this command. Each run takes the median of 66 sessions for each build, both in one process and in turns, and of 60 conversions of 10 s of noise in blocks of 128 frames. The session took 2.9% to 7.7% longer than in 0.1.0, and the conversion 3.4 to 3.6 ms.
 
-`pcm.js` misses its size target by 150 B. The comments are about 250 B of the file; a bundler removes them.
+These rows use CPU time, because the machine was too busy for a stable wall time. Nobody has measured the wall time on a free machine yet.
 
 ## Older measurements
 

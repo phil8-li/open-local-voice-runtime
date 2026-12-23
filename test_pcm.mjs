@@ -278,6 +278,42 @@ test(`${SECONDS} s of capture keeps memory flat`, () => {
   assert.equal(samples, SECONDS * 16000)
 })
 
+test("the capture page says how much audio it never received", async () => {
+  const element = () => ({ textContent: "", min: -60, focus() {} })
+  const page = Object.fromEntries(["record", "stop", "save", "status", "level", "length", "missing", "rate"].map((id) => [id, element()]))
+  const track = { stop() {} }
+  let port
+  const browser = {
+    document: { getElementById: (id) => page[id] },
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } },
+    AudioContext: class {
+      sampleRate = 48000
+      state = "running"
+      audioWorklet = { addModule: async () => {} }
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {} } }
+    },
+    AudioWorkletNode: class { port = port = {} },
+  }
+  for (const [name, value] of Object.entries(browser)) Object.defineProperty(globalThis, name, { value, configurable: true })
+  try {
+    await import("./examples/browser-capture/capture.js")
+    await page.record.onclick()
+    const planes = [new Float32Array(4800), new Float32Array(4800)]
+    for (const [frame, missing] of [[0, "None"], [9600 + 768, "Less than 0.1 s"], [19200 + 768 + 48000, "1.0 s"]]) {
+      port.onmessage({ data: { planes, frame } })
+      port.onmessage({ data: { planes, frame: frame + 4800 } })
+      assert.equal(page.missing.textContent, missing)
+    }
+    page.stop.onclick()
+    assert.equal(page.status.textContent, "Stopped. Save the WAV, or record again to replace it.")
+    assert.equal(page.save.disabled, false)
+  } finally {
+    for (const name of Object.keys(browser)) delete globalThis[name]
+  }
+})
+
 test("encodePcm16 writes little endian", () => {
   assert.deepEqual([...encodePcm16(Int16Array.of(1, -2, 0x1234, -32768))], [1, 0, 254, 255, 0x34, 0x12, 0, 128])
   assert.equal(encodePcm16(Int16Array.of(1, 2, 3).subarray(1)).length, 4)
