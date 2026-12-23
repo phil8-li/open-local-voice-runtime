@@ -265,6 +265,10 @@ def _well_formed(value: Any) -> Any:
     return value
 
 
+def _text_of(result: Hypothesis | None) -> str:
+    return _well_formed(result.hypstr) if result else ""
+
+
 def _valid_recording_id(value: object) -> bool:
     return _fits(value, VOICE_STREAM_MAX_RECORDING_ID_LENGTH) and bool(value)
 
@@ -662,7 +666,7 @@ def decode(
     finally:
         _end_utt_safely(recognizer, primary_error)
     result = recognizer.hyp()
-    return result.hypstr if result else ""
+    return _text_of(result)
 
 
 class _SessionEvents:
@@ -931,7 +935,7 @@ class DecodeSession:
                 self._recognizer.end_utt()
                 if self._pending_outcome.status == "completed":
                     result = self._recognizer.hyp()
-                    text = result.hypstr if result else ""
+                    text = _text_of(result)
                     if stream is None:
                         self._pending_outcome = replace(self._pending_outcome, text=text)
                     elif self._pending_outcome.status == "completed":
@@ -1150,7 +1154,7 @@ class DecodeSession:
         try:
             assert self._recognizer is not None
             result = self._recognizer.hyp()
-            text = result.hypstr if result else ""
+            text = _text_of(result)
         except BaseException as error:
             self._processing = False
             self._terminate("error", primary_error=error)
@@ -1214,7 +1218,7 @@ def transcribe(path: str | Path, recognizer: Recognizer | None = None) -> str:
     finally:
         _end_utt_safely(recognizer, primary_error)
     result = recognizer.hyp()
-    return result.hypstr if result else ""
+    return _text_of(result)
 
 
 @dataclass(frozen=True)
@@ -1543,7 +1547,7 @@ class LongAudioSession:
                     or not 0 <= word.start_sample < word.end_sample <= len(pcm) // 2
                     or (word.event_id is not None and not isinstance(word.event_id, str))):
                 raise _InvalidRecognition("Invalid timed recognition result")
-            heard.append(replace(word, start_sample=origin + word.start_sample,
+            heard.append(replace(word, text=_well_formed(word.text), start_sample=origin + word.start_sample,
                                  end_sample=origin + word.end_sample))
         # The word's right edge owns the commit. Never de-duplicate by text alone.
         words = [word for word in heard if word.end_sample > self._confirmed]
@@ -1809,10 +1813,22 @@ def transcribe_long_audio(path: str | Path, recognizer: SegmentRecognizer | None
             session.close()
 
 
+# Folders of a path. A name has no slash and no quote, except an apostrophe inside a word, and does not end in a space.
+_FOLDERS = r"(?:(?:[^\\/:*?\"'<>|\n]|(?<=\w)'(?=\w))+(?<!\s)[\\/]+)+"
+_FOLDER_PATHS = re.compile("|".join((
+    r"(?:[A-Za-z]:|~)?[\\/]+" + _FOLDERS,  # /a/b c/file, C:\a\file, ~/a/file
+    # Relative: a/b/file, ../a/file, 'a b/file'. Not one plain word before another, as in "read/write" and "HTTP/1.1".
+    r"(?![^\W\d_]+[\\/](?![^\s\\/]*\.[A-Za-z])[^\s\\/]*(?!\S))(?![\[{`])"
+    r"(?:(?<=[\"'`])(?<!\w[\"'`])" + _FOLDERS + r"|(?:[^\s\\/:*?\"'<>|()=,;]+[\\/]+)+)",
+)).join((r"(?<![^\s\"'`(\[{<=:,;|])(?:", ")")))  # A path begins a word.
+
+
 def _without_folders(text: str) -> str:
-    """Keep file names, not the folders before them: error lines end up in logs."""
-    folder = r"(?:[^\\/:*?\"'<>|\n]|(?<=\w)'(?=\w))+[\\/]"
-    return re.sub(rf"(?:[A-Za-z]:|~)?[\\/](?:{folder})+", "", text)
+    """Keep file names, not the folders before them: error lines end up in logs.
+
+    Folder names can hold spaces, so words between a path and a later slash can go too.
+    """
+    return _FOLDER_PATHS.sub("", text)
 
 
 class _CommandError(Exception):
