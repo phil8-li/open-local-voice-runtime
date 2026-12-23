@@ -15,7 +15,7 @@ import unittest
 from local_voice import InvalidAudioError
 from local_voice_runtime import (
     Commit, End, EngineError, EngineHost, EngineInfo, LiveOptions, LiveSession, Partial, Problem,
-    Recognition, StoredRecording, TimedWord, commit_from_wire, join_transcript, to_wire,
+    Recognition, RecognitionRequest, StoredRecording, TimedWord, commit_from_wire, join_transcript, to_wire,
 )
 from local_voice_runtime.live import _Ring
 
@@ -252,6 +252,57 @@ class FeedTests(SessionCase):
         self.assertEqual((report.text, report.gaps), ("5 6", 1))
         self.assertGreaterEqual(vad.resets, 1)
 
+    def test_an_endless_timeout_waits_and_nan_does_not_hang(self):
+        host, gate, log = self.gated()
+        session, _ = self.session(host)
+        self.assertTrue(session.feed(tone(96_000)))
+        with self.assertRaises(ValueError):
+            session.feed(tone(100), timeout=float("nan"))
+        results = []
+        waiter = threading.Thread(target=lambda: results.append(session.feed(tone(100), timeout=float("inf"))))
+        waiter.start()
+        gate.release(100)
+        waiter.join(WAIT)
+        self.assertEqual((results, session.finish(float("inf")).end_sample), ([True], 96_100))
+
+    def test_a_known_position_never_shifts_the_audio_by_a_byte(self):
+        def heard(*calls):
+            host, gate, log = self.gated()
+            gate.release(100)
+            session, _ = self.session(host)
+            for pcm, start in calls:
+                self.assertTrue(session.feed(pcm, start_sample=start))
+            self.assertEqual(session.finish().state, "completed")
+            return b"".join(request.pcm for request in log)
+
+        a, b = tone(1000, (0, 5)), tone(1000, (0, 6))
+        self.assertEqual(heard((a, None), (b"\xaa\xbb\xcc", 500), (b, None)), a + b)  # Known already.
+        self.assertEqual(heard((b"\xff", None), (a, 0)), a)  # Half a sample, then a new start.
+        self.assertEqual(heard((a[:1001], None), (a[:1001], 0), (a[1001:], None)), a)  # The same call again.
+        self.assertEqual(heard((a[:1001], None), (a[:301], 0), (a[1001:], None)), a)
+        self.assertEqual(heard((a[:1001], None), (a[900:], 450)), a)
+
+    def test_random_repeats_with_half_samples_keep_every_byte(self):
+        rng = random.Random(6)
+        host, gate, log = self.gated()
+        gate.release(10_000)
+        for _ in range(150):
+            audio = array("h", [rng.randint(1, 30_000) for _ in range(rng.randint(600, 3000))]).tobytes()
+            session, at = self.session(host)[0], 0
+            log.clear()
+            while at < len(audio):
+                end = min(len(audio), at + rng.randint(1, 700))
+                if rng.random() < 0.5:
+                    self.assertTrue(session.feed(audio[at:end]))
+                else:  # From a known whole sample at or before the position, sometimes all of it known.
+                    start = rng.randint(max(0, at // 2 - 300), at // 2)
+                    end = max(2 * start + 1, rng.choice((end, rng.randint(2 * start, at))))
+                    self.assertTrue(session.feed(audio[2 * start : end], start_sample=start))
+                at = max(at, end)
+                self.assertEqual(session.next_sample, at // 2)
+            self.assertEqual(session.finish().state, "completed")
+            self.assertEqual(b"".join(request.pcm for request in log), audio)
+
     def test_half_a_sample_waits_for_the_next_call(self):
         session, _ = self.session()
         audio = tone(4000, (1500, 300))
@@ -274,9 +325,13 @@ class FeedTests(SessionCase):
                 session.feed(b"\0\0", start_sample=bad)
         with self.assertRaises(ValueError):
             session.feed(silence(96_001))
-        for bad in ((0, "x"), (1, ""), (1, "x" * 129), (True, "x")):
+        for bad in ((0, "x"), (1, ""), (1, "x" * 129), (True, "x"), (1, "\udc00"), (1, None)):
             with self.assertRaises(ValueError):
                 session.skip(*bad)
+        for call in (partial(session.feed, b"\0\0"), session.finish):
+            with self.assertRaises(ValueError):
+                call(timeout=float("nan"))
+        self.assertEqual(session.stats()["state"] in ("loading", "recording"), True)
         self.assertEqual(session.finish(), session.cancel())
         self.assertEqual(session.next_sample, 0)
         self.assertFalse(session.feed(b"\0\0"))
@@ -374,6 +429,106 @@ class RecoveryTests(SessionCase):
         self.assertEqual((report.state, report.text, report.problem), ("completed", "5 6", None))
         self.assertEqual([type(e) for e in events], [Problem, Commit, End])
         self.assertEqual(spool.parts, [])
+
+    def test_a_chunk_on_its_way_into_the_spool_counts_when_the_session_ends(self):
+        """feed answered False while the chunk stayed in the spool, so a new session decoded refused audio."""
+        class SlowSpool(MemorySpool):
+            def write(self, start_sample, pcm):
+                super().write(start_sample, pcm)
+                inside.set()
+                release.wait(WAIT)
+
+        for end in ("finish", "cancel", "leave"):
+            with self.subTest(end):
+                inside, release, results = threading.Event(), threading.Event(), []
+                store, spool = MemoryStore(), SlowSpool()
+                session, events = self.session(store=store, spool=spool)
+                feeder = threading.Thread(target=lambda: results.append(session.feed(tone(4000, (0, 5)))))
+                feeder.start()
+                self.assertTrue(inside.wait(WAIT))
+                self.assertEqual(session.finish(0.01).state, "recoverable")  # Its timeout still counts.
+                timer = threading.Timer(0.05, release.set)
+                timer.start()
+                if end == "leave":
+                    session.__exit__(KeyError)
+                else:
+                    getattr(session, end)()
+                feeder.join(WAIT)
+                report = session.finish()
+                self.assertEqual((results, report.end_sample, events[-1].end_sample), ([True], 4000, 4000))
+                self.assertFalse(session.feed(tone(10)))
+                if end == "leave":  # The recording is open, so the accepted audio is there for the next session.
+                    session, _ = self.session(store=store, spool=spool)
+                    report = session.finish()
+                self.assertEqual((report.state, report.text), ("cancelled", "") if end == "cancel" else ("completed", "5"))
+                self.assertEqual(spool.parts, [])
+
+    def test_a_spool_that_raises_leaves_the_session_usable(self):
+        spool = MemorySpool()
+        session, _ = self.session(spool=spool)
+        spool.write = lambda *_: 1 / 0
+        with self.assertRaises(ZeroDivisionError):
+            session.feed(tone(4000, (0, 4)))
+        del spool.write
+        self.assertTrue(session.feed(tone(4000, (0, 5))))
+        self.assertEqual((session.finish().state, session.finish().text), ("completed", "5"))
+
+    def test_a_blocked_session_sends_no_waiting_final(self):
+        entered, gate, log = threading.Event(), threading.Semaphore(0), []
+
+        class FailsFirst(Markers):
+            def run(self, request):
+                log.append(request.start_sample)
+                if request.start_sample == 0 and len(log) < 4:
+                    entered.set()
+                    gate.acquire()
+                    raise RuntimeError
+                return super().run(request)
+
+        host = EngineHost(FailsFirst, max_queue=1, warmup=False)
+        self.addCleanup(host.close)
+        self.addCleanup(gate.release, 9)
+        session, events = self.session(host)
+        session.feed(tone(2000, (0, 5)) + silence(9000))
+        self.assertTrue(entered.wait(WAIT))
+        host.submit(RecognitionRequest(b"\0\0", 99, True), owner="other", done=lambda _: None)
+        session.feed(tone(2000, (0, 6)) + silence(9000))
+        until(lambda: session._waiting)  # The queue of the host is full.
+        gate.release(2)
+        until(lambda: any(isinstance(e, Problem) for e in events))
+        time.sleep(0.05)  # Longer than two retries of a waiting final.
+        self.assertEqual(sorted(log), [0, 0, 99])
+        session.resume()
+        self.assertEqual((session.finish().state, session.finish().text), ("completed", "5 6"))
+
+    def test_storage_problems_and_gaps_need_no_engine(self):
+        store, host = MemoryStore(), EngineHost(Markers)
+        session, events = self.session(host, store=store)
+        session.feed(tone(4000, (0, 5)))
+        until(lambda: session.stats()["engine_state"] == "ready")
+        session._on_event = lambda e: (events.append(e), isinstance(e, Commit) and setattr(store, "failures", 1))
+        self.assertEqual(session.finish().problem.code, "storage-failed")  # Only the end record is missing.
+        host.close()
+        session.resume()
+        self.assertEqual((session.finish().state, session.finish().text), ("completed", "5"))
+
+        class Broken(Markers):
+            def run(self, request):
+                raise RuntimeError
+
+        host = EngineHost(Broken, warmup=False)
+        session, events = self.session(host)
+        session.feed(tone(4000, (0, 5)) + silence(9000) + tone(4000, (0, 6)))
+        self.assertEqual(session.finish().problem.code, "engine-failed")
+        host.close()
+        session.resume(skip_utterance=True)
+        report = session.finish()  # The next utterance needs the engine, and says so.
+        self.assertEqual((report.gaps, report.problem.code), (1, "engine-unavailable"))
+        session.resume()
+        self.assertEqual(session.finish().problem.detail, "closed")
+        session.resume(skip_utterance=True)
+        report = session.finish()
+        self.assertEqual((report.state, report.gaps, report.confirmed_sample), ("completed", 2, 17_000))
 
     def test_kill_at_random_points_loses_and_repeats_nothing(self):
         rng = random.Random(3)
@@ -532,6 +687,45 @@ class EndTests(SessionCase):
         session.feed(tone(4000))
         self.assertEqual(session.finish().state, "failed")
         self.assertIsInstance(session.error, RuntimeError)
+        self.assertEqual(events, [End("failed", 4000, 0, 0)])  # The callback did nothing wrong.
+
+    def test_a_broken_store_ends_the_session_once_for_the_callback(self):
+        store = MemoryStore()
+        store.append = lambda commit: 1 / 0
+        session, events = self.session(store=store)
+        session.feed(tone(4000, (0, 5)))
+        self.assertEqual((session.finish().state, store.end), ("failed", None))
+        self.assertIsInstance(session.error, ZeroDivisionError)
+        self.assertEqual(events, [End("failed", 4000, 0, 0)])
+
+    def test_a_callback_that_raises_at_a_failed_end_still_leaves_no_thread(self):
+        before = threading.active_count()
+
+        class Broken(SoundVad):
+            def probability(self, frame):
+                raise RuntimeError("detector")
+
+        def on_event(event):
+            raise LookupError
+
+        session = LiveSession(Markers, vad=Broken(), options=FAST, on_event=on_event)
+        session.feed(tone(4000))
+        self.assertEqual(session.finish().state, "failed")
+        self.assertIsInstance(session.error, RuntimeError)  # The first error is the cause.
+        until(lambda: threading.active_count() == before)
+
+    def test_a_detector_without_a_scale_loses_no_audio(self):
+        class Logits(SoundVad):
+            def probability(self, frame):
+                return 3.0
+
+        for samples in (31 * FRAME, 31 * FRAME + 10):
+            session, events = self.session(vad=Logits())
+            session.feed(tone(samples, (0, 5)))
+            report = session.finish()
+            self.assertEqual((report.state, report.text, report.confirmed_sample), ("completed", "5", samples))
+            self.assert_tiles([e for e in events if isinstance(e, Commit)], samples)
+            self.assertGreater(session.stats()["detector_errors"], 30)
 
     def test_cancel_while_a_final_runs_ends_now_and_nothing_follows(self):
         host, gate, log = self.gated()
@@ -607,7 +801,7 @@ class EndTests(SessionCase):
         for bad in ({"phrases": ("a",) * 65}, {"phrases": ("a" * 1025,)}):
             with self.assertRaises(ValueError):
                 LiveSession(Markers, vad=SoundVad(), options=LiveOptions(**bad))
-        for bad in ("", "x" * 129, 5):
+        for bad in ("", "x" * 129, 5, "\ud800"):
             with self.assertRaises(ValueError):
                 LiveSession(Markers, vad=SoundVad(), recording_id=bad)
 

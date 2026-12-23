@@ -38,8 +38,8 @@ from .contracts import (
     Vad,
     join_transcript,
 )
-from .core import HINTS, Action, Emit, LiveCore, Release, Store, Submit, Withdraw
-from .host import QUEUE_FULL, EngineHost
+from .core import HINTS, Action, Emit, LiveCore, Release, Store, Submit, Withdraw, fits
+from .host import QUEUE_FULL, EngineHost, check_timeout
 
 MAX_PHRASES = 64
 MAX_PHRASE_CHARACTERS = 1024
@@ -118,8 +118,8 @@ class LiveSession:
     """Feed 16 kHz mono PCM16; receive partial text, commits, problems and one end.
 
     One thread at a time feeds. Events arrive on the session's own thread, where resume(), cancel(), stats()
-    and next_sample are allowed. The callback must be quick, and it must not wait for a thread
-    that calls finish() or cancel(). A context manager calls finish() on a clean exit. After an exception, or
+    and next_sample are allowed. The first one can arrive before the constructor returns. The callback must be
+    quick, and it must not wait for a thread that calls finish() or cancel(). A context manager calls finish() on a clean exit. After an exception, or
     with a Problem that nobody resolved, it ends the session but leaves the stored recording open, so a new
     session can continue it.
     The caller closes its own store, spool and EngineHost.
@@ -136,10 +136,10 @@ class LiveSession:
         store: CommitStore | None = None,
         spool: AudioSpool | None = None,
     ) -> None:
-        if not isinstance(recording_id, str) or not (
-            0 < len(recording_id.encode("utf-8", "surrogatepass")) <= VOICE_STREAM_MAX_RECORDING_ID_LENGTH
-        ):
-            raise ValueError(f"Expected a recording_id of 1 to {VOICE_STREAM_MAX_RECORDING_ID_LENGTH} bytes")
+        if not recording_id or not fits(recording_id, VOICE_STREAM_MAX_RECORDING_ID_LENGTH):
+            raise ValueError(
+                f"Expected a recording_id of 1 to {VOICE_STREAM_MAX_RECORDING_ID_LENGTH} bytes of UTF-8"
+            )
         if (
             len(options.phrases) > MAX_PHRASES
             or sum(map(len, options.phrases)) > MAX_PHRASE_CHARACTERS
@@ -175,6 +175,7 @@ class LiveSession:
         self._carry = b""
         self._inbox: deque[tuple[Any, ...]] = deque()
         self._finishing = self._drained = self._over = self._ended = self._blocked = self._asking = False
+        self._placing = False  # feed has room for a chunk and stores it now. The end waits for it.
         self._state: EndState | None = None
         self._problem: Problem | None = None
         self._spool_failed = False
@@ -228,20 +229,29 @@ class LiveSession:
             raise ValueError("Expected start_sample to be a non-negative integer")
         if len(data) > 2 * int(self._options.max_buffered_s * SAMPLE_RATE):
             raise ValueError("Feed at most max_buffered_s of audio in one call")
+        timeout = check_timeout(timeout)
         with self._feeding:
-            return self._place(start_sample, data, timeout, live=True)
+            try:
+                return self._place(start_sample, data, timeout, live=True)
+            finally:
+                with self._lock:
+                    self._placing = False
+                    self._wake()
+                    if self._finishing:
+                        self._change.notify_all()
 
     def _place(
         self, start: int | None, data: memoryview, timeout: float | None, live: bool = False
     ) -> bool:
         position, carry = self._next, self._carry
         jump = repeated = 0
-        if start is not None and start != position:
-            # A known position begins on a whole sample, so half a sample from before cannot belong to it.
-            carry = b""
+        if start is not None:
             jump = max(0, start - position)
-            repeated = min(max(0, position - start), len(data) // 2)
-            data = data[2 * repeated :]
+            past = min(2 * max(0, position - start), len(data))
+            repeated, data = past // 2, data[past:]
+            if jump or data:
+                # A known position begins on a whole sample, so half a sample from before cannot belong to it.
+                carry = b""
         if carry:
             data = memoryview(carry + data)
         samples = len(data) // 2
@@ -255,9 +265,7 @@ class LiveSession:
                 return False
         else:
             taken = True
-        with self._lock:
-            if self._over or self._finishing:
-                return False
+        with self._lock:  # finish and cancel wait for this chunk, because the spool has it already.
             if jump:
                 self._mark(jump, "discontinuity")
             if not taken:
@@ -269,7 +277,6 @@ class LiveSession:
             self._counts["repeated_samples"] += repeated
             self._counts["dropped_bytes"] += len(self._carry) - len(carry)
             self._carry = rest
-            self._wake()
         return True
 
     def _reserve(self, samples: int, timeout: float | None) -> bool | None:
@@ -278,10 +285,12 @@ class LiveSession:
         with self._lock:
             while not (self._over or self._finishing):
                 if samples <= self._ring.free:
+                    self._placing = True
                     return True
                 left = None if until is None else until - monotonic()
                 if (left is not None and left <= 0) or (left is None and self._stuck()):
-                    return False if self._options.overflow == "gap" else None
+                    self._placing = self._options.overflow == "gap"
+                    return False if self._placing else None
                 self._change.wait(left)
             return None
 
@@ -307,8 +316,8 @@ class LiveSession:
         self._not_on_pump("skip")
         if type(samples) is not int or samples < 1:
             raise ValueError("Expected samples to be a positive integer")
-        if not isinstance(reason, str) or not 0 < len(reason.encode("utf-8", "replace")) <= MAX_REASON_BYTES:
-            raise ValueError(f"Expected a reason of 1 to {MAX_REASON_BYTES} bytes")
+        if not reason or not fits(reason, MAX_REASON_BYTES):
+            raise ValueError(f"Expected a reason of 1 to {MAX_REASON_BYTES} bytes of UTF-8")
         with self._feeding, self._lock:
             if self._over or self._finishing:
                 return
@@ -331,6 +340,7 @@ class LiveSession:
     def finish(self, timeout: float | None = None) -> LiveReport:
         """Decode what is left and end. Returns `recoverable` when a problem or the timeout stops it first."""
         self._not_on_pump("finish")
+        timeout = check_timeout(timeout)
         with self._lock:
             if not self._finishing:
                 self._finishing = True
@@ -383,6 +393,7 @@ class LiveSession:
                 "partial_failures": core.partial_failures if core is not None else 0,
                 "retries": core.retries if core is not None else 0,
                 "revised": core.revised if core is not None else 0,
+                "detector_errors": core.detector_errors if core is not None else 0,
             }
 
     def __enter__(self) -> LiveSession:
@@ -441,7 +452,7 @@ class LiveSession:
         return self._core is not None and (
             self._available() >= self._vad.frame_samples
             or bool(self._marks)
-            or (self._finishing and not self._drained)
+            or (self._finishing and not self._placing and not self._drained)
         )
 
     def _wake(self, force: bool = False) -> None:
@@ -469,7 +480,7 @@ class LiveSession:
             finished = False
             while not self._inbox and not self._ready():
                 self._idle = True
-                notified = self._work.wait(QUEUE_RETRY_S if self._waiting else None)
+                notified = self._work.wait(QUEUE_RETRY_S if self._waiting and not self._blocked else None)
                 self._idle = False
                 if not notified:
                     break
@@ -494,7 +505,7 @@ class LiveSession:
             self._handle(*message)
         if self._over:
             return
-        if self._waiting:
+        if self._waiting and not self._blocked:
             waiting, self._waiting = self._waiting, deque()
             self._run(waiting)
             if self._over:
@@ -535,7 +546,11 @@ class LiveSession:
             self._loaded(values[0])
         elif kind == "resume":
             self._skip_next = values[0]
-            self._host.start(partial(self._from_host, "engine"))
+            problem = self._core.problem if self._core is not None else None
+            if problem is not None and problem.code == "storage-failed":
+                self._go_on()  # The store was the problem. What waits for it needs no engine.
+            else:
+                self._host.start(partial(self._from_host, "engine"))
         elif kind == "stop":
             self._stop(*values)
         elif values[0] is None:
@@ -548,6 +563,9 @@ class LiveSession:
 
     def _loaded(self, value: EngineInfo | EngineError) -> None:
         if isinstance(value, EngineError):
+            if self._skip_next and self._core is not None and self._core.problem is not None:
+                self._go_on()  # A gap needs no engine. The next utterance reports that there is none.
+                return
             hint = value.hint or HINTS.get(value.code, "Call resume() to try again")
             self._emit(Problem(value.code, value.detail, True, self._confirmed, hint), blocked=True)
             return
@@ -561,8 +579,11 @@ class LiveSession:
             core.gaps = self._gaps
             with self._lock:
                 self._core = core
-        self._run(self._core.on_resume(self._skip_next))
-        self._skip_next = False
+        self._go_on()
+
+    def _go_on(self) -> None:
+        skip, self._skip_next = self._skip_next, False
+        self._run(self._core.on_resume(skip))
 
     def _refusal(self, info: EngineInfo) -> str | None:
         options = self._options
@@ -656,12 +677,21 @@ class LiveSession:
                 self._asking = True
             elif isinstance(event, Partial):
                 self._counts["partials"] += 1
-        if self._on_event is not None:
-            self._on_event(event)
+        self._call(event)
         if isinstance(event, Problem):
             with self._lock:
                 self._asking = False
                 self._change.notify_all()
+
+    def _call(self, event: Event) -> None:
+        """A callback that raised is not called again. After any other fault it still hears the end."""
+        if self._on_event is None:
+            return
+        try:
+            self._on_event(event)
+        except BaseException:
+            self._on_event = None
+            raise
 
     def _finish_store(self, end: End) -> list[Action]:
         """The end record is the last thing the store must accept before the host hears the end."""
@@ -677,6 +707,10 @@ class LiveSession:
         """End without the rest of the audio. A failed recording stays open in the store."""
         if self._over:
             return
+        with self._lock:
+            self._finishing = True  # No new chunk. One that is on its way into the spool still counts.
+            self._change.notify_all()
+            self._change.wait_for(lambda: not self._placing)
         if self._core is not None:
             for action in self._core.on_cancel(state):
                 if isinstance(action, Withdraw) and action.job in self._jobs:
@@ -699,8 +733,7 @@ class LiveSession:
             self._blocked = False
             self._ring = _Ring(1)
         try:
-            if self._on_event is not None:
-                self._on_event(end)
+            self._call(end)
         finally:
             self._on_event = None
             with self._lock:
@@ -708,7 +741,10 @@ class LiveSession:
                 self._change.notify_all()
 
     def _fail(self, error: BaseException) -> None:
-        """A callback, the detector or the store broke its contract. The callback is not called again."""
-        self.error, self._on_event = error, None
+        """A callback, the detector or the store broke its contract."""
+        self.error = error
         if not self._over:
-            self._stop("failed", False)
+            try:
+                self._stop("failed", False)
+            except BaseException:  # The callback raised at the end too. The first error is the cause.
+                pass
