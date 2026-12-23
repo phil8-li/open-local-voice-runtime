@@ -378,7 +378,7 @@ class RecoveryTests(SessionCase):
     def test_kill_at_random_points_loses_and_repeats_nothing(self):
         rng = random.Random(3)
         for _ in range(40):
-            pieces, words, position = [], [], 0
+            pieces, words = [], []
             for n in range(12):
                 size = rng.randint(2000, 24_000)
                 if rng.random() < 0.6:
