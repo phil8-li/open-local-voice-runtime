@@ -29,7 +29,6 @@ from .contracts import (
     EngineError,
     EngineFactory,
     EngineInfo,
-    ErrorCode,
     Event,
     LiveOptions,
     Partial,
@@ -175,7 +174,7 @@ class LiveSession:
         self._marks: deque[list[Any]] = deque()  # Gaps that the pump has not reached: [start, samples, reason].
         self._carry = b""
         self._inbox: deque[tuple[Any, ...]] = deque()
-        self._finishing = self._drained = self._over = self._ended = self._blocked = False
+        self._finishing = self._drained = self._over = self._ended = self._blocked = self._asking = False
         self._state: EndState | None = None
         self._problem: Problem | None = None
         self._spool_failed = False
@@ -281,7 +280,7 @@ class LiveSession:
                 if samples <= self._ring.free:
                     return True
                 left = None if until is None else until - monotonic()
-                if (left is not None and left <= 0) or (left is None and self._blocked):
+                if (left is not None and left <= 0) or (left is None and self._stuck()):
                     return False if self._options.overflow == "gap" else None
                 self._change.wait(left)
             return None
@@ -339,7 +338,7 @@ class LiveSession:
                 self._carry = b""
                 self._wake(True)
                 self._change.notify_all()
-            self._change.wait_for(lambda: self._ended or self._blocked, timeout)
+            self._change.wait_for(lambda: self._ended or self._stuck(), timeout)
             ended = self._ended
         if ended:
             self._pump.join(timeout)  # Its last step closes a host that this session made.
@@ -412,6 +411,10 @@ class LiveSession:
             )
 
     # Under the lock
+
+    def _stuck(self) -> bool:
+        """Only the host can go on. While on_event has the problem, it can still call resume()."""
+        return self._blocked and not self._asking
 
     def _mark(self, samples: int, reason: str) -> None:
         marks = self._marks
@@ -650,11 +653,15 @@ class LiveSession:
         with self._lock:
             if isinstance(event, Problem):
                 self._problem, self._blocked = event, self._blocked or blocked
-                self._change.notify_all()
+                self._asking = True
             elif isinstance(event, Partial):
                 self._counts["partials"] += 1
         if self._on_event is not None:
             self._on_event(event)
+        if isinstance(event, Problem):
+            with self._lock:
+                self._asking = False
+                self._change.notify_all()
 
     def _finish_store(self, end: End) -> list[Action]:
         """The end record is the last thing the store must accept before the host hears the end."""

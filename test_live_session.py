@@ -14,7 +14,7 @@ import unittest
 
 from local_voice import InvalidAudioError
 from local_voice_runtime import (
-    SAMPLE_RATE, Commit, End, EngineError, EngineHost, EngineInfo, LiveOptions, LiveSession, Partial, Problem,
+    Commit, End, EngineError, EngineHost, EngineInfo, LiveOptions, LiveSession, Partial, Problem,
     Recognition, StoredRecording, TimedWord, commit_from_wire, join_transcript, to_wire,
 )
 from local_voice_runtime.live import _Ring
@@ -472,6 +472,27 @@ class RecoveryTests(SessionCase):
             self.assertEqual((report.state, report.text, report.gaps), ("completed", "5" if skip else "5 6", int(skip)))
             self.assertEqual(report.confirmed_sample, 20_000)
             self.assertNotIn("private", repr(events) + repr(session.stats()))
+
+    def test_a_callback_that_resumes_is_never_seen_as_a_stop(self):
+        class Broken(Markers):
+            def run(self, request):
+                if request.final:  # The warm-up works.
+                    raise RuntimeError
+
+        def on_event(event):
+            events.append(event)
+            if isinstance(event, Problem):
+                time.sleep(0.02)  # finish() and feed() wait at this moment.
+                session.resume(skip_utterance=True)
+
+        events = []
+        session = LiveSession(Broken, vad=SoundVad(), options=FAST, on_event=on_event)
+        for _ in range(8):
+            self.assertTrue(session.feed(tone(8000), timeout=None))
+            self.assertTrue(session.feed(silence(9000), timeout=None))
+        report = session.finish()
+        self.assertEqual((report.state, report.text, report.gaps), ("completed", "", 8))
+        self.assertEqual(sum(isinstance(e, Problem) for e in events), 8)
 
     def test_an_engine_that_returns_after_the_deadline(self):
         host, gate, log = self.gated(timeout_s=0.02)

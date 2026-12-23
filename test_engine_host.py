@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import partial
 import os
 from pathlib import Path
-from queue import Empty, SimpleQueue
+from queue import SimpleQueue
 import signal
 import subprocess
 import sys
