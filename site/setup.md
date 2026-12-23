@@ -5,7 +5,7 @@ This runbook provides exact, deterministic commands to install, verify, and inte
 ## Prerequisites
 
 - **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; `typescript` is a devDependency for building).
-- **Python offline decoder**: Python 3.10+ (the standard library runs the 134 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
+- **Python offline decoder**: Python 3.10+ (the standard library runs the 137 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
 - **Audio conversion (optional)**: `ffmpeg` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
 
 ## Path 1 — Install the TypeScript package (no Python required)
@@ -74,7 +74,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (185 tests)
+## Run full repository verification (192 tests)
 
 ```sh
 npm ci
@@ -85,8 +85,8 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 51 passing Node 24 tests, 0 failures.
-- `python3 -m unittest -v`: 134 passing Python tests, 0 failures.
+- `npm test`: 55 passing Node 24 tests, 0 failures.
+- `python3 -m unittest -v`: 137 passing Python tests, 0 failures.
 - `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 
 ## Failure handling & consumer rules

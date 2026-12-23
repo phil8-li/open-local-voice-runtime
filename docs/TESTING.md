@@ -7,7 +7,7 @@
 | `npm run test:smoke` | Build, then the examples without a model | Under 30 s |
 | `npm run test:regression` | Types, all Node tests, all Python tests | A few minutes |
 | `npm run test:compatibility` | The 0.1.0 build against this one, a 0.1.0 host, the older Python tests | About a minute |
-| `npm run test:performance` | Speed of the event queues and metrics. No engine | Minutes |
+| `npm run test:performance` | Speed of the event queues, a session of 8 hours, the PCM converter and the metrics. No engine | Minutes |
 | `npm run test:stress` | 1,000 sessions, 30 minutes of events, one hour of audio through the converter, all accelerated | Minutes |
 | `npm run test:soak -- MANIFEST.json` | `bench_live.py` at real speed with your engine and recordings | The length of the recordings |
 
@@ -141,6 +141,7 @@ Fast regressions run in `npm test` and `python3 -m unittest -v` (<5 s). Run long
 npm run build
 # Baseline comparison (default pinned baseline f3bc3ce, or pass a trusted checkout path)
 node --expose-gc bench_stream.mjs --scale
+node bench_web.mjs --baseline /path/to/older/checkout   # Session and PCM converter, both builds in turns
 python3 bench_wer_cer.py --stress --json --trials 5
 
 # 150-clip synthetic holdout (50 EN / 50 ZH / 50 ZH-EN; sample_origin="synthetic")
