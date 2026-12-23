@@ -2375,20 +2375,24 @@ def run_manifest(path: Path, factory: Callable[[str, str], Recognizer] | None = 
         sample_origin = row.get("sample_origin") or "unspecified"
         key = (*(row[k] for k in fields), sample_origin)
         start = time.perf_counter()
-        if factory is None:
-            from pocketsphinx import Decoder
-            recognizer = Decoder(samprate=SAMPLE_RATE)
-        else:
-            recognizer = factory(row["language"], row["model"])
-        engine = _MeasuredRecognizer(recognizer)
         try:
+            if factory is None:
+                from pocketsphinx import Decoder
+                recognizer = Decoder(samprate=SAMPLE_RATE)
+            else:
+                recognizer = factory(row["language"], row["model"])
+            engine = _MeasuredRecognizer(recognizer)
             hypothesis = transcribe(path.parent / row["wav"], engine)
+        except ImportError:
+            raise ImportError(f"Speech recognizer dependency unavailable at manifest index {row_idx}") from None
         except InvalidAudioError:
             raise InvalidAudioError(f"Invalid WAV fixture at manifest index {row_idx}") from None
         except OSError:
             raise OSError(f"Unreadable WAV fixture at manifest index {row_idx}") from None
         except RuntimeError:
             raise RuntimeError(f"Recognizer failed at manifest index {row_idx}") from None
+        except Exception:
+            raise RuntimeError(f"Manifest evaluation failed at manifest index {row_idx}") from None
         elapsed = time.perf_counter() - start
         metric_name, metric_fn = _metric_for_language(row["language"])
         score = metric_fn(row["reference"], hypothesis)

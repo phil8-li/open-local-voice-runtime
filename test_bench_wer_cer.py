@@ -655,6 +655,26 @@ class Engine:
                     run_manifest(manifest, factory=lambda _l, _m: None)  # type: ignore[arg-type]
                 self.assertNotIn(secret_token, str(bad_ctx.exception))
 
+            # Factory ValueError and hyp() ValueError MUST be scrubbed (zero secret leak)
+            manifest.write_text(json.dumps([base_row]), encoding="utf-8")
+
+            def _bad_factory(_lang, _model):
+                raise ValueError("secret-factory-marker")
+
+            with self.assertRaises(RuntimeError) as fac_ctx:
+                run_manifest(manifest, factory=_bad_factory)
+            self.assertNotIn("secret-factory-marker", str(fac_ctx.exception))
+            self.assertIn("manifest index 0", str(fac_ctx.exception))
+
+            class _ValueErrorHypEngine(_NoopEngine):
+                def hyp(self):
+                    raise ValueError("secret-hyp-marker")
+
+            with self.assertRaises(RuntimeError) as hyp_ctx:
+                run_manifest(manifest, factory=lambda _l, _m: _ValueErrorHypEngine())
+            self.assertNotIn("secret-hyp-marker", str(hyp_ctx.exception))
+            self.assertIn("manifest index 0", str(hyp_ctx.exception))
+
 
 class LatencyAndStressSuiteTests(unittest.TestCase):
     def test_run_latency_benchmark_interleaved_cold_warm_and_exploratory_flag(self):
