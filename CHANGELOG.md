@@ -18,6 +18,8 @@
 - Finals in Chinese and Japanese join without a space, in `LongAudioProgress.text` and in `finalText`.
 - `LongAudioSession` no longer writes a word twice at a forced cut.
 - A recording with lost audio can finish. Its gap stays visible.
+- `probeVoiceProviderCapabilities` treats `pocketsphinx_en_us` as the default engine and never reports hotwords or timestamps for it, as Python does.
+- Event numbers of `-0` become `0`, as in Python.
 
 ### Changed
 

@@ -74,7 +74,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (183 tests)
+## Run full repository verification (185 tests)
 
 ```sh
 npm ci
@@ -85,7 +85,7 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 49 passing Node 24 tests, 0 failures.
+- `npm test`: 51 passing Node 24 tests, 0 failures.
 - `python3 -m unittest -v`: 134 passing Python tests, 0 failures.
 - `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 

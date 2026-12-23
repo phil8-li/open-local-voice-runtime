@@ -220,16 +220,16 @@ function validateVoiceStreamEventObject(raw: unknown): VoiceStreamEvent | null {
     ) return null
     if (rawTimestamps === undefined) {
       if (detectedLanguage === undefined && recordingId === undefined) {
-        return { type, segmentId, revision, text, isFinal }
+        return { type, segmentId, revision: revision + 0, text, isFinal }
       }
-      const event: VoiceTranscriptEvent = { type, segmentId, revision, text, isFinal }
+      const event: VoiceTranscriptEvent = { type, segmentId, revision: revision + 0, text, isFinal }
       if (detectedLanguage !== undefined) event.detectedLanguage = detectedLanguage
       if (recordingId !== undefined) event.recordingId = recordingId
       return event
     }
     const timestamps = validateTimestamps(rawTimestamps)
     if (!timestamps) return null
-    const event: VoiceTranscriptEvent = { type, segmentId, revision, text, isFinal, timestamps }
+    const event: VoiceTranscriptEvent = { type, segmentId, revision: revision + 0, text, isFinal, timestamps }
     if (detectedLanguage !== undefined) event.detectedLanguage = detectedLanguage
     if (recordingId !== undefined) event.recordingId = recordingId
     return event
@@ -777,8 +777,8 @@ function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
     if (type === "gap") {
       const reason = field(raw, "reason")
       if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) || !isId(reason)) return null
-      return { type: "transcript", recordingId, segmentIndex, revision: 0, text: "", isFinal: true,
-        startSample, endSample, kind: "gap", reason }
+      return { type: "transcript", recordingId, segmentIndex: segmentIndex + 0, revision: 0, text: "", isFinal: true,
+        startSample: startSample + 0, endSample, kind: "gap", reason }
     }
     const revision = field(raw, "revision")
     const text = field(raw, "text")
@@ -786,7 +786,8 @@ function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
     if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) ||
         !isOffset(revision) || typeof isFinal !== "boolean" || typeof text !== "string" ||
         !fits(text, VOICE_STREAM_MAX_TEXT_BYTES)) return null
-    const segment: LongAudioSegment = { type, recordingId, segmentIndex, revision, text, isFinal, startSample, endSample }
+    const segment: LongAudioSegment = { type, recordingId, segmentIndex: segmentIndex + 0, revision: revision + 0, text, isFinal,
+      startSample: startSample + 0, endSample }
     try { addExtras(raw, segment) } catch {} // A proxy trap.
     return segment
   } catch {
@@ -1019,7 +1020,7 @@ function safeField(raw: unknown, key: string): unknown {
 
 function isDefaultPocketSphinxProvider(name: string): boolean {
   const lower = name.trim().toLowerCase()
-  return lower === "pocketsphinx-en-us" || lower === "pocketsphinx"
+  return /^pocketsphinx([-_]en[-_]us)?$/.test(lower)
 }
 
 function isChineseLanguageTag(language: string): boolean {
@@ -1255,14 +1256,14 @@ export function probeVoiceProviderCapabilities(
     : (safeField(capSource, "timestamps") ?? (capSource !== provider ? safeField(provider, "timestamps") : undefined))
 
   const hotwords =
-    rawHotwords === undefined && isPocketSphinx
+    isPocketSphinx
       ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords)
       : normalizeCapabilityDetail(
           rawHotwords,
           `Provider '${providerName}' did not declare hotwords support.`,
         )
   const timestamps =
-    rawTimestamps === undefined && isPocketSphinx
+    isPocketSphinx
       ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps)
       : normalizeCapabilityDetail(
           rawTimestamps,

@@ -18,7 +18,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 | Metric | Verified value |
 | --- | --- |
-| Automated tests | 183 total (134 Python `unittest` + 49 Node 24 TypeScript) |
+| Automated tests | 185 total (134 Python `unittest` + 51 Node 24 TypeScript) |
 | Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
 | Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
 | Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |

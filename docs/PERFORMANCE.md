@@ -40,7 +40,7 @@ The report gives a raw and a normalized error rate. The difference is number for
 | Commit 28,800 finals, 8 hours of one-second segments, CPU time | 11.8 ms | 12.7 ms | 10% more at most |
 | Convert 48 kHz stereo to 16 kHz, CPU time for one second of audio | No converter | 3.4 ms | 10 ms |
 | A 12 kHz tone after conversion | No converter | -79.9 dB | -60 dB |
-| `dist/index.js`, gzip | 8,810 B | 10,299 B | 1,536 B more at most |
+| `dist/index.js`, gzip | 8,810 B | 10,327 B | 1,536 B more at most |
 | `dist/pcm.js`, gzip | No converter | 2,198 B | 2,048 B |
 
 The first row is the median of five paired runs with 66 rounds each: both builds in one process, in turns. The difference was 6.4% to 7.9%. The second is the median of 60 runs of 10 s of noise, in blocks of 128 frames.

@@ -2007,3 +2007,26 @@ test("strict hosts written for 0.1.0 and 0.2.0 compile", () => {
   execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", ...flags.split(" "), ...files],
     { cwd: import.meta.dirname, encoding: "utf8" })
 })
+
+test("negative zero becomes zero, as in the Python parser", () => {
+  const event = { type: "transcript", segmentId: "s", text: "a", isFinal: true }
+  for (const extra of [{}, { recordingId: "r" }, { timestamps: { startMs: -0, endMs: 1 } }]) {
+    assert.ok(Object.is(parseVoiceStreamEvent(JSON.stringify({ ...event, ...extra }).replace("{", '{"revision":-0,')).revision, 0))
+  }
+  for (const event of [longSegment(0, { segmentIndex: -0, revision: -0, startSample: -0 }), gap(0, { segmentIndex: -0, startSample: -0 })]) {
+    const [commit] = longSession(1).push(event).commits
+    for (const key of ["segmentIndex", "revision", "startSample"]) assert.ok(Object.is(commit[key], 0), key)
+  }
+})
+
+test("a descriptor cannot claim more for the default PocketSphinx than Python allows", () => {
+  for (const provider of ["pocketsphinx", "pocketsphinx-en-us", "PocketSphinx_en_US", "pocketsphinx_en-us"]) {
+    const claims = { provider, languages: ["en", "zh"], hotwords: true, timestamps: { status: "available" } }
+    const { languages, ...rest } = probeVoiceProviderCapabilities(claims)
+    const { languages: defaults, ...expected } = probeVoiceProviderCapabilities(null)
+    assert.deepEqual(rest, expected)
+    assert.deepEqual(languages, defaults)
+    assert.deepEqual(probeVoiceProviderCapabilities(provider), probeVoiceProviderCapabilities(null))
+  }
+  assert.equal(probeVoiceProviderCapabilities({ provider: "my-pocketsphinx", hotwords: true }).hotwords.status, "available")
+})

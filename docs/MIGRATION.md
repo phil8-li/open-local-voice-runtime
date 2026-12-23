@@ -9,6 +9,8 @@ Nothing to convert: 0.1 stored no data. Update the package, run your tests, and 
 | Finals joined by `LongAudioProgress.text` and `finalText` | `我们明天 再讨论` | `我们明天再讨论` |
 | A word at a forced cut in `LongAudioSession` | Could appear twice: `hel hello` | Once. The cut moves before the word |
 
+`probeVoiceProviderCapabilities` no longer accepts `hotwords: true` or `timestamps: true` from a descriptor named `pocketsphinx`, `pocketsphinx-en-us` or `pocketsphinx_en_us`. Give your own adapter another name.
+
 `confirmedText` of the headless consumer and of the replay still puts one space between segments.
 
 ## Move to the live runtime

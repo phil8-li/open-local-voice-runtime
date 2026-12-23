@@ -39,7 +39,14 @@
 - The package receives events and converts audio. It does not recognize speech.
 - `finalText` grows with the recording. Use `collectText: false` and store the commits for bounded memory.
 - `gaps` lists the first 1,000 gaps. `gapSamples` counts all.
-- `createVoiceSession` accepts at most 4,096 segments by default and then answers `segment-limit`. The standalone reducer drops them, or throws with `onOverflow: "throw"`. Use `createLongAudioSession` for long recordings.
+- **`createVoiceSession`, `createHeadlessTranscriptConsumer` and `replayVoiceStreamEvents` take 4,096 segments by default.** Later segments are refused, and the session can still end with status `end`. That is about 2 hours of speech at one sentence every 2 seconds. Read `segment-limit` in the result of `push()`, in `stats().rejections` or in `rejectedCounts`; set `maxSegments` higher; or use `createLongAudioSession`, which has no such limit. `replay_voice_stream_events` in Python has the same limit and `rejectedCounts`.
+- `confirmedText` puts one space between segments, also between Chinese segments and around an empty one. Existing hosts rely on it. Use `joinTranscript(confirmedSegments().map((segment) => segment.text))`.
+
+## Differences between Python and TypeScript
+
+- An empty recording: `LongAudioSession.finish()` in Python says `completed`. `createLongAudioSession` says `recoverable`, unless the producer sends `end`.
+- A release callback that raises: Python's `DecodeSession` ends as `error` without text. The TypeScript session keeps its status and its text.
+- A lone half of a surrogate pair in text is accepted by both. Python then fails when you encode that text as UTF-8.
 
 ## The older clip tools
 
