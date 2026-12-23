@@ -72,7 +72,7 @@ class EnergyVadTests(unittest.TestCase):
         self.assertAlmostEqual(prob, 0.5, delta=0.02)
 
     def test_detects_quiet_speech_at_minus_51_dbfs(self) -> None:
-        """Proven defect D4: speech at -51 dBFS must not be dropped as silence."""
+        """Quiet speech at -51 dBFS must not be dropped as silence."""
         vad = EnergyVad()
         # Quiet room lead-in followed by -51 dBFS peak speech (amp=90, RMS=-54.2 dBFS).
         lead = _silence_frame() * 4
@@ -83,7 +83,7 @@ class EnergyVadTests(unittest.TestCase):
         self.assertGreater(min(speech_probs), 0.8)
 
     def test_finds_pause_under_minus_46_dbfs_noise(self) -> None:
-        """Proven defect D5: a pause under -46 dBFS room noise must drop below 0.35."""
+        """A pause under -46 dBFS room noise must drop below 0.35."""
         vad = EnergyVad()
         # Room noise RMS = 160 -> 20*log10(160/32768) ≈ -46.2 dBFS.
         room_noise = _noise_pcm(1.0, rms=160.0, seed=11)

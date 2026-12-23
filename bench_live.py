@@ -693,7 +693,76 @@ def run_live_manifest(
         commits_with_time: list[tuple[float, Commit]] = []
         t_start = now_fn()
 
+        use_virtual_timing = pace == 0 and clock is None and callable(engine_factory)
+        call_durations: dict[tuple[int, int, bool], float] = {}
+        virtual_free = [0.0]
+
+        def _wrap_factory(base_factory: Callable[[], Any]) -> Callable[[], Any]:
+            def _make() -> Any:
+                inner = base_factory()
+
+                class _TimedEngine:
+                    info = inner.info
+
+                    def run(self, request: Any) -> Any:
+                        t0 = time.perf_counter()
+                        res = inner.run(request)
+                        dt = time.perf_counter() - t0
+                        key = (
+                            request.start_sample,
+                            request.start_sample + len(request.pcm) // 2,
+                            bool(request.final),
+                        )
+                        call_durations[key] = dt
+                        return res
+
+                    def close(self) -> None:
+                        inner.close()
+
+                return _TimedEngine()
+
+            return _make
+
+        session_engine = (
+            _wrap_factory(engine_factory) if use_virtual_timing else engine_factory
+        )
+        endpoint_tail_s_ev = (
+            0.0
+            if opts.speculate_ms == 0
+            else (opts.endpoint_ms - opts.speculate_ms) / 1000.0
+        )
+
         def on_event(event: Event) -> None:
+            if use_virtual_timing:
+                if isinstance(event, Partial):
+                    dt = call_durations.get(
+                        (event.start_sample, event.end_sample, False), 0.0
+                    )
+                    audio_t = event.end_sample / SAMPLE_RATE
+                    done_t = max(audio_t, virtual_free[0]) + dt
+                    virtual_free[0] = done_t
+                    partials_by_index.setdefault(event.index, []).append(
+                        (done_t, event)
+                    )
+                elif isinstance(event, Commit):
+                    if event.kind == "speech":
+                        dt = call_durations.get(
+                            (event.start_sample, event.end_sample, True), 0.0
+                        )
+                        spec_t = event.end_sample / SAMPLE_RATE
+                        done_t = max(spec_t, virtual_free[0]) + dt
+                        virtual_free[0] = done_t
+                        ep_t = (
+                            spec_t
+                            if event.forced
+                            else min(total_seconds, spec_t + endpoint_tail_s_ev)
+                        )
+                        commits_with_time.append((max(ep_t, done_t), event))
+                    else:
+                        commits_with_time.append(
+                            (event.end_sample / SAMPLE_RATE, event)
+                        )
+                return
             ts = now_fn() - t_start
             if isinstance(event, Partial):
                 partials_by_index.setdefault(event.index, []).append((ts, event))
@@ -702,7 +771,7 @@ def run_live_manifest(
 
         wall_start = time.perf_counter()
         session = session_cls(
-            engine_factory,
+            session_engine,
             vad=vad,
             options=opts,
             recording_id=f"bench-{language}",

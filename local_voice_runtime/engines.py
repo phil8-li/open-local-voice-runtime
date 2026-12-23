@@ -158,16 +158,18 @@ class _FasterWhisperEngine:
         snapshot = _resolve_whisper_snapshot(str(model))
         if snapshot is None:
             repo = WHISPER_REPOS.get(str(model), str(model))
+            hint = _download_hint(repo, fallback=DOWNLOAD_WHISPER_SMALL)
             raise EngineError(
                 "engine-unavailable",
                 "model-not-cached",
-                hint=f"hf download {repo}",
+                hint=hint,
             )
         if not (snapshot / "tokenizer.json").is_file():
+            repo = WHISPER_REPOS.get(str(model), str(model))
             raise EngineError(
                 "engine-unavailable",
                 "tokenizer-missing",
-                hint=f"hf download {WHISPER_REPOS.get(str(model), str(model))}",
+                hint=_download_hint(repo, fallback=DOWNLOAD_WHISPER_SMALL),
             )
 
         self._np = np
@@ -379,6 +381,18 @@ def _whisper_language_code(language: str | None) -> str | None:
     return cleaned.split("-", 1)[0]
 
 
+def _download_hint(target: str, *, fallback: str) -> str:
+    """Return an offline-safe download command without echoing local filesystem paths."""
+    if (
+        not target
+        or target.startswith(("/", ".", "~"))
+        or "\\" in target
+        or ":" in target
+    ):
+        return fallback
+    return f"hf download {target}"
+
+
 def _model_memory_mb(model: str, default: int) -> int:
     if model in MODEL_MEMORY_MB:
         return MODEL_MEMORY_MB[model]
@@ -472,7 +486,7 @@ def _probe_qwen(
         model=None,
         memory_mb=None,
         reason="no cached Qwen3-ASR model",
-        install=f"hf download {target}",
+        install=_download_hint(target, fallback=DOWNLOAD_QWEN_SMALL),
     )
 
 
@@ -491,6 +505,17 @@ def _probe_whisper(
             memory_mb=None,
             reason="faster-whisper not installed",
             install=INSTALL_WHISPER,
+        )
+
+    if model is not None and model.endswith(".en") and not _is_english(language):
+        return EngineStatus(
+            name="faster-whisper",
+            available=False,
+            info=None,
+            model=None,
+            memory_mb=None,
+            reason="english-only-model",
+            install=DOWNLOAD_WHISPER_SMALL,
         )
 
     if model is not None:
@@ -559,7 +584,7 @@ def _probe_whisper(
         model=None,
         memory_mb=None,
         reason="no cached multilingual faster-whisper model",
-        install=f"hf download {target_repo}",
+        install=_download_hint(target_repo, fallback=DOWNLOAD_WHISPER_SMALL),
     )
 
 

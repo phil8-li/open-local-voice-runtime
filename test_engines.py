@@ -648,6 +648,31 @@ class EngineSelectionTableTests(unittest.TestCase):
             ctx.exception.hint, "hf download mlx-community/Qwen3-ASR-0.6B-8bit"
         )
 
+        # Missing local path never echoes filesystem path in hint.
+        with self.assertRaises(EngineError) as ctx2:
+            self._run_machine(
+                apple_silicon=False,
+                modules={"faster_whisper"},
+                cached_repos=set(),
+                ram_mb=16384,
+                kwargs={
+                    "name": "faster-whisper",
+                    "model": "/private/secret/missing-model",
+                },
+            )
+        self.assertNotIn("secret", ctx2.exception.hint)
+
+        # English-only whisper model is rejected for Mandarin even in auto mode.
+        with self.assertRaises(EngineError) as ctx3:
+            self._run_machine(
+                apple_silicon=False,
+                modules={"faster_whisper"},
+                cached_repos={"Systran/faster-whisper-base.en"},
+                ram_mb=16384,
+                kwargs={"name": "auto", "model": "base.en", "language": "zh"},
+            )
+        self.assertEqual(ctx3.exception.code, "engine-unavailable")
+
     def test_probe_engines_is_fast_and_offline(self) -> None:
         t0 = time.perf_counter()
         statuses = probe_engines()

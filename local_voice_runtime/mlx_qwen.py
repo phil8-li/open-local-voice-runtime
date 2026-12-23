@@ -193,10 +193,18 @@ def _resolve_snapshot(model: str | Path) -> Path:
     try:
         resolved = snapshot_download(repo_id, local_files_only=True)
     except Exception:
+        safe_hint = (
+            f"hf download {repo_id}"
+            if repo_id
+            and not repo_id.startswith(("/", ".", "~"))
+            and "\\" not in repo_id
+            and ":" not in repo_id
+            else "hf download mlx-community/Qwen3-ASR-0.6B-8bit"
+        )
         raise EngineError(
             "engine-unavailable",
             "model-not-cached",
-            hint=f"hf download {repo_id}",
+            hint=safe_hint,
         ) from None
     return Path(resolved)
 
