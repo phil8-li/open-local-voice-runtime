@@ -680,17 +680,18 @@ const MAX_LISTED_GAPS = 1000
 // Scripts written without spaces between words. Hangul is excluded.
 const STARTS_CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u
 
-// Never reads the text so far: that is quadratic.
+// Reading the text so far would be quadratic.
 function transcriptJoiner() {
   let text = ""
-  let cjk = false
+  let last = ""
   return {
     add(part: string): void {
       if (!part) return
-      if (text && !(cjk && STARTS_CJK.test(part))) text += " "
-      text += part
       // V8 14.6 misses astral characters before `$`.
-      cjk = STARTS_CJK.test(part.slice(part.codePointAt(part.length - 2)! > 0xffff ? -2 : -1))
+      if (text && !(STARTS_CJK.test(part) &&
+          STARTS_CJK.test(last.slice(last.codePointAt(last.length - 2)! > 0xffff ? -2 : -1)))) text += " "
+      text += part
+      last = part
     },
     text: () => text,
   }
@@ -717,9 +718,10 @@ function longAudioWords(raw: unknown): LongAudioWord[] | null {
   return words
 }
 
-/** Copy the valid optional fields. A bad one is left out and never costs the host a final. */
+/** Copy the valid optional fields. A bad one never costs the host a final. */
 function addExtras(raw: object, segment: LongAudioSegment): void {
-  if (Object.keys(raw).length <= 8) return
+  if (!("kind" in raw || "stableText" in raw || "language" in raw || "levelDbfs" in raw ||
+      "forced" in raw || "revised" in raw || "words" in raw)) return
   const kind = safeField(raw, "kind")
   const reason = safeField(raw, "reason")
   const stableText = safeField(raw, "stableText")
@@ -846,11 +848,10 @@ export function createLongAudioSession({
     if (last && last.reason === reason && last.endSample === startSample) last.endSample = endSample
     else if (gaps.length < MAX_LISTED_GAPS) {
       gaps.push({ startSample, endSample, reason, recoverable: false,
-        retryHint: "This audio has no text. Record it again if you need it" })
+        retryHint: "Record this part again if you need it" })
     }
   }
 
-  // Only a producer's own `end` can complete a recording without audio.
   function complete(ended: boolean): void {
     if (status !== "recording") return
     if ((!input && !ended) || confirmed !== input || pending.size) {
@@ -888,7 +889,7 @@ export function createLongAudioSession({
       input = Math.max(input, event.endSample)
       if (event.state === "completed") complete(true)
       else if (event.state === "cancelled") cancel()
-      else interrupt("producer-failed", "Replay the audio you kept in a new recording", false)
+      else interrupt("producer-failed", "Replay the audio in a new recording", false)
       return { status: "accepted", commits: [] }
     }
     if (status !== "recording") return { status: "ignored", reason: "paused" }
@@ -901,7 +902,7 @@ export function createLongAudioSession({
     if (index - next >= maxSegments) return { status: "backpressure", segmentIndex: next, maxSegments }
     if (event.endSample > input || event.startSample - confirmed < index - next ||
         (index === next && event.startSample !== confirmed)) return { status: "ignored", reason: "invalid" }
-    // A gap has no revision on the wire. It replaces a partial of the same index.
+    // A gap has no revision on the wire.
     if (event.kind === "gap" && previous) event.revision = Math.max(event.revision, previous.revision + 1)
     pending.set(index, event)
     const commits: LongAudioSegment[] = []

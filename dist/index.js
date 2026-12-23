@@ -483,19 +483,20 @@ function isOffset(value) {
 const MAX_LISTED_GAPS = 1000;
 // Scripts written without spaces between words. Hangul is excluded.
 const STARTS_CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
-// Never reads the text so far: that is quadratic.
+// Reading the text so far would be quadratic.
 function transcriptJoiner() {
     let text = "";
-    let cjk = false;
+    let last = "";
     return {
         add(part) {
             if (!part)
                 return;
-            if (text && !(cjk && STARTS_CJK.test(part)))
+            // V8 14.6 misses astral characters before `$`.
+            if (text && !(STARTS_CJK.test(part) &&
+                STARTS_CJK.test(last.slice(last.codePointAt(last.length - 2) > 0xffff ? -2 : -1))))
                 text += " ";
             text += part;
-            // V8 14.6 misses astral characters before `$`.
-            cjk = STARTS_CJK.test(part.slice(part.codePointAt(part.length - 2) > 0xffff ? -2 : -1));
+            last = part;
         },
         text: () => text,
     };
@@ -522,9 +523,10 @@ function longAudioWords(raw) {
     }
     return words;
 }
-/** Copy the valid optional fields. A bad one is left out and never costs the host a final. */
+/** Copy the valid optional fields. A bad one never costs the host a final. */
 function addExtras(raw, segment) {
-    if (Object.keys(raw).length <= 8)
+    if (!("kind" in raw || "stableText" in raw || "language" in raw || "levelDbfs" in raw ||
+        "forced" in raw || "revised" in raw || "words" in raw))
         return;
     const kind = safeField(raw, "kind");
     const reason = safeField(raw, "reason");
@@ -665,10 +667,9 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             last.endSample = endSample;
         else if (gaps.length < MAX_LISTED_GAPS) {
             gaps.push({ startSample, endSample, reason, recoverable: false,
-                retryHint: "This audio has no text. Record it again if you need it" });
+                retryHint: "Record this part again if you need it" });
         }
     }
-    // Only a producer's own `end` can complete a recording without audio.
     function complete(ended) {
         if (status !== "recording")
             return;
@@ -715,7 +716,7 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             else if (event.state === "cancelled")
                 cancel();
             else
-                interrupt("producer-failed", "Replay the audio you kept in a new recording", false);
+                interrupt("producer-failed", "Replay the audio in a new recording", false);
             return { status: "accepted", commits: [] };
         }
         if (status !== "recording")
@@ -731,7 +732,7 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
         if (event.endSample > input || event.startSample - confirmed < index - next ||
             (index === next && event.startSample !== confirmed))
             return { status: "ignored", reason: "invalid" };
-        // A gap has no revision on the wire. It replaces a partial of the same index.
+        // A gap has no revision on the wire.
         if (event.kind === "gap" && previous)
             event.revision = Math.max(event.revision, previous.revision + 1);
         pending.set(index, event);
