@@ -101,8 +101,6 @@ class ProviderCapabilities:
 
 _AVAILABLE = CapabilityDetail("available")
 _UNDECLARED = CapabilityDetail("unavailable", "Provider did not declare support")
-
-
 _POCKETSPHINX_NAMES = ("pocketsphinx", "pocketsphinx-en-us")
 
 
@@ -259,7 +257,7 @@ def _fits(value: object, limit: int) -> TypeGuard[str]:
 
 def _well_formed(value: Any) -> Any:
     """Replace a lone surrogate, which UTF-8 cannot store, by U+FFFD. Both take three bytes in a limit."""
-    if type(value) is str:
+    if type(value) is str and not value.isascii():
         try:
             value.encode()
         except UnicodeEncodeError:
@@ -296,9 +294,12 @@ def _timestamps(raw: object) -> dict[str, Any] | None:
     snapshot = []
     for item in words:
         span = _interval(item)
-        if span is None or not _fits(item.get("word"), 256) or not item["word"]:
+        if span is None:
             return None
-        snapshot.append({"word": _well_formed(item["word"]), **span})
+        word = _well_formed(item.get("word"))
+        if not _fits(word, 256) or not word:
+            return None
+        snapshot.append({"word": word, **span})
     return {**times, "words": snapshot}
 
 
@@ -330,9 +331,10 @@ def _event_snapshot(raw: object) -> dict[str, Any] | None:
         return None
     event.update(segmentId=segment, revision=int(revision), text=text, isFinal=final)
     if "detectedLanguage" in raw:
-        if not _fits(raw["detectedLanguage"], VOICE_STREAM_MAX_LANGUAGE_LENGTH):
+        language = _well_formed(raw["detectedLanguage"])
+        if not _fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH):
             return None
-        event["detectedLanguage"] = _well_formed(raw["detectedLanguage"])
+        event["detectedLanguage"] = language
     if "timestamps" in raw:
         times = _timestamps(raw["timestamps"])
         if times is None:
