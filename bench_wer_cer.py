@@ -1,4 +1,4 @@
-"""Zero-dependency English WER, Chinese CER, and synthetic runtime benchmark harness.
+"""Zero-dependency English WER, Chinese CER, mixed MER and runtime benchmarks.
 
 Note: Real multi-device and multi-noise-level English WER / Chinese CER evaluations
 require external licensed audio fixtures, physical capture devices, and language-specific
@@ -9,6 +9,7 @@ benchmark (throughput and memory) that runs offline with Python's standard libra
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict, dataclass
 import hashlib
 from importlib import import_module
@@ -25,11 +26,14 @@ from tempfile import TemporaryDirectory
 import time
 import tracemalloc
 from types import SimpleNamespace
-from typing import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Callable, Iterator, Sequence
 import unicodedata
 import wave
 
 from local_voice import DecodeSession, Recognizer, SAMPLE_RATE, SAMPLE_WIDTH, decode, transcribe
+
+if TYPE_CHECKING:
+    from local_voice import SegmentRecognizer
 
 _ENGLISH_TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
 
@@ -69,6 +73,48 @@ def normalize_chinese_chars(text: str) -> list[str]:
             continue
         chars.append(ch)
     return chars
+
+
+_MIXED_TOKEN_RE = re.compile(_ENGLISH_TOKEN_RE.pattern + r"|[^\W_]", re.UNICODE)
+_ENTITY_TOKEN_RE = re.compile(r"[$¥€£%+-]|[0-9]+(?:[.,][0-9]+)+|" + _MIXED_TOKEN_RE.pattern)
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).lower().replace("’", "'").replace("‘", "'")
+
+
+def normalize_mixed_tokens(text: str) -> list[str]:
+    """One token per Han character or ASCII word/digit run, preserving contractions.
+
+    Fold width, case and curly apostrophes. Ignore punctuation/space; do not
+    convert numeral spellings or map between traditional and simplified Chinese.
+    Other non-ASCII letters and digits remain visible as individual tokens.
+    """
+    return _MIXED_TOKEN_RE.findall(_fold(text))
+
+
+def entity_hits(expected: Sequence[str], hypothesis: str) -> tuple[int, int]:
+    """Count exact labeled occurrences, never substring or fuzzy matches.
+
+    The denominator is the number of reference annotations (recall, not
+    precision). Currency, signs, percent and decimal/group separators count.
+    Each repeated label needs a distinct, non-overlapping occurrence.
+    """
+    labels = Counter(tuple(_ENTITY_TOKEN_RE.findall(_fold(label))) for label in expected)
+    if () in labels:
+        raise ValueError("Empty entity label")
+    tokens = _ENTITY_TOKEN_RE.findall(_fold(hypothesis))
+    hits = 0
+    for label, count in labels.items():
+        i = 0
+        while count and i + len(label) <= len(tokens):
+            if tuple(tokens[i:i + len(label)]) == label:
+                hits += 1
+                count -= 1
+                i += len(label)
+            else:
+                i += 1
+    return hits, len(expected)
 
 
 def align_edit_ops(ref: Sequence[str], hyp: Sequence[str]) -> tuple[int, int, int]:
@@ -150,6 +196,17 @@ def character_error_rate(reference: str, hypothesis: str) -> ErrorRateResult:
     hyp_chars = normalize_chinese_chars(hypothesis)
     subs, dels, ins = align_edit_ops(ref_chars, hyp_chars)
     return _make_error_rate(subs, dels, ins, len(ref_chars), len(hyp_chars))
+
+
+def mixed_error_rate(reference: str, hypothesis: str) -> ErrorRateResult:
+    """Mixed-language error rate (S + D + I) / N over Han and word tokens."""
+    ref = normalize_mixed_tokens(reference)
+    hyp = normalize_mixed_tokens(hypothesis)
+    return _make_error_rate(*align_edit_ops(ref, hyp), len(ref), len(hyp))
+
+
+METRICS = {"en": ("wer", word_error_rate), "zh": ("cer", character_error_rate),
+           "mixed": ("mer", mixed_error_rate)}
 
 
 def corpus_wer(pairs: Sequence[tuple[str, str]]) -> ErrorRateResult:
@@ -425,8 +482,13 @@ class _MeasuredRecognizer:
         self._process(data, no_search, full_utt)
 
 
-def run_manifest(path: Path, factory: Callable[[str, str], Recognizer] | None = None) -> dict[str, object]:
-    """Evaluate licensed local WAVs, emitting grouped aggregates only."""
+def run_manifest(path: Path, factory: Callable[[str, str], Recognizer | SegmentRecognizer] | None = None,
+                 *, long_audio: bool = False) -> dict[str, object]:
+    """Score complete recordings only. Long mode requires a segment recognizer.
+
+    Unlike the streaming runtime, whole-file edit distance retains text; use
+    bench_long_audio.py for per-utterance measurements on multi-hour fixtures.
+    """
     rows = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(rows, list) or not rows:
         raise ValueError("Expected a non-empty manifest array")
@@ -435,27 +497,40 @@ def run_manifest(path: Path, factory: Callable[[str, str], Recognizer] | None = 
         if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
                                                 for k in (*fields, "wav")) or not isinstance(row.get("reference"), str):
             raise ValueError("Each fixture needs language, device, noise, model, wav and reference strings")
-        if row["language"] not in ("en", "zh"):
-            raise ValueError("Supported languages: en, zh")
+        if row["language"] not in METRICS:
+            raise ValueError("Supported languages: en, zh, mixed")
         if factory is None and (row["language"] != "en" or row["model"] != "pocketsphinx-en-us"):
             raise ValueError("Supply --recognizer module:factory for Mandarin or non-default models")
     groups = {}
     for row in rows:
         key = tuple(row[k] for k in fields)
         start = time.perf_counter()
-        if factory is None:
-            from pocketsphinx import Decoder
-            recognizer = Decoder(samprate=SAMPLE_RATE)
+        wav = path.parent / row["wav"]
+        if long_audio:
+            from local_voice import transcribe_long_audio
+            recognizer = factory(row["language"], row["model"]) if factory is not None else None
+            if factory is not None and not callable(getattr(recognizer, 'recognize', None)):
+                raise ValueError('--long requires a segment recognizer')
+            outcome = transcribe_long_audio(wav, recognizer)
+            if outcome.state != 'completed' or outcome.gaps:
+                raise ValueError('Incomplete recognition; refusing to score a partial transcript')
+            samples = outcome.confirmed_range.end_sample
+            hypothesis = outcome.text
         else:
-            recognizer = factory(row["language"], row["model"])
-        engine = _MeasuredRecognizer(recognizer)
-        hypothesis = transcribe(path.parent / row["wav"], engine)
+            if factory is None:
+                from pocketsphinx import Decoder
+                recognizer = Decoder(samprate=SAMPLE_RATE)
+            else:
+                recognizer = factory(row["language"], row["model"])
+            engine = _MeasuredRecognizer(recognizer)
+            hypothesis = transcribe(wav, engine)
+            samples = engine.samples
         elapsed = time.perf_counter() - start
-        metric = word_error_rate if row["language"] == "en" else character_error_rate
+        _, metric = METRICS[row["language"]]
         score = metric(row["reference"], hypothesis)
         totals = groups.setdefault(key, {"clips": 0, "samples": 0, "seconds": 0.0, "counts": [0] * 5})
         totals["clips"] += 1
-        totals["samples"] += engine.samples
+        totals["samples"] += samples
         totals["seconds"] += elapsed
         for i, value in enumerate((score.substitutions, score.deletions, score.insertions,
                                    score.reference_length, score.hypothesis_length)):
@@ -465,7 +540,7 @@ def run_manifest(path: Path, factory: Callable[[str, str], Recognizer] | None = 
         duration = group["samples"] / SAMPLE_RATE
         results.append({**dict(zip(fields, key)), "clips": group["clips"], "audio_seconds": duration,
                         "real_time_factor": group["seconds"] / duration,
-                        "metric": "wer" if key[0] == "en" else "cer",
+                        "metric": METRICS[key[0]][0],
                         **asdict(_make_error_rate(*group["counts"]))})
     return {"groups": results, "process_max_rss_kib": _max_rss_kib()}
 
@@ -481,7 +556,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--baseline", type=Path, help="Trusted baseline checkout for --stress")
     parser.add_argument("--trials", type=int, default=3, help="Number of stress trials")
     parser.add_argument("--recognizer", help="Trusted local module:factory(language, model) for --manifest")
+    parser.add_argument('--long', action='store_true', help='Segment --manifest WAVs instead of one-shot decoding')
     args = parser.parse_args(argv)
+    if args.long and not args.manifest:
+        parser.error('--long requires --manifest')
     if args.recognizer and not args.manifest:
         parser.error("--recognizer requires --manifest")
     if args.baseline and not args.stress:
@@ -494,7 +572,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 factory = getattr(import_module(module), name)
                 if not callable(factory):
                     parser.error("Expected callable module:factory")
-            report = run_manifest(args.manifest, factory)
+            report = run_manifest(args.manifest, factory, long_audio=args.long)
         else:
             report = run_synthetic_benchmark()
             if args.stress:

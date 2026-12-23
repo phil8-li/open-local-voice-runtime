@@ -22,6 +22,39 @@ local-voice example.wav
 
 The sample should produce `{"text": "go forward ten meters"}` with PocketSphinx 5.0.4.
 
+## Longer recordings (opt in)
+
+From a checkout containing this change, use `--long` for a seekable PCM16 WAV. The ordinary CLI and `transcribe()` still enforce the five-minute clip limit. The previously pinned archive below does **not** include the new APIs.
+
+```sh
+local-voice interview.wav --long --json
+local-voice stereo.wav --long --resample --segment-seconds 15 --overlap-seconds 1 --json
+# Optional: install faster-whisper separately and provision a complete local model first.
+local-voice meeting.wav --long --recognizer faster-whisper --model /path/to/model --language zh --json
+```
+
+Long mode prints plain text on success, or a structured result with `--json`. Failure exits nonzero; only use `text` as a complete transcript if `state == "completed"` and there are no gaps. A failure can include a useful confirmed prefix, **not** consent to insert it. The CLI never acquires a device. Omit `--language` for Whisper language detection; the bundled PocketSphinx model is US English only. No automatic model downloads, uploads, transcript logging or audio spool. The optional benchmark generator is separate and sends synthetic prompts only under an explicit flag.
+
+```python
+from local_voice import transcribe_long_audio
+
+# Illustrative sink: count only. A host can consume segment.text after approval.
+counts = {"samples": 0}
+def receive(segment):
+    assert segment.start_sample == counts["samples"]
+    counts["samples"] = segment.end_sample
+
+result = transcribe_long_audio("interview.wav", on_segment=receive, collect_text=False)
+assert result.state == "completed" and not result.gaps
+assert counts["samples"] == result.input_range.end_sample
+```
+
+- `iter_wav_pcm(path, chunk_frames=1600)` validates the entire RIFF structure, including trailing chunks, then progressively reads payload blocks. With `resample=True` it averages channels and linearly interpolates to 16 kHz with integer phase across blocks. This is not an anti-aliasing filter; use a high-quality external converter for demanding downsampling. Ordinary RIFF size limits still apply, not RF64 or compressed input.
+- `LongAudioSession(recognizer, segment_seconds=30, overlap_seconds=1)` accepts mono 16 kHz PCM16 via `feed()`. Windows include their preceding context and cannot exceed 300 s. An energy gate favors pauses near the end; continuous speech forces rotation. Digital silence advances the ledger without invoking recognition. A quiet signal below the threshold may be missed. The session is synchronous, single-owner and blocks on recognition. **Do not call it on an audio-device callback thread.** The existing `DecodeSession` with an incremental engine is a different path for low-latency hypotheses.
+- `progress()` and `finish()` report half-open `input_range`, `confirmed_range`, `pending_tail_range`, next `segment_index`, `gaps` and `retry_from_sample` in normalized samples (divide by 16 for milliseconds). `finish()` drains the last short segment. `collect_text=True` retains the transcript by design; for bounded memory set it false and consume `on_segment` commits. Hosts own any storage and should make sinks idempotent by recording ID and segment index.
+- `feed(pcm)` returns **bytes consumed**, not a Boolean. Check state even after a full write. On a short return stop sending and keep the unconsumed suffix. A `TimeoutError` or `ConnectionError` pauses; use `resume()` to retry the buffered window, then resend only that suffix. A host can `interrupt("disconnected")` and hold capture upstream. Never discard samples during an outage. For a permanent failure, or a closed file helper, replay the source in a new session from `retry_from_sample`; retain the earlier prefix separately and rebase new offsets. `cancel()` discards active work and `close()` drops retained text; use a fresh session and engine after an account change. Callers own their recognizer and any copies returned to them.
+- A `SegmentRecognizer` implements `recognize(pcm, *, initial_prompt)` returning `TimedWord(start_sample, end_sample, text, event_id=None)` relative to its window. Include spaces in word text as appropriate. An occurrence ID must be stable across overlapping requests and unique per occurrence. Words ending in committed context are ignored; repeat words with different times are preserved. `FasterWhisperRecognizer(use_prompt=True)` opts in to text feedback; it is off by default because a mistaken prompt may repeat across windows. Timestamp errors at a seam can still change recognized words. A gap-free ledger proves transport, **not** lexical accuracy.
+
 ## Python API
 
 ### Whole WAV and raw PCM chunks
@@ -60,7 +93,8 @@ with DecodeSession(
     text = session.finish()
 ```
 
-- `max_bytes` bounds the whole recording (default 9,600,000; `None` for long streams). `max_buffered_chunks` (64) and optional `max_buffered_bytes` independently bound the queue. `buffered_bytes` excludes the current frame and up to one carried sample byte. Drain and retry on pressure; split chunks larger than the byte budget.
+- `session.partial()` after `drain()` queries an incremental recognizer supporting mid-utterance `hyp()`. The text is provisional, not a commit, and is not retained by the session. This is opt-in: calling `partial()` on an incompatible engine can terminate the session with an error. For example, `DecodeSession(PocketSphinxRecognizer(fast=True).decoder)` uses the narrower English search profile (lower latency can cost accuracy).
+- `max_bytes` bounds the whole recording (default 9,600,000; `None` removes this guard but does not bound recognizer state or rotate segments). `max_buffered_chunks` (64) and optional `max_buffered_bytes` independently bound the queue. `buffered_bytes` excludes the current frame and up to one carried sample byte. Drain and retry on pressure; split chunks larger than the byte budget.
 - To pause/resume capture, set `high_water_bytes` (defaults to the byte budget) and `low_water_bytes` (defaults to half the high mark). `on_high_water(n)` and `on_low_water(n)` receive queued bytes once per crossing, at or above high / at or below low. Use these callbacks to signal the producer, not to call `feed()` or `drain()` recursively. A callback failure terminates the session.
 - Use a single owner thread. Recursive `feed`, `drain` and `finish` during processing do no work. `cancel`/`revoke` latch immediately and defer teardown until the active call returns; the final `outcome` accounts for its successful bytes. Engines and callbacks are detached at teardown. Keep `stats()` for text-free accounting, not `outcome` (which includes text and the original exception); `discard_error()` detaches a stored exception/traceback from the session without changing previously delivered outcomes.
 - `frame_bytes=0` preserves legacy calls. An even positive target batches small whole chunks within each drain; `drain` and `finish` flush short frames without discarding split samples. Immutable `bytes` are retained directly; mutable inputs are copied only after admission. A recognizer can explicitly define a `process_view(view)` method or callable instance attribute before streaming (detected once after `start_utt`, not via `__getattr__` or properties): consume the read-only `memoryview` synchronously, never retain it. Whole WAV always uses `process_raw(..., False, True)`.
@@ -103,6 +137,14 @@ const transcripts = session.drain()
   - `parseVoiceStreamEvent` returns a validated `VoiceStreamEvent` or `null`.
   - `createVoiceStreamTranscriptReducer` returns a `VoiceTranscript` or `null` (when stale, duplicate final, or over `maxSegments` in `"drop"` mode).
   - `createVoiceSession.push` returns `{ status: "accepted", ... }`, `{ status: "ignored", reason }`, or `{ status: "backpressure", bufferedEvents, maxBufferedEvents }`.
+
+### Indexed long sessions
+
+For long recordings use `createLongAudioSession({ recordingId, maxSegments: 4096, collectText: false })`. See the [runnable ESM consumer](examples/long.mjs) (`npm run build && node examples/long.mjs`). Its index is a zero-based, contiguous, per-recording sequence, **not** an opaque ID. The older factories still enforce a lifetime cap because arbitrary IDs cannot be compacted without forgetting duplicates.
+
+Send `{type:"input", recordingId, endSample}` before transcripts. Each `LongAudioSegment` has `type:"transcript"`, `recordingId`, `segmentIndex`, `revision`, `isFinal`, `startSample`, `endSample` and `text`. Send empty finals for silence and exclude recognition overlap. `push()` accepts objects or JSON and returns ordered `.commits` on acceptance. A bounded reorder window applies backpressure too far ahead of a missing head; retry later. A watermark rejects replays of already compacted finals. `state()` includes `partialText`, `finalText` (empty when not collecting), `inputRange`, `confirmedRange`, `pendingTail`, `elapsedMs`, `gaps` and `retryFromSample`.
+
+For `{type:"error", recordingId, reason, recoverable, retryHint}`, retain source audio on the host if policy allows replay. After `resume()` resend from the confirmed cursor. A permanent error preserves confirmed text; `finish()` cannot complete with missing samples. `cancel()` rejects late events. Use fresh recording IDs and host approval for insertion; this is not an authentication or device layer.
 
 ### Route concurrent recordings
 
@@ -152,7 +194,7 @@ const revisions = recording.drainEvents() // includes type, segmentId and revisi
 ]
 ```
 
-Run `python3 bench_wer_cer.py --manifest fixtures.json --json`. WAV paths resolve relative to the manifest. The default engine only handles `en` with `pocketsphinx-en-us`. For `zh` (Mandarin) or other models, pass `--recognizer your_module:factory` to explicitly load **trusted** local Python code. `factory(language, model)` must return a fresh offline recognizer for that pair. The aggregate report includes micro-WER (`en`) or micro-CER (`zh`) grouped by language/device/noise/model, real-time factor including model construction and WAV I/O, and process high-water RSS. It excludes references and hypotheses. Use non-sensitive labels, verify dataset licenses and keep fixtures outside the repository. No real-world accuracy results are claimed.
+Run `python3 bench_wer_cer.py --manifest fixtures.json --json`. WAV paths resolve relative to the manifest. The default engine only handles `en` with `pocketsphinx-en-us`. For `zh` (Mandarin) or other models, pass `--recognizer your_module:factory` to explicitly load **trusted** local Python code. `factory(language, model)` must return a fresh offline recognizer for that pair. For long fixtures add `--long` and have any custom factory return a `SegmentRecognizer`. The aggregate report includes micro-WER (`en`), micro-CER (`zh`) or mixed error rate (`mixed`) grouped by language/device/noise/model, real-time factor including model construction and WAV I/O, and process high-water RSS. It excludes references and hypotheses. Use non-sensitive labels, verify dataset licenses and keep fixtures outside the repository. No real-world accuracy results are claimed.
 
 ## Consumer boundary
 

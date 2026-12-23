@@ -1,0 +1,279 @@
+"""Deterministic transport tests. No speech model or synthetic accuracy claims."""
+import json
+import struct
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+from local_voice import (
+    AudioSegmenter, FasterWhisperRecognizer, InvalidAudioError, LongAudioSession,
+    SAMPLE_RATE, SampleRange, TimedWord, iter_wav_pcm, main, transcribe, transcribe_long_audio,
+)
+
+SECOND = b'\x80\x11' * SAMPLE_RATE
+
+
+class Fixture:
+    """Fake timestamped recognizer which cannot accept more than five seconds."""
+
+    def __init__(self, fail_at=None, error=TimeoutError):
+        self.calls = []
+        self.fail_at = fail_at
+        self.error = error
+
+    def recognize(self, pcm, *, initial_prompt):
+        self.calls.append((len(pcm), initial_prompt))
+        if len(pcm) > 5 * len(SECOND):
+            raise ValueError('short limit exceeded')
+        if len(self.calls) == self.fail_at:
+            raise self.error('private error detail')
+        end = len(pcm) // 2
+        return [TimedWord(end - 1, end, ' check')]
+
+
+class AudioTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'synthetic.wav'
+
+    def write(self, data, rate=SAMPLE_RATE, channels=1):
+        with wave.open(str(self.path), 'wb') as output:
+            output.setparams((channels, 2, rate, 0, 'NONE', ''))
+            output.writeframes(data)
+
+    def test_short_cap_rotates_without_pause_or_loss_at_boundaries(self):
+        for seconds in (119, 120, 121, 299, 300, 301):
+            with self.subTest(seconds=seconds):
+                self.write(SECOND * seconds)
+                engine = Fixture()
+                commits = []
+                result = transcribe_long_audio(self.path, engine, segment_seconds=5,
+                                               on_segment=commits.append, collect_text=False)
+                self.assertEqual(result.state, 'completed')
+                self.assertEqual(result.text, '')
+                self.assertEqual(result.input_range, SampleRange(0, SAMPLE_RATE * seconds))
+                self.assertEqual(result.input_range, result.confirmed_range)
+                self.assertEqual(result.gaps, ())
+                self.assertEqual(len(commits), result.segment_index)
+                cursor = 0
+                for index, segment in enumerate(commits):
+                    self.assertEqual((segment.segment_index, segment.start_sample), (index, cursor))
+                    self.assertEqual(segment.end_sample, min(SAMPLE_RATE * seconds,
+                                                             SAMPLE_RATE * (5 + 4 * index)))
+                    self.assertEqual(segment.text, 'check')
+                    cursor = segment.end_sample
+                self.assertEqual(cursor, SAMPLE_RATE * seconds)
+        with self.assertRaises(InvalidAudioError):
+            transcribe(self.path, object())  # The original short-clip guard still applies.
+
+    def test_progressive_reader_validates_trailing_chunks_before_first_yield(self):
+        self.write(SECOND * 6)
+        blocks = list(iter_wav_pcm(self.path, chunk_frames=317))
+        self.assertEqual(b''.join(blocks), SECOND * 6)
+        self.assertLessEqual(max(map(len, blocks)), 634)
+        data = bytearray(self.path.read_bytes()) + b'data\x02\0\0\0xx'
+        struct.pack_into('<I', data, 4, len(data) - 8)
+        self.path.write_bytes(data)
+        with self.assertRaises(InvalidAudioError):
+            next(iter_wav_pcm(self.path))
+        with patch('local_voice.PocketSphinxRecognizer') as factory:
+            with self.assertRaises(InvalidAudioError):
+                transcribe_long_audio(self.path)
+            factory.assert_not_called()
+
+    def test_linear_phase_and_stereo_mix_across_blocks(self):
+        self.write(struct.pack('<hhhhhh', 0, 2, 4, 6, 8, 10), 8000, 2)
+        with self.assertRaises(InvalidAudioError):
+            next(iter_wav_pcm(self.path))
+        for chunk in (1, 2, 10):
+            blocks = list(iter_wav_pcm(self.path, chunk_frames=chunk, resample=True))
+            self.assertEqual(struct.unpack('<6h', b''.join(blocks)), (1, 3, 5, 7, 9, 9))
+            self.assertLessEqual(max(map(len, blocks)), chunk * 2)
+        self.write(SECOND * 3, 44100)
+        one = b''.join(iter_wav_pcm(self.path, chunk_frames=1, resample=True))
+        self.assertEqual(one, b''.join(iter_wav_pcm(self.path, resample=True)))
+        result = transcribe_long_audio(self.path, Fixture(), resample=True)
+        self.assertEqual(result.confirmed_range.end_sample * 2, len(one))
+        self.assertEqual(result.state, 'completed')
+
+    def test_cli_failure_never_publishes_half_text_as_success(self):
+        self.write(SECOND * 6)
+        args = [str(self.path), '--long', '--segment-seconds', '5', '--json']
+        with patch('local_voice.PocketSphinxRecognizer', return_value=Fixture(2, PermissionError)), \
+                patch('builtins.print') as emit, patch('sys.stderr'), self.assertRaises(SystemExit) as exit_code:
+            main(args)
+        self.assertEqual(exit_code.exception.code, 2)
+        report = json.loads(emit.call_args.args[0])
+        self.assertEqual((report['state'], report['text']), ('failed', 'check'))
+        self.assertEqual(report['gaps'][0]['end_sample'], 96000)
+
+    def test_optional_whisper_never_attempts_tokenizer_fallback(self):
+        calls = []
+
+        def cached(name, **options):
+            self.assertEqual(options, {'local_files_only': True})
+            return self.path.parent
+
+        def model(path, **options):
+            calls.append((path, options))
+
+        with patch.dict(sys.modules, {
+            'faster_whisper': SimpleNamespace(WhisperModel=model),
+            'faster_whisper.utils': SimpleNamespace(download_model=cached),
+        }):
+            with self.assertRaises(FileNotFoundError):
+                FasterWhisperRecognizer()
+            self.assertFalse(calls)
+            (self.path.parent / 'tokenizer.json').write_text('{}')
+            recognizer = FasterWhisperRecognizer(language='zh')
+            self.assertFalse(recognizer.use_prompt)
+            self.assertTrue(calls[0][1]['local_files_only'])
+
+    def test_limits(self):
+        for limit, overlap in ((0, 0), (301, 0), (1, 1), (5, -1), (True, 0), (float('nan'), 0)):
+            with self.assertRaises(ValueError):
+                AudioSegmenter(limit, overlap)
+
+    def test_auth_expiry_preserves_prefix_and_entire_unread_tail(self):
+        self.write(SECOND * 31)
+        result = transcribe_long_audio(self.path, Fixture(2, PermissionError), segment_seconds=5)
+        self.assertEqual(result.state, 'failed')
+        self.assertEqual(result.text, 'check')
+        self.assertEqual(result.retry_from_sample, 80000)
+        self.assertEqual(result.pending_tail_range, SampleRange(80000, 496000))
+        gap, = result.gaps
+        self.assertEqual((gap.start_sample, gap.end_sample, gap.reason), (80000, 496000, 'PermissionError'))
+        self.assertIn('replay', gap.retry_hint)
+        self.assertNotIn('private', str(result))
+
+    def test_oversized_feed_timeout_and_resend_only_unconsumed_suffix(self):
+        engine = Fixture(2)
+        session = LongAudioSession(engine, segment_seconds=5)
+        pcm = SECOND * 12
+        used = session.feed(pcm)
+        self.assertEqual(used, 9 * len(SECOND))
+        self.assertEqual(session.finish().state, 'recoverable')
+        self.assertEqual(session.resume().confirmed_range.end_sample, 9 * SAMPLE_RATE)
+        self.assertEqual(session.finish().reason, 'missing-input')
+        session.resume()
+        self.assertEqual(session.feed(pcm[used:]), len(pcm) - used)
+        result = session.finish()
+        self.assertEqual(result.text, 'check check check')
+        self.assertEqual(result.confirmed_range.end_sample, 12 * SAMPLE_RATE)
+        self.assertEqual(result.state, 'completed')
+        self.assertEqual(session.finish(), result)
+        self.assertEqual(len(engine.calls), 4)
+
+    def test_disconnect_host_replays_short_and_thirty_second_backlog(self):
+        for duration in (1, 30):
+            session = LongAudioSession(Fixture(), segment_seconds=5)
+            session.feed(SECOND * 5)
+            paused = session.interrupt('offline')
+            self.assertEqual(paused.retry_from_sample, 80000)
+            self.assertEqual(session.feed(SECOND), 0)
+            self.assertEqual(session.finish().state, 'recoverable')
+            session.resume()
+            session.feed(SECOND * duration)
+            result = session.finish()
+            self.assertEqual(result.state, 'completed')
+            self.assertEqual(result.confirmed_range.end_sample, (5 + duration) * SAMPLE_RATE)
+            self.assertFalse(result.gaps)
+
+    def test_bad_buffers_and_media_errors_never_finalize_a_prefix(self):
+        session = LongAudioSession(Fixture(), segment_seconds=5)
+        session.feed(SECOND * 5)
+        with self.assertRaises(InvalidAudioError):
+            session.feed('invalid')
+        self.assertEqual(session.finish().state, 'failed')
+        self.write(SECOND * 7)
+
+        def interrupted(*args):
+            yield SECOND * 5
+            raise OSError('unavailable')
+
+        with patch('local_voice._pcm_blocks', interrupted):
+            result = transcribe_long_audio(self.path, Fixture(), segment_seconds=5)
+        self.assertEqual(result.state, 'failed')
+        self.assertEqual(result.text, 'check')
+        self.assertEqual(result.pending_tail_range, SampleRange(80000, 112000))
+
+    def test_paused_producer_must_replay_rejected_bytes(self):
+        session = LongAudioSession(Fixture(), segment_seconds=5)
+        session.feed(SECOND * 5)
+        session.interrupt('offline')
+        self.assertEqual(session.feed(SECOND), 0)
+        self.assertEqual(session.progress().gaps[0].end_sample, 96000)
+        session.resume()
+        self.assertEqual(session.finish().reason, 'missing-input')
+        session.resume()
+        session.feed(SECOND)
+        self.assertEqual(session.finish().confirmed_range, SampleRange(0, 96000))
+
+    def test_natural_pause_silence_and_last_sample(self):
+        commits = []
+        engine = Fixture()
+        session = LongAudioSession(engine, segment_seconds=5, on_segment=commits.append)
+        session.feed(SECOND * 4 + bytes(len(SECOND) * 39))
+        self.assertLess(commits[0].end_sample, 5 * SAMPLE_RATE)
+        self.assertEqual(len(engine.calls), 1)  # old overlap must not trigger hallucinations
+        self.assertEqual(session.feed(b'\x01'), 1)
+        self.assertEqual(session.feed(b'\x10'), 1)
+        result = session.finish()
+        self.assertEqual(result.text, 'check check')
+        self.assertEqual(result.confirmed_range.end_sample, 43 * SAMPLE_RATE + 1)
+        self.assertEqual(result.pending_tail_range.start_sample, result.input_range.end_sample)
+        self.assertEqual(len(engine.calls), 2)
+
+    def test_reordered_timed_finals_and_identity_not_lexical_deduplication(self):
+        class Engine:
+            def recognize(self, pcm, *, initial_prompt):
+                if not initial_prompt:
+                    return [TimedWord(75000, 77900, ' check', 'a')]
+                return [TimedWord(19000, 20000, ' 确认', 'c'),
+                        TimedWord(14000, 16100, ' check', 'a'),  # jitter, same occurrence
+                        TimedWord(1, 15900, ' old'),  # context only, no event ID
+                        TimedWord(16100, 17000, ' check', 'b'),
+                        TimedWord(20000, 21000, '确认', 'd')]
+        session = LongAudioSession(Engine(), segment_seconds=5)
+        session.feed(SECOND * 6)
+        self.assertEqual(session.finish().text, 'check check 确认确认')
+
+    def test_tail_failure_cancel_and_interrupted_decoder_cannot_complete(self):
+        session = LongAudioSession(Fixture(1), segment_seconds=5)
+        session.feed(SECOND)
+        self.assertEqual(session.finish().state, 'recoverable')
+        session.resume()
+        self.assertEqual(session.finish().text, 'check')
+        session.close()
+        self.assertEqual(session.progress().text, '')
+        session = LongAudioSession(Fixture(), segment_seconds=5)
+        session.feed(b'x')
+        self.assertEqual(session.finish().state, 'failed')
+        session = LongAudioSession(Fixture(1, KeyboardInterrupt), segment_seconds=5)
+        session.feed(SECOND)
+        with self.assertRaises(KeyboardInterrupt):
+            session.finish()
+        self.assertEqual(session.finish().state, 'failed')
+
+    def test_reentrant_cancel_discards_late_words_and_sensitive_buffers(self):
+        class Engine:
+            def recognize(self, pcm, *, initial_prompt):
+                session.cancel()
+                return [TimedWord(0, 1, 'late')]
+        session = LongAudioSession(Engine(), segment_seconds=5)
+        session.feed(SECOND)
+        result = session.finish()
+        self.assertEqual((result.state, result.text, result.segment_index), ('cancelled', '', 0))
+        self.assertFalse(session._pending or session._context or session._prompt)
+        self.assertIsNone(session._recognizer)
+        self.assertEqual(session.feed(SECOND), 0)
+        self.assertEqual(session.finish(), result)
+
+
+if __name__ == '__main__':
+    unittest.main()

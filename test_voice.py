@@ -433,6 +433,41 @@ class Tests(unittest.TestCase):
 
 
 class DecodeSessionTests(unittest.TestCase):
+    def test_opt_in_partial_never_commits_or_survives_cancel(self):
+        engine = Fake(hyp_text="provisional")
+        with DecodeSession(engine) as session:
+            session.feed(b"ab")
+            self.assertEqual(session.partial(), "")
+            session.drain()
+            self.assertEqual(session.partial(), "provisional")
+            self.assertEqual(engine.end_calls, 0)
+            self.assertIsNone(session.outcome)
+            engine.hyp_text = "revised"
+            self.assertEqual(session.finish(), "revised")
+            self.assertEqual(session.partial(), "")
+
+        class Cancel(Fake):
+            def hyp(self):
+                session.cancel()
+                return super().hyp()
+
+        with DecodeSession(Cancel()) as session:
+            session.feed(b"ab")
+            session.drain()
+            self.assertEqual(session.partial(), "")
+            self.assertEqual(session.outcome.status, "cancelled")
+
+    def test_partial_failure_releases_engine_once(self):
+        engine = Fake(fail_hyp=RuntimeError('no partial support'))
+        with DecodeSession(engine) as session:
+            session.feed(b"ab")
+            session.drain()
+            with self.assertRaisesRegex(RuntimeError, 'no partial support'):
+                session.partial()
+            self.assertEqual(session.outcome.status, 'error')
+            self.assertEqual(session.finish(), '')
+        self.assertEqual(engine.end_calls, 1)
+
     def test_session_happy_path_split_samples_and_single_callbacks(self):
         engine = Fake(hyp_text="dictated text")
         terminals: list[SessionOutcome] = []

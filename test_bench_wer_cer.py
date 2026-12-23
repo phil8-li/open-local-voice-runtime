@@ -3,6 +3,7 @@ import json
 import os
 import random
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import wave
 from unittest.mock import patch
 from pathlib import Path
@@ -10,11 +11,15 @@ import subprocess
 import sys
 import unittest
 
+from bench_long_audio import CommitLedger, score
 from bench_wer_cer import (
     align_edit_ops,
     character_error_rate,
     corpus_cer,
     corpus_wer,
+    entity_hits,
+    mixed_error_rate,
+    normalize_mixed_tokens,
     normalize_chinese_chars,
     normalize_english_words,
     run_synthetic_benchmark,
@@ -24,6 +29,10 @@ from bench_wer_cer import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent
+
+
+def bounds(start, end):
+    return SimpleNamespace(start_sample=start, end_sample=end)
 
 
 class WerCerTests(unittest.TestCase):
@@ -118,6 +127,57 @@ class WerCerTests(unittest.TestCase):
         self.assertEqual(cer.substitutions, 1)
         self.assertAlmostEqual(cer.rate, 1 / 8)
 
+    def test_mer_and_strict_labeled_occurrences(self):
+        self.assertEqual(normalize_mixed_tokens("确认确认 ＡＰＩ Don’t STOP １２８０元。"),
+                         ['确', '认', '确', '认', 'api', "don't", 'stop', '1280', '元'])
+        result = mixed_error_rate('确认 API check check', '确认 api check')
+        self.assertEqual((result.reference_length, result.deletions, result.rate), (5, 1, .2))
+        self.assertEqual(entity_hits(['Lin', 'Lin', '1280', '林婉清'], 'lin link 12800 林婉清'), (2, 4))
+        self.assertEqual(entity_hits(['$49.99'], '$49 99'), (0, 1))
+        self.assertEqual(entity_hits(['$49.99'], '＄４９.９９'), (1, 1))
+        self.assertEqual(entity_hits(['确认确认'] * 2, '确认确认确认'), (1, 2))
+        with self.assertRaises(ValueError):
+            entity_hits([''], 'hello')
+
+    def test_commit_ledger_and_speech_metrics_are_independent(self):
+        a = dict(lang='en', speaker='A', noise='clean', start_sample=0, end_sample=16000,
+                 text='check check', proper_nouns=[], numbers=[], role='body')
+        b = dict(a, lang='mixed', noise='pink15', start_sample=640000, end_sample=656000,
+                 text='林 API', proper_nouns=['API'], role='final')
+        rows = [a, b]
+        ledger = CommitLedger(rows)
+
+        def word(t, s):
+            return SimpleNamespace(start_sample=t, end_sample=t + 80, text=s)
+
+        def commit(i, start, end, *words):
+            ledger.accept(SimpleNamespace(segment_index=i, start_sample=start, end_sample=end,
+                                          words=words, text=''.join(w.text for w in words)))
+        commit(0, 0, 640000, word(4000, 'check'), word(480000, 'extra'))
+        commit(1, 640000, 656000, word(640000, '林'), word(645000, ' api'))
+        outcome = SimpleNamespace(state='completed', gaps=[], segment_index=2, input_range=bounds(0, 656000),
+                                  confirmed_range=bounds(0, 656000),
+                                  pending_tail_range=bounds(656000, 656000))
+        self.assertTrue(ledger.report(656000, outcome)['complete'])
+        self.assertIsNone(ledger.text)
+        groups = score(rows, ledger.hypotheses, 656000, ledger.seams)
+        self.assertEqual(groups['wer/start']['deletions'], 1)
+        self.assertEqual(groups['mer/seam±5s']['insertions'], 1)
+        self.assertEqual(groups['mer/noise:pink15']['proper_noun_recall'], 1.0)
+        self.assertNotIn('check', json.dumps(groups))
+        outcome.state = 'failed'
+        self.assertFalse(ledger.report(656000, outcome)['complete'])
+        outcome.state = 'completed'
+        ledger = CommitLedger(rows)
+        commit(0, 20, 640020)
+        commit(1, 640000, 655990)
+        report = ledger.report(656000, outcome)
+        self.assertFalse(report['complete'])
+        self.assertEqual((report['gap_samples'], report['overlap_samples'],
+                          report['missing_tail_samples']), (20, 20, 10))
+        with self.assertRaisesRegex(ValueError, 'index'):
+            commit(1, 640000, 655990)
+
     def test_align_edit_ops_consistency(self):
         subs, dels, ins = align_edit_ops(["a", "b", "c"], ["a", "d", "c", "e"])
         self.assertEqual((subs, dels, ins), (1, 0, 1))
@@ -180,6 +240,33 @@ class StressHarnessTests(unittest.TestCase):
         with patch("bench_wer_cer.corpus_cer", return_value=None):
             with self.assertRaisesRegex(AssertionError, "counts"):
                 run_synthetic_benchmark([1])
+
+    def test_long_manifest_mer_and_partial_rejection(self):
+        from local_voice import TimedWord
+
+        class Engine:
+            def recognize(self, pcm, *, initial_prompt):
+                return [TimedWord(0, 160, '你好 API')]
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with wave.open(str(root / 'long.wav'), 'wb') as audio:
+                audio.setparams((1, 2, 16000, 0, 'NONE', ''))
+                audio.writeframesraw(b'\x00\x01' * 16000)
+                for _ in range(300):
+                    audio.writeframesraw(bytes(32000))
+            manifest = root / 'cases.json'
+            manifest.write_text(json.dumps([dict(wav='long.wav', language='mixed', device='test',
+                                                 noise='quiet', model='fake', reference='你好 API')]))
+            report = run_manifest(manifest, lambda *_: Engine(), long_audio=True)
+            group, = report['groups']
+            self.assertEqual((group['metric'], group['rate'], group['audio_seconds']), ('mer', 0, 301))
+            self.assertNotIn('API', json.dumps(report))
+            with patch.object(Engine, 'recognize', side_effect=TimeoutError()):
+                with self.assertRaisesRegex(ValueError, 'partial'):
+                    run_manifest(manifest, lambda *_: Engine(), long_audio=True)
+            with self.assertRaisesRegex(ValueError, 'segment recognizer'):
+                run_manifest(manifest, lambda *_: None, long_audio=True)
 
     def test_manifest_cli_groups_local_fixtures_and_hides_transcripts(self):
         with TemporaryDirectory() as tmp:

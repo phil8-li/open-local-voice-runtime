@@ -32,6 +32,41 @@ python3 -m pip install .
 local-voice --help
 ```
 
+## Long audio
+
+`python3 -m unittest -v test_long_audio` and `npm test` exercise the short-limit fake engine and indexed event transport without a model. In particular, they force rotation during continuous speech, drive the exact 119/120/121 and 299/300/301 second boundaries, retain repetitions, reject stale finals, and verify resume and terminal failure. `node examples/long.mjs` is the minimal ESM consumer.
+
+### Real acoustic benchmark (optional, not a CI dependency)
+
+Use a separate environment with PocketSphinx, NumPy, faster-whisper and its pre-cached multilingual `base` model. The generator additionally needs `edge-tts` and `ffmpeg` for the initial online synthesis. Review the provider's terms before using or redistributing outputs. **Only** `--synthesize` sends fixed synthetic prompts to a remote TTS service. Keep generated assets outside the checkout, never supply private data. Cache the clips; third-party voices can change.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+corpus=/absolute/path/outside/checkout/audio-corpus
+python bench_corpus.py "$corpus" --synthesize
+# Rebuild offline from existing clips without --synthesize:
+python bench_corpus.py "$corpus"
+for n in 119 120 121 299 300 301 600 1800 3600 7200; do
+  python bench_long_audio.py --backend pocketsphinx --fast "$corpus/en-$n.json"
+  python bench_long_audio.py --backend faster-whisper --threads 4 "$corpus/tri-$n.json"
+done
+# Compare the original unsegmented path with the default search profile.
+python bench_long_audio.py --backend legacy "$corpus/en-300.json"
+python bench_long_audio.py --backend pocketsphinx "$corpus/en-300.json"
+for lang in en zh mixed; do
+  python bench_long_audio.py --backend faster-whisper --threads 2 --clips-language "$lang" "$corpus/clips.json"
+done
+python bench_long_audio.py --backend pocketsphinx --clips-language en "$corpus/clips.json"
+python bench_realtime.py "$corpus/en-300.wav"
+python bench_realtime.py --fast "$corpus/en-300.wav"
+```
+
+The synthetic labels cover 100 distinct prompts in each language class, with two speakers per class, clean and +15 dB white/pink noise, plus distinct finals. The same bank is reused in longer recordings, not thousands of independent utterances. Each file has a sample-accurate manifest of whole clips including overlap, pause and nominal seam probes. Labels are prompts, not manually verified transcriptions. Score actual commit boundaries separately from nominal probes.
+
+WER uses lowercase word tokens and preserves contractions. CER drops punctuation and spacing after NFC/lowercase; MER uses NFKC/lowercase Han characters plus Latin word and digit runs. Entity recall requires matching labeled tokens, retaining currency and decimal punctuation; spelled-out numbers are not rewritten. No LLM correction. Long-file metrics attribute each recognized word by its midpoint, splitting unoccupied or overlapping intervals halfway between clips. Timing errors can therefore hurt neighboring scores. Grouped edits are micro-averaged; seam groups count utterances centered within five seconds of an actual commit. Compare the final labeled clip with the same audio decoded alone, in percentage points, not as a distribution. A single final phrase is a noisy control.
+
+Run each benchmark command separately for process peak RSS. The scoring client retains per-utterance text; it is not the bounded transport itself. `rtf` includes model construction and streaming I/O but excludes scoring and the isolated tail control. `--fast` narrows PocketSphinx search (no flat or best-path pass, max 500 HMMs and 5 words/frame); do not compare that profile to the baseline as a pure runtime improvement. The paced benchmark uses monotonic deadlines and reads genuine frames from a WAV, not an OS microphone. One long stream supplies one start and stop observation. The independent short sessions provide start/stop percentiles; do not infer tail percentiles from one run.
+
 ## Acceptance scenario
 
 A speaker cancels dictation and starts again. A late final from the first recording must never affect the second draft.

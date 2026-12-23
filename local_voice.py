@@ -1,13 +1,14 @@
-"""Offline transcription. One fresh decoder per utterance."""
+"""Offline transcription of short clips or bounded, overlapping long-audio windows."""
 from __future__ import annotations
 
 import argparse
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from inspect import getattr_static
 import json
-import struct
 from pathlib import Path
+import struct
+import sys
 from typing import BinaryIO, Callable, Iterable, Literal, Protocol, Sequence
 import wave
 
@@ -92,8 +93,8 @@ MAX_WAV_CHUNKS = 1024
 _PCM_SUBTYPE = bytes.fromhex("0100000000001000800000aa00389b71")
 
 
-def _read_wav(fp: BinaryIO) -> bytes:
-    """Validate one bounded RIFF traversal, including chunks after the audio."""
+def _wav_info(fp: BinaryIO, *, resample: bool = False) -> tuple[int, int, int, int]:
+    """Validate even trailing chunks without materializing payloads. Return offset, size, Hz, channels."""
     end = fp.seek(0, 2)
     fp.seek(0)
     header = fp.read(12)
@@ -119,7 +120,10 @@ def _read_wav(fp: BinaryIO) -> bytes:
             if seen_fmt or len(fmt) < 16:
                 raise InvalidAudioError("Invalid WAV format chunk")
             tag, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", fmt)
-            if (channels, rate, byte_rate, align, bits) != (1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16):
+            if (not channels or not rate or bits != 16 or align != channels * 2
+                    or byte_rate != rate * align):
+                raise InvalidAudioError("Expected aligned 16-bit PCM")
+            if not resample and (channels, rate) != (1, SAMPLE_RATE):
                 raise InvalidAudioError("Expected mono 16 kHz signed 16-bit PCM WAV")
             if tag == 0xfffe:  # WAVE_FORMAT_EXTENSIBLE, PCM subtype only
                 if len(fmt) < 40 or fmt[24:] != _PCM_SUBTYPE:
@@ -133,15 +137,71 @@ def _read_wav(fp: BinaryIO) -> bytes:
         elif kind == b"data":
             if not seen_fmt or data is not None:
                 raise InvalidAudioError("Missing format or duplicate audio data")
-            if not 0 < size <= MAX_CLIP_BYTES or size % SAMPLE_WIDTH:
-                raise InvalidAudioError("Expected complete PCM samples up to five minutes")
-            data = fp.read(size)
-            if len(data) != size:
-                raise InvalidAudioError("Truncated recording")
+            if not size or size % align:
+                raise InvalidAudioError("Expected complete PCM frames")
+            data = fp.tell(), size, rate, channels
         fp.seek(following)
     if data is None:
         raise InvalidAudioError("Missing WAV data")
     return data
+
+
+def _read_wav(fp: BinaryIO) -> bytes:
+    offset, size, _, _ = _wav_info(fp)
+    if size > MAX_CLIP_BYTES:
+        raise InvalidAudioError("Expected complete PCM samples up to five minutes")
+    fp.seek(offset)
+    data = fp.read(size)
+    if len(data) != size:
+        raise InvalidAudioError("Truncated recording")
+    return data
+
+
+def _pcm_blocks(fp: BinaryIO, info: tuple[int, int, int, int], frames: int) -> Iterable[bytes]:
+    offset, remaining, rate, channels = info
+    fp.seek(offset)
+    frame_bytes = channels * SAMPLE_WIDTH
+    # Use integer phase across blocks; hold the last value to the right edge.
+    position = index = 0
+    previous = 0
+    output = bytearray()
+    while remaining:
+        count = min(remaining, frame_bytes * min(frames, max(1, 65536 // frame_bytes)))
+        block = fp.read(count)
+        if len(block) != count:
+            raise InvalidAudioError("Truncated recording")
+        remaining -= count
+        if (rate, channels) == (SAMPLE_RATE, 1):
+            yield block
+            continue
+        for samples in struct.iter_unpack(f"<{channels}h", block):
+            current = round(sum(samples) / channels)
+            while position <= index * SAMPLE_RATE:
+                distance = index * SAMPLE_RATE - position
+                sample = current + round((previous - current) * distance / SAMPLE_RATE)
+                output.extend(struct.pack("<h", sample))
+                position += rate
+                if len(output) == frames * 2:
+                    yield bytes(output)
+                    output.clear()
+            previous = current
+            index += 1
+    while position < index * SAMPLE_RATE:
+        output.extend(struct.pack("<h", previous))
+        position += rate
+        if len(output) == frames * 2:
+            yield bytes(output)
+            output.clear()
+    if output:
+        yield bytes(output)
+
+
+def iter_wav_pcm(path: str | Path, *, chunk_frames: int = 1600,
+                 resample: bool = False) -> Iterable[bytes]:
+    """Stream seekable PCM16 RIFF; opt in to channel averaging and linear resampling."""
+    _validate_positive_int(chunk_frames, "chunk_frames")
+    with open(path, "rb") as fp:
+        yield from _pcm_blocks(fp, _wav_info(fp, resample=resample), chunk_frames)
 
 
 def _pcm_buffer(chunk: bytes | bytearray | memoryview) -> bytes | memoryview:
@@ -581,6 +641,22 @@ class DecodeSession:
         self._unwind()
         return drained
 
+    def partial(self) -> str:
+        """Read a provisional hypothesis after drain, only for engines supporting mid-utterance hyp()."""
+        if self.closed or self._processing or not self._bytes_processed:
+            return ""
+        self._processing = True
+        try:
+            assert self._recognizer is not None
+            result = self._recognizer.hyp()
+            text = result.hypstr if result else ""
+        except BaseException as error:
+            self._processing = False
+            self._terminate("error", primary_error=error)
+            raise
+        self._unwind()
+        return "" if self.closed else text
+
     def finish(self) -> str:
         """Flush all complete samples; commit one end/hypothesis/release transition."""
         if self._outcome is not None:
@@ -629,12 +705,391 @@ def transcribe(path: str | Path, recognizer: Recognizer | None = None) -> str:
     return result.hypstr if result else ""
 
 
+@dataclass(frozen=True)
+class SampleRange:
+    """Half-open interval on the normalized 16 kHz timeline."""
+    start_sample: int
+    end_sample: int
+
+
+@dataclass(frozen=True)
+class AudioGap(SampleRange):
+    reason: str
+    retry_hint: str
+
+
+@dataclass(frozen=True)
+class TimedWord(SampleRange):
+    """Times relative to the analysis window on input; absolute on commit.
+
+    Include any leading whitespace in text. An optional event_id identifies one
+    acoustic occurrence across overlapping requests, not a lexical word type.
+    """
+    text: str
+    event_id: str | None = None
+
+
+class SegmentRecognizer(Protocol):
+    def recognize(self, pcm: bytes, *, initial_prompt: str) -> Iterable[TimedWord]: ...
+
+
+class PocketSphinxRecognizer:
+    """Reuse a local English decoder; its default frame clock is 100 Hz."""
+
+    def __init__(self, *, fast: bool = False) -> None:
+        from pocketsphinx import Decoder
+        # Narrower first-pass search only. Opt in: this can degrade accuracy.
+        options = dict(fwdflat=False, bestpath=False, maxhmmpf=500, maxwpf=5) if fast else {}
+        self.decoder = Decoder(samprate=SAMPLE_RATE, frate=100, **options)
+
+    def recognize(self, pcm: bytes, *, initial_prompt: str) -> Iterable[TimedWord]:
+        decoder = self.decoder
+        decoder.start_utt()
+        primary = None
+        try:
+            decoder.process_raw(pcm, False, True)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            _end_utt_safely(decoder, primary)
+        if decoder.hyp() is None:
+            return
+        for item in decoder.seg():
+            if item.word.startswith(("<", "[")):
+                continue
+            start = item.start_frame * 160
+            end = min(len(pcm) // 2, (item.end_frame + 1) * 160)
+            if start < end:
+                yield TimedWord(start, end, " " + item.word.split("(")[0])
+
+
+class FasterWhisperRecognizer:
+    """Optional CPU INT8 adapter. Only use already-installed models and tokenizers."""
+
+    def __init__(self, model: str = "base", *, language: str | None = None,
+                 cpu_threads: int = 4, use_prompt: bool = False) -> None:
+        from faster_whisper import WhisperModel
+        from faster_whisper.utils import download_model
+        _validate_positive_int(cpu_threads, "cpu_threads")
+        path = Path(model)
+        if not path.is_dir():
+            path = Path(download_model(model, local_files_only=True))
+        # Without this file some versions fall back to Tokenizer.from_pretrained.
+        if not (path / "tokenizer.json").is_file():
+            raise FileNotFoundError("Install the model's tokenizer.json locally")
+        self.model = WhisperModel(str(path), device="cpu", compute_type="int8",
+                                  cpu_threads=cpu_threads, local_files_only=True)
+        self.language = language
+        # Text feedback can amplify a hallucination across every later window.
+        # Acoustic overlap is always available; text carry is a separate opt-in.
+        self.use_prompt = use_prompt
+
+    def recognize(self, pcm: bytes, *, initial_prompt: str) -> Iterable[TimedWord]:
+        import numpy as np
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        segments, _ = self.model.transcribe(
+            samples, language=self.language,
+            initial_prompt=(initial_prompt or None) if self.use_prompt else None,
+            vad_filter=True, no_speech_threshold=0.6, word_timestamps=True,
+            condition_on_previous_text=False, beam_size=1, temperature=0.0,
+        )
+        for segment in segments:
+            for word in segment.words or ():
+                start = max(0, min(len(samples) - 1, round(word.start * SAMPLE_RATE)))
+                end = min(len(samples), max(start + 1, round(word.end * SAMPLE_RATE)))
+                yield TimedWord(start, end, word.word)
+
+
+def _quiet(pcm: bytes | bytearray) -> bool:
+    # A low peak gate on *new* audio, never on context reused from a prior turn.
+    if sys.byteorder == "little":
+        samples = memoryview(pcm).cast("h")
+        return max(samples, default=0) < 96 and min(samples, default=0) > -96
+    return all(abs(value) < 96 for value, in struct.iter_unpack("<h", pcm))
+
+
+class AudioSegmenter:
+    """Choose a recent 200 ms pause, or rotate at the hard analysis limit."""
+
+    def __init__(self, segment_seconds: float = 30, overlap_seconds: float = 1) -> None:
+        for value in (segment_seconds, overlap_seconds):
+            if (isinstance(value, bool) or not isinstance(value, (float, int))
+                    or not 0 <= value <= MAX_CLIP_SECONDS):
+                raise ValueError("Durations must be finite and between 0 and 300 seconds")
+        self.limit = round(segment_seconds * SAMPLE_RATE)
+        self.overlap = round(overlap_seconds * SAMPLE_RATE)
+        if not self.limit or 2 * self.overlap > self.limit:
+            raise ValueError("Use a positive segment and at most half a segment of overlap")
+
+    def split(self, pcm: bytearray) -> int:
+        """Return a non-overlapping commit size in samples; pcm excludes context."""
+        end = min(self.limit, len(pcm) // 2)
+        frame = SAMPLE_RATE // 50
+        quiet = 0
+        for pos in range(end, max(end * 3 // 4, end - 3 * SAMPLE_RATE), -frame):
+            if pos < frame:
+                break
+            quiet = quiet + 1 if _quiet(pcm[2 * (pos - frame):2 * pos]) else 0
+            if quiet == 10:
+                return pos + 4 * frame
+        return end
+
+
+@dataclass(frozen=True)
+class SegmentResult(SampleRange):
+    segment_index: int
+    text: str
+    words: tuple[TimedWord, ...]
+
+
+@dataclass(frozen=True)
+class LongAudioProgress:
+    state: Literal["recording", "completed", "recoverable", "failed", "cancelled"]
+    input_range: SampleRange
+    confirmed_range: SampleRange
+    pending_tail_range: SampleRange
+    segment_index: int
+    gaps: tuple[AudioGap, ...]
+    text: str
+    retry_from_sample: int
+    reason: str | None
+
+
+class LongAudioSession:
+    """Single-owner synchronous PCM16 stream. No logging, disk spool or network.
+
+    Check the byte count returned by feed. After a transient failure resume()
+    retries buffered audio; re-offer only the unconsumed suffix. A new session
+    instead needs source replay from retry_from_sample. Use collect_text=False
+    with an on_segment sink to bound even transcript memory.
+    """
+
+    def __init__(self, recognizer: SegmentRecognizer | None = None, *,
+                 segment_seconds: float = 30, overlap_seconds: float = 1,
+                 on_segment: Callable[[SegmentResult], None] | None = None,
+                 collect_text: bool = True) -> None:
+        self.segmenter = AudioSegmenter(segment_seconds, overlap_seconds)
+        self._recognizer = recognizer if recognizer is not None else PocketSphinxRecognizer()
+        self._on_segment = on_segment
+        self._parts = [] if collect_text else None
+        self._pending = bytearray()
+        self._context = b""
+        self._prompt = ""
+        self._ids: set[str] = set()
+        self._confirmed = self._offered = self._index = 0
+        self._state = "recording"
+        self._reason = None
+        self._busy = False
+
+    def progress(self) -> LongAudioProgress:
+        end = self._offered // 2
+        tail = SampleRange(self._confirmed, end)
+        gaps = ()
+        if self._reason is not None and self._confirmed < end:
+            hint = ("Resume and resend unconsumed bytes, or replay from retry_from_sample"
+                    if self._state == "recoverable"
+                    else "Start a fresh session and replay from retry_from_sample")
+            gaps = (AudioGap(self._confirmed, end, self._reason, hint),)
+        return LongAudioProgress(self._state, SampleRange(0, end), SampleRange(0, self._confirmed),
+                                 tail, self._index, gaps, " ".join(self._parts or ()),
+                                 self._confirmed, self._reason)
+
+    def _end(self, state: str, reason: str | None = None) -> None:
+        self._state, self._reason = state, reason
+        self._pending.clear()
+        self._context = b""
+        self._prompt = ""
+        self._ids.clear()
+        self._recognizer = self._on_segment = None
+        if state == "cancelled":
+            self._parts = None
+
+    def interrupt(self, reason: str, *, recoverable: bool = True) -> LongAudioProgress:
+        """Host signal. Pause the source during downtime; never invent missing samples."""
+        if self._state in ("recording", "recoverable"):
+            if recoverable:
+                self._state, self._reason = "recoverable", reason
+            else:
+                self._end("failed", reason)
+        return self.progress()
+
+    def _words(self, pcm: bytes) -> tuple[TimedWord, ...]:
+        origin = self._confirmed - len(self._context) // 2
+        ids = set()
+        words = []
+        for word in self._recognizer.recognize(pcm, initial_prompt=self._prompt):
+            if (not isinstance(word, TimedWord) or type(word.start_sample) is not int
+                    or type(word.end_sample) is not int or not isinstance(word.text, str)
+                    or not 0 <= word.start_sample < word.end_sample <= len(pcm) // 2
+                    or (word.event_id is not None and not isinstance(word.event_id, str))):
+                raise ValueError("Invalid timed recognition result")
+            # The word's right edge owns the commit. Never de-duplicate by text.
+            start, end = origin + word.start_sample, origin + word.end_sample
+            if end <= self._confirmed:
+                continue
+            if word.event_id is not None:
+                if word.event_id in self._ids or word.event_id in ids:
+                    continue
+                ids.add(word.event_id)
+            words.append(replace(word, start_sample=max(self._confirmed, start), end_sample=end))
+        return tuple(sorted(words, key=lambda word: word.start_sample))
+
+    def _commit(self, size: int) -> None:
+        start = self._confirmed
+        new = bytes(self._pending[:size * 2])
+        pcm = self._context + new
+        self._busy = True
+        try:
+            try:
+                words = () if _quiet(new) else self._words(pcm)
+            except Exception as error:
+                if self._state == "recording":
+                    self.interrupt(type(error).__name__, recoverable=isinstance(
+                        error, (ConnectionError, TimeoutError)))
+                return
+            if self._state != "recording":  # Reentrant cancellation wins over late results.
+                return
+            text = "".join(word.text for word in words).strip()
+            result = SegmentResult(start, start + size, self._index, text, words)
+            if self._on_segment is not None:
+                self._on_segment(result)
+            if self._state != "recording":
+                return
+            if self._parts is not None and text:
+                self._parts.append(text)
+            self._prompt = text[-160:]
+            overlap = self.segmenter.overlap
+            self._context = pcm[-2 * overlap:] if overlap else b""
+            self._ids = {word.event_id for word in words if word.event_id is not None}
+            del self._pending[:size * 2]
+            self._confirmed += size
+            self._index += 1
+        except BaseException:
+            if self._state == "recording":
+                self._end("failed", "interrupted")
+            raise
+        finally:
+            self._busy = False
+
+    def _full(self) -> bool:
+        return len(self._context) + len(self._pending) == self.segmenter.limit * 2
+
+    def feed(self, pcm: bytes | bytearray | memoryview) -> int:
+        """Return bytes consumed. Stop on a short return, or on a non-recording state.
+
+        While paused, at most one outstanding suffix may be offered: the host
+        must retain it and any subsequent capture until ready to replay.
+        """
+        if self._busy or self._state not in ("recording", "recoverable"):
+            return 0
+        try:
+            source = memoryview(_pcm_buffer(pcm)).cast("B")
+        except (ValueError, BufferError, TypeError) as error:
+            self._end("failed", "invalid-pcm")
+            raise InvalidAudioError("Expected contiguous PCM bytes") from error
+        self._offered = max(self._offered, 2 * self._confirmed + len(self._pending) + len(source))
+        if self._state == "recoverable":
+            return 0
+        pos = 0
+        while pos < len(source) and self._state == "recording":
+            room = 2 * self.segmenter.limit - len(self._context) - len(self._pending)
+            take = min(room, len(source) - pos)
+            self._pending.extend(source[pos:pos + take])
+            pos += take
+            if self._full():
+                self._commit(self.segmenter.split(self._pending))
+        return pos
+
+    def resume(self) -> LongAudioProgress:
+        if self._state == "recoverable" and not self._busy:
+            self._state, self._reason = "recording", None
+            if self._full():
+                self._commit(self.segmenter.split(self._pending))
+        return self.progress()
+
+    def finish(self) -> LongAudioProgress:
+        """Wait for the last commit. Never turn a failed/paused stream into success."""
+        if self._state == "recording" and not self._busy:
+            if self._offered > self._confirmed * 2 + len(self._pending):
+                return self.interrupt("missing-input")
+            if len(self._pending) % 2:
+                self._end("failed", "incomplete-sample")
+            elif self._pending:
+                self._commit(len(self._pending) // 2)
+            if self._state == "recording":
+                self._end("completed")
+        return self.progress()
+
+    def cancel(self) -> LongAudioProgress:
+        if self._state in ("recording", "recoverable"):
+            self._end("cancelled", "cancelled")
+        return self.progress()
+
+    def close(self) -> None:
+        self.cancel()
+        self._parts = None
+
+
+def transcribe_long_audio(path: str | Path, recognizer: SegmentRecognizer | None = None, *,
+                          segment_seconds: float = 30, overlap_seconds: float = 1,
+                          resample: bool = False, collect_text: bool = True,
+                          on_segment: Callable[[SegmentResult], None] | None = None) -> LongAudioProgress:
+    """Validate first. On engine failure report the entire unread file tail too."""
+    with open(path, "rb") as fp:
+        info = _wav_info(fp, resample=resample)
+        _, size, rate, channels = info
+        frames = size // (2 * channels)
+        session = LongAudioSession(recognizer, segment_seconds=segment_seconds,
+                                   overlap_seconds=overlap_seconds, on_segment=on_segment,
+                                   collect_text=collect_text)
+        session._offered = 2 * ((frames * SAMPLE_RATE + rate - 1) // rate)
+        try:
+            blocks = iter(_pcm_blocks(fp, info, 1600))
+            while session._state == "recording":
+                try:
+                    block = next(blocks, None)
+                except (OSError, InvalidAudioError) as error:
+                    return session.interrupt(type(error).__name__, recoverable=False)
+                if block is None:
+                    break
+                session.feed(block)
+            return session.finish()
+        finally:
+            session.close()
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wav", type=Path)
+    parser.add_argument("--long", action="store_true", help="enable bounded segment rotation")
+    parser.add_argument("--segment-seconds", type=float, default=30)
+    parser.add_argument("--overlap-seconds", type=float, default=1)
+    parser.add_argument("--recognizer", choices=("pocketsphinx", "faster-whisper"), default="pocketsphinx")
+    parser.add_argument("--model", default="base", help="local faster-whisper directory or cache name")
+    parser.add_argument("--language", help="language code, e.g. zh or en (Whisper: auto if omitted)")
+    parser.add_argument("--resample", action="store_true", help="downmix and linearly resample PCM16")
+    parser.add_argument("--json", action="store_true", help="include progress in long-mode output")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps({"text": transcribe(args.wav)}, ensure_ascii=False))
+        if not args.long:
+            if args.recognizer != "pocketsphinx" or args.resample or args.language not in (None, "en"):
+                parser.error("Use --long for alternate models or formats")
+            print(json.dumps({"text": transcribe(args.wav)}, ensure_ascii=False))
+            return
+        engine = None
+        if args.recognizer == "faster-whisper":
+            engine = FasterWhisperRecognizer(args.model, language=args.language)
+        elif args.language not in (None, "en"):
+            parser.error("The bundled PocketSphinx model supports English only")
+        result = transcribe_long_audio(args.wav, engine, segment_seconds=args.segment_seconds,
+                                       overlap_seconds=args.overlap_seconds, resample=args.resample)
+        if args.json:
+            print(json.dumps(asdict(result), ensure_ascii=False))
+        if result.state != "completed":
+            parser.error(f"Incomplete transcription: {result.reason}; retry at sample {result.retry_from_sample}")
+        if not args.json:
+            print(result.text)
     except (ValueError, OSError, EOFError, wave.Error) as error:
         parser.error(str(error) or "Invalid WAV")
     except ImportError as error:
