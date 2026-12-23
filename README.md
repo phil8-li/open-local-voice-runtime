@@ -59,6 +59,8 @@ assert counts["samples"] == result.input_range.end_sample
 
 Tested on a shared Linux x86-64 AMD EPYC 7B13 host (64 logical CPUs, 32 cores, about 118 GiB RAM). A no-model sink covered up to **120 minutes** (115,200,000 samples), including the last sample, with incremental Python peak allocations of 2.98 MB at five minutes and 3.01 MB at two hours. The indexed Node session committed 7,200 one-second finals. Those are **transport** checks.
 
+The **longest real ASR files tested were also 120 minutes**, with 30 s windows and 1 s overlap. First-pass PocketSphinx (`fast=True`, English) took 794 s, real-time factor 0.110, 77.8% word error. Whisper `base` (CPU INT8, four threads, trilingual playlist) took 625 s, real-time factor 0.087, 32.2% English word error, 64.1% Mandarin character error and 64.5% mixed error. Both committed every sample exactly once, but **neither got the final phrase exactly right**. These are file measurements, not continuous microphone results. On a separate five-minute 1× WAV replay default PocketSphinx took 20–36 s to finalize; first-pass search took 14–20 ms but had higher word error.
+
 On 300 isolated synthetic utterances, 100 per language class, faster-whisper 1.2.1 multilingual `base` CPU INT8 produced 4.46% English WER, 36.69% Mandarin CER and 47.09% mixed MER. PocketSphinx 5.1.1 produced 58.24% English WER. These are raw recognizer outputs on synthetic voices, not human dictation or microphone results. Names, numbers and final phrases still require review. See the [long recording measurements and limitations](docs/HANDOFF.md#long-recordings) and [reproduction commands](docs/TESTING.md#long-audio).
 
 ## Python API

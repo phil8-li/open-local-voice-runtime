@@ -30,6 +30,44 @@ The five-minute guard still applies to `transcribe()` and the default `DecodeSes
 
 **Five-minute control:** One-shot English WER was 63.59% (RTF 0.219, peak 243,260 KiB) vs 64.83% segmented default (0.572, 150,408 KiB) and 70.69% segmented fast (0.154, 143,392 KiB). Those WERs use the whole recording, not per-utterance timestamp attribution. On a trilingual recording, Whisper base auto with previous-text feedback repeated errors across windows (184.59% CER, 168.38% MER); removing feedback gave 66.23% and 56.36%. A 1.1 repetition penalty made the latter scores worse (75.08% and 69.07%). Default to acoustic overlap only. Whisper small on the same recording improved CER/MER to 40.00%/22.68% but worsened English WER from 34.97% to 72.13% and RTF from 0.117 to 0.347. The base and small comparison used four threads, VAD, beam 1; no language-specific routing by reference labels.
 
+**Language-specific comparison, 300 s each:** Whisper base with four threads gave 4.26% WER on English (`en`), 41.14% CER on Mandarin (`zh`) and 50.13% MER on mixed speech (auto), RTF 0.058/0.099/0.109 respectively. These dedicated playlists differ from the trilingual playlist. All three committed exactly 4,800,000 samples. Specifying a known language is useful; do not assume detection works equally well when the dominant language changes.
+
+### Real file runs through 120 minutes
+
+Both profiles below covered the entire input once in all ten runs: zero missing samples, duplicate commits, overlapping commits or missing tails. PocketSphinx fast (PS) used the English series; multilingual Whisper base used a different trilingual series, auto language, four CPU threads, INT8 and VAD. These are not matched accuracy comparisons. Both used 30 s windows including 1 s acoustic context. RTF = total file wall time / duration; MiB = process peak RSS including scoring client and manifest. Errors are raw, micro-averaged per attributed utterance. Tail Δ is one final phrase's WER (PS) or MER (Whisper) minus its standalone score, in percentage points. A zero delta does **not** mean no errors.
+
+| Seconds | PS fast RTF / MiB | EN WER | Tail Δ pp | Whisper base RTF / MiB | WER / CER / MER | Tail Δ pp |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 119 | 0.108 / 135.2 | 66.1% | +20.0 | 0.111 / 407.8 | 43.1% / 52.9% / 60.9% | -28.6 |
+| 120 | 0.153 / 137.5 | 66.1% | 0.0 | 0.130 / 402.4 | 43.1% / 52.9% / 54.8% | -28.6 |
+| 121 | 0.173 / 133.8 | 65.6% | 0.0 | 0.102 / 403.2 | 43.1% / 52.9% / 56.7% | 0.0 |
+| 299 | 0.161 / 139.3 | 71.0% | 0.0 | 0.103 / 419.9 | 42.1% / 56.7% / 56.7% | +85.7 |
+| 300 | 0.154 / 140.0 | 71.0% | 0.0 | 0.117 / 419.7 | 35.0% / 66.2% / 56.4% | +42.9 |
+| 301 | 0.197 / 137.2 | 70.9% | 0.0 | 0.103 / 420.9 | 38.3% / 56.7% / 58.3% | +85.7 |
+| 600 | 0.176 / 140.9 | 76.9% | 0.0 | 0.120 / 426.9 | 28.6% / 62.5% / 55.0% | -28.6 |
+| 1,800 | 0.133 / 141.1 | 78.1% | +40.0 | 0.122 / 448.7 | 30.0% / 60.8% / 67.0% | +42.9 |
+| 3,600 | 0.137 / 141.8 | 77.8% | -40.0 | 0.112 / 452.4 | 34.9% / 63.2% / 65.6% | 0.0 |
+| 7,200 | 0.110 / 141.0 | 77.8% | 0.0 | 0.087 / 454.5 | 32.2% / 64.1% / 64.5% | -28.6 |
+
+At 7,200 s, the 115,200,000 samples spanned 259 PS / 258 Whisper commits. PS took 794.0 s (0.7 s model construction, 0.3 s read, 788.9 s inference, 4.0 s other); Whisper took 624.6 s (1.1 s construction, 0.3 s read, 619.3 s inference, 3.9 s other). PS WER by third was 78.4/77.6/77.3%, 76.4% within ±5 s of actual seams. Whisper WER by third was 33.4/30.6/32.7%, CER 59.5/68.0/64.7%, MER 68.0/60.5/65.2%; near seams these were 37.2/67.4/76.8%. Exact noun/number recall was 23.5/0% PS and 26.1/65.7% Whisper. Final-phrase errors remained at 20.0% PS and 14.3% Whisper. The 0.25 file RTF target held for these profiles, but not default PS, and the 98% entity and ≤+2 pp tail drift targets did **not** hold across conditions.
+
+### Paced streaming is a different measurement
+
+PocketSphinx `DecodeSession` received a genuine 300 s English WAV at 1× monotonic deadlines, including silence; a decoder probe observed changed partials before finalization. Each stream processed 9,600,000 bytes without dropped chunks. The two frame sizes yielded 11,825 and 2,427 speech-frame lag samples respectively. Lag is the age of the most recent changed partial's lexical end, not a guarantee that the words are correct. It can exceed 32 s on return from silence. A WAV can hold backlog and replay; a live capture device may not.
+
+| Search, frame | First partial | Lag p95 | Scheduled stop to final | Whole WER |
+| --- | ---: | ---: | ---: | ---: |
+| Default, 20 ms | 367 ms | 711 ms | 19.882 s | 63.41% |
+| Default, 100 ms | 442 ms | 718 ms | 19.755 s | 63.59% |
+| Fast, 20 ms | 342 ms | 653 ms | 0.014 s | 73.71% |
+| Fast, 100 ms | 411 ms | 626 ms | 0.020 s | 72.65% |
+
+Each row has **one** start and stop. An earlier default run under heavier contention took 35.208/35.543 s to finalize; neither default run met the 1 s target. Fast first-pass search traded about 9–10 WER percentage points for latency. In 100 independent warm short sessions per profile, first-partial/stop p95 was 459/985 ms (default) and 342/34 ms (fast). Separately, 100 consecutive unpaced start/cancel cycles per profile left no open WAV tracks, retained decoder objects or buffered audio. The synchronous 30 s `LongAudioSession` comparison had no incremental partials and stopped in 11.278 s default or 1.635 s fast; do not present it as the low-latency path.
+
+### Verification notes
+
+All original offline and paced runs began before the subsequent reentrant sink fix (`8bc4f02`). The acoustic benchmark sinks never interrupted from inside a callback. The fix stages the cursor before callback delivery, so a synchronous pause cannot duplicate the segment. Afterward all seven injected faults and 119 s controls for both first-pass English PocketSphinx and trilingual Whisper were repeated; coverage, detailed scores and tail matched the earlier controls. Python tests cover both full and short final reentrancy. Tests also verify cancellation and rollback on sink failure. The legacy `DecodeSession` pacing path did not use this callback.
+
 ### Prior verification record
 
 Implementation `09bd037` compared to `f3bc3ce` on Linux x86_64, Node 24.23.0, npm 11.21.3, TypeScript 5.9.3, Python 3.13.18. No new runtime dependencies.

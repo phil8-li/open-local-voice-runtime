@@ -57,6 +57,11 @@ for lang in en zh mixed; do
   python bench_long_audio.py --backend faster-whisper --threads 2 --clips-language "$lang" "$corpus/clips.json"
 done
 python bench_long_audio.py --backend pocketsphinx --clips-language en "$corpus/clips.json"
+# Dedicated languages and the additional model comparison, if installed.
+for series in en zh mixed; do
+  python bench_long_audio.py --backend faster-whisper --threads 4 "$corpus/$series-300.json"
+done
+python bench_long_audio.py --backend faster-whisper --threads 4 --model small "$corpus/tri-300.json"
 python bench_realtime.py "$corpus/en-300.wav"
 python bench_realtime.py --fast "$corpus/en-300.wav"
 ```
