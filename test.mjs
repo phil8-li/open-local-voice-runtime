@@ -1882,6 +1882,15 @@ test("a host restores a session from the commits it stored", () => {
 
 test("finals join like the Python runtime", () => {
   assert.equal(joinTranscript(["我们明天", "再讨论", "", "open source", "项目。", "ok"]), "我们明天再讨论 open source 项目。 ok")
+  // Every character, at the end and at the start of a part. Some engines fail only above U+FFFF.
+  const wide = [[0x3000, 0x30ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xf900, 0xfaff], [0xff00, 0xffef], [0x20000, 0x3ffff]]
+  for (let point = 1; point < 0x40100; point++) {
+    if (point >= 0xd800 && point < 0xe000) continue
+    const char = String.fromCodePoint(point)
+    const space = wide.some(([low, high]) => point >= low && point <= high) ? "" : " "
+    if (joinTranscript(["我" + char, "我"]) !== "我" + char + space + "我") assert.fail(`end ${point.toString(16)}`)
+    if (joinTranscript(["我", char + "我"]) !== "我" + space + char + "我") assert.fail(`start ${point.toString(16)}`)
+  }
   const alphabet = [..."aZ9 .。，！　のカー我们㐀龥豈Ａ￥𠀀𫝀한글éя😀\u2fff\u3100\u33ff\u4dc0\ua000\ufb00\ufff0"]
   const pick = lehmer(7)
   const joined = Array.from({ length: 500 }, () => joinTranscript(Array.from({ length: pick(6) }, () =>

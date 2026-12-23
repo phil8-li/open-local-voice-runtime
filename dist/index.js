@@ -482,10 +482,8 @@ function isOffset(value) {
 }
 const MAX_LISTED_GAPS = 1000;
 // Scripts written without spaces between words. Hangul is excluded.
-const CJK = "[\\u3000-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef\\u{20000}-\\u{3ffff}]";
-const STARTS_CJK = new RegExp(`^${CJK}`, "u");
-const ENDS_CJK = new RegExp(`${CJK}$`, "u");
-// Never reads the text so far, so long recordings stay linear.
+const STARTS_CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
+// Never reads the text so far: that is quadratic.
 function transcriptJoiner() {
     let text = "";
     let cjk = false;
@@ -496,7 +494,8 @@ function transcriptJoiner() {
             if (text && !(cjk && STARTS_CJK.test(part)))
                 text += " ";
             text += part;
-            cjk = ENDS_CJK.test(part);
+            // V8 14.6 misses astral characters before `$`.
+            cjk = STARTS_CJK.test(part.slice(part.codePointAt(part.length - 2) > 0xffff ? -2 : -1));
         },
         text: () => text,
     };
@@ -526,7 +525,7 @@ function longAudioWords(raw) {
 /** Copy the valid optional fields. A bad one is left out and never costs the host a final. */
 function addExtras(raw, segment) {
     if (Object.keys(raw).length <= 8)
-        return; // Only the required fields.
+        return;
     const kind = safeField(raw, "kind");
     const reason = safeField(raw, "reason");
     const stableText = safeField(raw, "stableText");
@@ -535,7 +534,7 @@ function addExtras(raw, segment) {
     if (kind === "speech" || kind === "silence")
         segment.kind = kind;
     else if (kind === "gap" && segment.isFinal && !segment.text && isId(reason)) {
-        segment.kind = kind; // A host can replay the commits it stored.
+        segment.kind = kind;
         segment.reason = reason;
     }
     if (typeof stableText === "string" && segment.text.startsWith(stableText))
@@ -710,13 +709,13 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             return { status: "accepted", commits: [] };
         }
         if (event.type === "end") {
-            input = Math.max(input, event.endSample); // Unreported audio stays visible.
+            input = Math.max(input, event.endSample);
             if (event.state === "completed")
                 complete(true);
             else if (event.state === "cancelled")
                 cancel();
             else
-                interrupt("producer-failed", "Record again, or replay the audio you kept in a new recording", false);
+                interrupt("producer-failed", "Replay the audio you kept in a new recording", false);
             return { status: "accepted", commits: [] };
         }
         if (status !== "recording")
