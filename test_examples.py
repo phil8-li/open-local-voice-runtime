@@ -686,6 +686,16 @@ class LiveExampleTests(unittest.TestCase):
 
 
 class ExampleHygieneTests(unittest.TestCase):
+    def test_workflow_commands_are_valid_yaml(self) -> None:
+        """An unquoted `: ` or ` #` breaks the whole file, and then no job runs."""
+        workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+        self.assertEqual([path.name for path in workflows], ["pages.yml", "test.yml"])
+        for path in workflows:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                command = line.partition("- run: ")[2]
+                if command and command[0] not in "\"'|":
+                    self.assertNotRegex(command, r":(\s|$)|\s#", f"{path.name}:{number}")
+
     def test_python_310_syntax_executable_package_imports_and_zero_personal_paths(self) -> None:
         example_files = sorted(
             path for path in EXAMPLES_DIR.iterdir() if path.is_file() and path.suffix in (".py", ".mjs")
