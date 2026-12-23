@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Open Local Voice Runtime — Offline WAV/PCM decoder &amp; isolated voice sessions</title>
+    <meta name="description" content="Open Local Voice Runtime by Haoyang (Phil) Li: MIT offline Python WAV/PCM decoder, zero-dependency TypeScript recording-isolated voice sessions, and WER/CER evaluator.">
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+    <meta name="color-scheme" content="dark light">
+    <meta name="theme-color" content="#0c0a09">
+    <link rel="canonical" href="https://phil8-li.github.io/open-local-voice-runtime/">
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+    <link rel="alternate" type="text/markdown" href="./index.md" title="Open Local Voice Runtime (Markdown)">
+    <link rel="alternate" type="text/plain" href="./llms.txt" title="Open Local Voice Runtime (llms.txt)">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Open Local Voice Runtime">
+    <meta property="og:title" content="Open Local Voice Runtime — Offline WAV/PCM decoder &amp; isolated voice sessions">
+    <meta property="og:description" content="Open Local Voice Runtime by Haoyang (Phil) Li: MIT offline Python WAV/PCM decoder, zero-dependency TypeScript recording-isolated voice sessions, and WER/CER evaluator.">
+    <meta property="og:url" content="https://phil8-li.github.io/open-local-voice-runtime/">
+    <meta property="og:image" content="https://phil8-li.github.io/open-local-voice-runtime/og.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Open Local Voice Runtime landing page showing the live recording-isolation console dropping a late final from a cancelled recording.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Open Local Voice Runtime — Offline WAV/PCM decoder &amp; isolated voice sessions">
+    <meta name="twitter:description" content="Open Local Voice Runtime by Haoyang (Phil) Li: MIT offline Python WAV/PCM decoder, zero-dependency TypeScript recording-isolated voice sessions, and WER/CER evaluator.">
+    <meta name="twitter:image" content="https://phil8-li.github.io/open-local-voice-runtime/og.jpg">
+    <meta name="twitter:image:alt" content="Open Local Voice Runtime landing page showing the live recording-isolation console dropping a late final from a cancelled recording.">
+    <link rel="preload" href="./fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="./fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <script>
+      (function () {
+        var root = document.documentElement;
+        root.classList.add("js-ready");
+        try {
+          var saved = localStorage.getItem("olvr-theme");
+          if (saved === "light") {
+            root.setAttribute("data-theme", "light");
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute("content", "#faf9f7");
+          }
+        } catch (e) {}
+        if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+        if (!location.hash) window.scrollTo(0, 0);
+        setTimeout(function () { root.classList.add("hero-ready"); }, 1200);
+      })();
+    </script>
+    <link rel="stylesheet" href="./styles.css">
+    <!-- AEO:JSONLD:START -->
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://phil8-li.github.io/open-local-voice-runtime/#author","name":"Haoyang (Phil) Li","alternateName":"phil8-li","url":"https://github.com/phil8-li","sameAs":["https://github.com/phil8-li"]},{"@type":"WebSite","@id":"https://phil8-li.github.io/open-local-voice-runtime/#website","url":"https://phil8-li.github.io/open-local-voice-runtime/","name":"Open Local Voice Runtime","inLanguage":"en","publisher":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"}},{"@type":"SoftwareApplication","@id":"https://phil8-li.github.io/open-local-voice-runtime/#software","name":"Open Local Voice Runtime","alternateName":["@phil8-li/open-local-voice-runtime","open-local-voice-runtime"],"description":"Open Local Voice Runtime by Haoyang (Phil) Li: MIT offline Python WAV/PCM decoder, zero-dependency TypeScript recording-isolated voice sessions, and WER/CER evaluator.","disambiguatingDescription":"MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).","applicationCategory":"DeveloperApplication","applicationSubCategory":"Offline speech-to-text runtime and voice session state machine","operatingSystem":"Linux, macOS, Windows, Web (TypeScript ESM)","softwareRequirements":"Python 3.10+ (for local_voice.py) and/or Node.js 24+ (for TypeScript ESM runtime)","softwareVersion":"0.1.0","programmingLanguage":["Python","TypeScript","JavaScript"],"runtimePlatform":["Python 3.10+","Node.js 24+","Web browser (ESM)"],"license":"https://opensource.org/licenses/MIT","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://phil8-li.github.io/open-local-voice-runtime/","downloadUrl":"https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e","codeRepository":"https://github.com/phil8-li/open-local-voice-runtime","featureList":["Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)","Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption","Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines","Zero-dependency TypeScript ESM wire-event parser (parseVoiceStreamEvent) enforcing 65,536-byte wire JSON limits, 32,768-byte text bounds, and own-data-property snapshots","Monotonic transcript revision reducer (createVoiceStreamTranscriptReducer) that replaces provisional previews, permanently locks finals, and drops stale or duplicate revisions","Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) guaranteeing late finals from cancelled recording A never contaminate recording B","Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()","Exact-once teardown contract running onReleaseDevice() before onTerminal() across completion, cancel, revoke, and error without masking primary exceptions","Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation"],"author":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"publisher":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"sameAs":["https://github.com/phil8-li/open-local-voice-runtime"],"dateModified":"2026-12-22"},{"@type":"WebPage","@id":"https://phil8-li.github.io/open-local-voice-runtime/#webpage","url":"https://phil8-li.github.io/open-local-voice-runtime/","name":"Open Local Voice Runtime — Offline WAV/PCM decoder & isolated voice sessions","description":"Open Local Voice Runtime by Haoyang (Phil) Li: MIT offline Python WAV/PCM decoder, zero-dependency TypeScript recording-isolated voice sessions, and WER/CER evaluator.","isPartOf":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#website"},"about":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#software"},"inLanguage":"en","dateModified":"2026-12-22"}]}</script>
+    <!-- AEO:JSONLD:END -->
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <svg class="sprite" aria-hidden="true" focusable="false">
+      <symbol id="icon-mark" viewBox="0 0 32 32">
+        <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.4"/>
+        <path d="M8 13v6M12 9.5v13M16 6.5v19M20 10.5v11M24 13.5v5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="icon-github" viewBox="0 0 24 24">
+        <path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.36 9.36 0 0 1 12 6.94c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/>
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 16 16">
+        <rect x="5.5" y="5.5" width="8" height="8" rx="1.75" fill="none" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 16 16">
+        <path d="M3.25 8.5 6.5 11.75 12.75 4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-arrow" viewBox="0 0 16 16">
+        <path d="M3.5 8h9M8.75 4.25 12.5 8l-3.75 3.75" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-sun" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="icon-moon" viewBox="0 0 16 16">
+        <path d="M12.8 9.9A5.25 5.25 0 0 1 6.1 3.2a5.5 5.5 0 1 0 6.7 6.7Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-pause" viewBox="0 0 16 16">
+        <path d="M5.5 3.5v9M10.5 3.5v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="icon-play" viewBox="0 0 16 16">
+        <path d="M5 3.5 12.5 8 5 12.5V3.5Z" fill="currentColor"/>
+      </symbol>
+    </svg>
+
+    <header class="nav" id="site-nav" data-visible="false" inert>
+      <div class="nav-inner">
+        <a class="nav-brand" href="#top" id="nav-home">
+          <svg width="24" height="24" aria-hidden="true"><use href="#icon-mark"/></svg>
+          <span class="nav-brand-name">Open Local Voice Runtime</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#demo">Live lab</a>
+          <a href="#facts">Specs</a>
+          <a href="#start">Get started</a>
+        </nav>
+        <div class="nav-actions">
+          <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme" aria-pressed="false">
+            <svg class="ic-sun" width="16" height="16" aria-hidden="true"><use href="#icon-sun"/></svg>
+            <svg class="ic-moon" width="16" height="16" aria-hidden="true"><use href="#icon-moon"/></svg>
+          </button>
+          <a class="btn btn-secondary btn-sm nav-gh" href="https://github.com/phil8-li/open-local-voice-runtime" target="_blank" rel="noopener">
+            <svg width="16" height="16" aria-hidden="true"><use href="#icon-github"/></svg>
+            <span class="nav-gh-label">GitHub</span>
+          </a>
+          <a class="btn btn-primary btn-sm nav-cta" href="#demo">
+            <span class="cta-full">Try live lab</span>
+            <span class="cta-short" aria-hidden="true">Lab</span>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <div class="shader-host hero-shader" id="hero-shader" data-shader-host aria-hidden="true"></div>
+        <div class="hero-inner">
+          <div class="hero-copy" data-act="1">
+            <h1 id="hero-title">
+              <span class="brand-word">Open Local Voice Runtime</span> for<br class="br-lg">
+              <button type="button" class="token" id="hero-token" aria-describedby="token-hint">
+                <span class="token-label" id="hero-token-label">local dictation</span>
+              </button>
+              without drift
+            </h1>
+            <span class="visually-hidden" id="token-hint">Activate to cycle featured runtime capability.</span>
+            <p class="hero-sub">
+              An MIT-licensed offline speech-to-text runtime by Haoyang (Phil) Li (phil8-li) combining Python WAV/PCM decoding with recording-isolated TypeScript transcript sessions so a late final from a cancelled recording never alters the next draft.
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="#demo">Try the live lab</a>
+              <a class="btn btn-secondary" href="#start">Get started</a>
+              <a class="btn btn-ghost" href="https://github.com/phil8-li/open-local-voice-runtime" target="_blank" rel="noopener">
+                <svg width="16" height="16" aria-hidden="true"><use href="#icon-github"/></svg>
+                GitHub
+              </a>
+            </div>
+          </div>
+
+          <div class="hero-stage" data-act="2">
+            <div class="hero-console" id="hero-console">
+              <div class="hc-bar">
+                <div class="hc-meta">
+                  <span class="hc-rec-tag" id="hc-rec-tag">
+                    <span class="hc-rec-dot" aria-hidden="true"></span>
+                    <span id="hc-rec-id">rec-B</span>
+                  </span>
+                  <span class="hc-title">Recording Isolation Monitor</span>
+                  <span class="hc-verdict" id="hc-verdict">0 cross-talk</span>
+                </div>
+                <div class="hc-controls">
+                  <button type="button" class="btn btn-secondary btn-xs" id="hc-btn-stream">Stream rev</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="hc-btn-switch">Cancel &rarr; New Rec</button>
+                  <button type="button" class="btn btn-accent btn-xs" id="hc-btn-late">Fire late Rec-A final</button>
+                </div>
+              </div>
+
+              <div class="hc-body">
+                <div class="hc-draft-box">
+                  <span class="hc-kicker">Active draft (powered by ./dist/index.js)</span>
+                  <div class="hc-transcript" id="hc-transcript">
+                    <span>Go forward ten meters.</span>
+                  </div>
+                  <div class="hc-vu-strip" id="hc-vu-strip" aria-hidden="true">
+                    <span class="hc-vu-bar" style="height:28%"></span>
+                    <span class="hc-vu-bar" style="height:52%"></span>
+                    <span class="hc-vu-bar" style="height:76%"></span>
+                    <span class="hc-vu-bar" style="height:44%"></span>
+                    <span class="hc-vu-bar" style="height:88%"></span>
+                    <span class="hc-vu-bar" style="height:64%"></span>
+                    <span class="hc-vu-bar" style="height:36%"></span>
+                    <span class="hc-vu-bar" style="height:72%"></span>
+                    <span class="hc-vu-bar" style="height:58%"></span>
+                    <span class="hc-vu-bar" style="height:30%"></span>
+                    <span class="hc-vu-bar" style="height:82%"></span>
+                    <span class="hc-vu-bar" style="height:48%"></span>
+                    <span class="hc-vu-bar" style="height:68%"></span>
+                    <span class="hc-vu-bar" style="height:26%"></span>
+                    <span class="hc-vu-bar" style="height:54%"></span>
+                    <span class="hc-vu-bar" style="height:38%"></span>
+                  </div>
+                </div>
+
+                <div class="hc-ledger">
+                  <span class="hc-kicker">Router stats (text-free)</span>
+                  <dl class="hc-metrics">
+                    <div class="hc-metric">
+                      <dt>Active</dt>
+                      <dd id="hc-stat-active">1</dd>
+                    </div>
+                    <div class="hc-metric">
+                      <dt>Routed</dt>
+                      <dd id="hc-stat-routed">3</dd>
+                    </div>
+                    <div class="hc-metric">
+                      <dt>Mismatch dropped</dt>
+                      <dd class="is-accent" id="hc-stat-mismatch">1</dd>
+                    </div>
+                    <div class="hc-metric">
+                      <dt>Terminated</dt>
+                      <dd id="hc-stat-term">1</dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+
+              <div class="hc-foot">
+                <code class="hc-wire" id="hc-wire" data-tone="guard">router.push({ recordingId: "rec-A", isFinal: true }) &rarr; ignored ("recording-mismatch")</code>
+                <a class="hc-jump" href="#demo">
+                  Open full lab
+                  <svg width="14" height="14" aria-hidden="true"><use href="#icon-arrow"/></svg>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="token-pause" id="token-pause" aria-pressed="false" aria-label="Pause cycling headline phrases">
+          <svg class="tp-pause" width="12" height="12" aria-hidden="true"><use href="#icon-pause"/></svg>
+          <svg class="tp-play" width="12" height="12" aria-hidden="true"><use href="#icon-play"/></svg>
+        </button>
+      </section>
+
+      <section class="section" id="demo" aria-labelledby="demo-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="demo-title">Local voice session, PCM, and WER/CER lab</h2>
+            <p class="section-lead">
+              Exercise the compiled <code>./dist/index.js</code> runtime in your browser alongside a 16 kHz mono PCM/WAV validator and exact English WER / Chinese CER edit-distance alignment.
+            </p>
+          </div>
+
+          <div class="runtime-alert" id="runtime-alert" hidden>
+            <span id="runtime-alert-text">Unable to load ./dist/index.js. Check network connectivity or inspect the Markdown overview.</span>
+            <div class="action-group">
+              <button type="button" class="btn btn-secondary btn-xs" id="runtime-retry">Retry</button>
+              <a class="btn btn-ghost btn-xs" href="./index.md">Open index.md</a>
+            </div>
+          </div>
+
+          <noscript>
+            <div class="runtime-alert">
+              <span>JavaScript is disabled. Read the full runtime specification, API contracts, and verified test counts in the static Markdown mirror.</span>
+              <a class="btn btn-secondary btn-xs" href="./index.md">Read index.md</a>
+            </div>
+          </noscript>
+
+          <div class="switcher reveal" id="lab-switcher">
+            <div class="switcher-tabs" role="tablist" aria-label="Interactive lab panels">
+              <span class="switcher-pill" id="lab-pill" aria-hidden="true"></span>
+              <button type="button" role="tab" id="tab-session" aria-selected="true" aria-controls="panel-session" tabindex="0">Session &amp; Isolation</button>
+              <button type="button" role="tab" id="tab-wav" aria-selected="false" aria-controls="panel-wav" tabindex="-1">16 kHz PCM / WAV</button>
+              <button type="button" role="tab" id="tab-wer" aria-selected="false" aria-controls="panel-wer" tabindex="-1">English WER &amp; 中文 CER</button>
+            </div>
+
+            <div class="lab-stage">
+              <!-- TAB 1: Live Session & Isolation Simulator -->
+              <div id="panel-session" role="tabpanel" aria-labelledby="tab-session">
+                <div class="lab-grid">
+                  <div class="lab-card">
+                    <div class="lab-card-head">
+                      <h3>1. Recording isolation &amp; fault triggers</h3>
+                      <span class="lab-badge is-live" id="lab-active-badge">Active: rec-A (idle)</span>
+                    </div>
+
+                    <p class="lab-subhead">Dictation flow (createRecordingRouter + createVoiceSession)</p>
+                    <div class="action-group">
+                      <button type="button" class="btn btn-primary btn-xs" id="btn-rec-a-prov">Stream Rec-A provisional</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-rec-a-final">Lock Rec-A final</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-switch-b">Cancel A &amp; Start Rec-B</button>
+                      <button type="button" class="btn btn-accent btn-xs" id="btn-late-a">Fire late Rec-A final</button>
+                    </div>
+
+                    <p class="lab-subhead">Fault, backpressure &amp; single-terminal teardown (FIFO cap: 6)</p>
+                    <div class="action-group">
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-dup-final">Duplicate final</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-burst">Burst backpressure (8 events)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-drain">Drain FIFO (drainEvents)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-revoke">Revoke mic permission</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-engine-err">Engine error (aborted)</button>
+                      <button type="button" class="btn btn-ghost btn-xs" id="btn-lab-reset">Reset lab</button>
+                    </div>
+
+                    <p class="lab-subhead">Isolated draft buffer (active recording only)</p>
+                    <div class="draft-surface" id="lab-draft-surface" aria-live="polite">
+                      <p class="draft-empty">Click "Stream Rec-A provisional" to feed wire JSON through parseVoiceStreamEvent and createRecordingRouter.</p>
+                    </div>
+                  </div>
+
+                  <div class="lab-card">
+                    <div class="lab-card-head">
+                      <h3>2. Privacy-safe stats() &amp; teardown ledger</h3>
+                      <span class="lab-badge" id="lab-release-badge">releaseStatus: pending</span>
+                    </div>
+
+                    <dl class="stats-grid" aria-label="Session telemetry counters">
+                      <div class="stat-cell">
+                        <dt>Accepted</dt>
+                        <dd id="st-accepted">0</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Buffered / Peak</dt>
+                        <dd id="st-buffered">0 / 0</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Mismatch dropped</dt>
+                        <dd class="is-danger" id="st-mismatch">0</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Stale / dup</dt>
+                        <dd class="is-warn" id="st-stale">0</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Backpressure</dt>
+                        <dd class="is-warn" id="st-bp">0</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Router active / term</dt>
+                        <dd id="st-router">1 / 0</dd>
+                      </div>
+                    </dl>
+
+                    <p class="lab-subhead">Exact-once onReleaseDevice &rarr; onTerminal &amp; wire ledger</p>
+                    <ul class="ledger-list" id="lab-ledger" aria-live="polite">
+                      <li class="ledger-row" data-tone="ok">
+                        <span>router.register("rec-A", { maxBufferedEvents: 6 })</span>
+                        <span class="ledger-status">ready</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB 2: 16 kHz Mono PCM / WAV Validator & Waveform -->
+              <div id="panel-wav" role="tabpanel" aria-labelledby="tab-wav" hidden>
+                <div class="lab-grid">
+                  <div class="lab-card">
+                    <div class="lab-card-head">
+                      <h3>Synthesized 16 kHz mono PCM / WAV inspector</h3>
+                      <span class="lab-badge is-ok" id="wav-badge">VALID PCM WAV</span>
+                    </div>
+
+                    <div class="action-group">
+                      <button type="button" class="btn btn-secondary btn-xs" data-wav-preset="valid">Valid 16 kHz mono</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wav-preset="odd-carry">Split odd-byte carry</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wav-preset="rate441">Wrong rate (44.1 kHz)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wav-preset="stereo">Stereo (2 ch)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wav-preset="truncated">Truncated header</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wav-preset="odd-data">Odd data length</button>
+                    </div>
+
+                    <div class="wav-controls-grid">
+                      <div class="field-box">
+                        <label for="wav-rate">Sample rate (Hz)</label>
+                        <select id="wav-rate">
+                          <option value="16000" selected>16,000 Hz (required)</option>
+                          <option value="8000">8,000 Hz</option>
+                          <option value="44100">44,100 Hz</option>
+                          <option value="48000">48,000 Hz</option>
+                        </select>
+                      </div>
+                      <div class="field-box">
+                        <label for="wav-ch">Channels</label>
+                        <select id="wav-ch">
+                          <option value="1" selected>1 (mono, required)</option>
+                          <option value="2">2 (stereo)</option>
+                        </select>
+                      </div>
+                      <div class="field-box">
+                        <label for="wav-bits">Bits per sample</label>
+                        <select id="wav-bits">
+                          <option value="16" selected>16-bit signed LE PCM</option>
+                          <option value="8">8-bit unsigned</option>
+                          <option value="24">24-bit PCM</option>
+                        </select>
+                      </div>
+                      <div class="field-box">
+                        <label for="wav-dur">Clip duration (s, max 300)</label>
+                        <input id="wav-dur" type="number" min="0" max="360" step="0.5" value="2">
+                      </div>
+                    </div>
+
+                    <div class="wav-canvas-wrap">
+                      <canvas class="wav-canvas" id="wav-canvas" width="520" height="132" aria-label="Synthesized 16 kHz mono PCM audio waveform"></canvas>
+                    </div>
+                  </div>
+
+                  <div class="lab-card">
+                    <div class="lab-card-head">
+                      <h3>RIFF/WAVE header validation (local_voice.py rules)</h3>
+                      <span class="lab-badge" id="wav-size-badge">64,044 bytes</span>
+                    </div>
+
+                    <div class="verdict-box is-pass" id="wav-verdict" aria-live="polite">
+                      PASS — Matches mono 16 kHz signed 16-bit LE PCM WAV (32,000 bytes/s, within the 9,600,000-byte 5-minute cap).
+                    </div>
+
+                    <p class="lab-subhead">44-byte RIFF / fmt / data header fields</p>
+                    <div class="hex-grid" id="wav-hex-grid"></div>
+
+                    <p class="lab-subhead">Streaming odd-byte carry check (decode)</p>
+                    <div class="verdict-box" id="wav-carry-note">
+                      Standard even chunks pass directly to the recognizer. Select "Split odd-byte carry" to inspect 319/321-byte chunk boundary recombination.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB 3: English WER & Chinese CER Diff Calculator -->
+              <div id="panel-wer" role="tabpanel" aria-labelledby="tab-wer" hidden>
+                <div class="lab-grid">
+                  <div class="lab-card">
+                    <div class="lab-card-head">
+                      <h3>English WER &amp; 中文 CER calculator</h3>
+                      <div class="action-group" role="group" aria-label="Error rate language mode">
+                        <button type="button" class="btn btn-primary btn-xs" id="wer-mode-en" aria-pressed="true">English WER</button>
+                        <button type="button" class="btn btn-secondary btn-xs" id="wer-mode-zh" aria-pressed="false">中文 CER</button>
+                      </div>
+                    </div>
+
+                    <div class="action-group">
+                      <button type="button" class="btn btn-secondary btn-xs" data-wer-preset="en-selfcheck">EN self-check (D=1)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wer-preset="en-dictation">EN dictation edit</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wer-preset="zh-selfcheck">中文 self-check (S=1)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-wer-preset="zh-mixed">中英 mixed CER</button>
+                    </div>
+
+                    <div class="field-box">
+                      <label for="wer-ref">Reference transcript</label>
+                      <textarea id="wer-ref">Cancel dictation and start again</textarea>
+                    </div>
+
+                    <div class="field-box">
+                      <label for="wer-hyp">Hypothesis transcript</label>
+                      <textarea id="wer-hyp">cancel dictation start again</textarea>
+                    </div>
+                  </div>
+
+                  <div class="lab-card">
+                    <div class="lab-card-head">
+                      <h3>Exact Levenshtein S / D / I alignment</h3>
+                      <span class="lab-badge" id="wer-unit-badge">word tokens</span>
+                    </div>
+
+                    <div class="wer-headline">
+                      <span class="wer-rate-num" id="wer-rate">20.00%</span>
+                      <span class="wer-formula" id="wer-formula">(0 S + 1 D + 0 I) / 5 N</span>
+                    </div>
+
+                    <dl class="stats-grid">
+                      <div class="stat-cell">
+                        <dt>Substitutions (S)</dt>
+                        <dd id="wer-s">0</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Deletions (D)</dt>
+                        <dd id="wer-d">1</dd>
+                      </div>
+                      <div class="stat-cell">
+                        <dt>Insertions (I)</dt>
+                        <dd id="wer-i">0</dd>
+                      </div>
+                    </dl>
+
+                    <p class="lab-subhead">Aligned token diff (matches bench_wer_cer.py)</p>
+                    <div class="diff-strip" id="wer-diff" aria-live="polite"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="facts" aria-labelledby="facts-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="facts-title">Measured bounds from the repository</h2>
+          </div>
+
+          <dl class="facts reveal">
+            <div class="fact">
+              <dt>85</dt>
+              <dd>
+                <strong>Automated tests</strong>
+                68 Python unittest cases plus 17 Node 24 TypeScript tests covering isolation, backpressure, odd chunks, and seeded fault lifecycles.
+              </dd>
+            </div>
+            <div class="fact">
+              <dt>0</dt>
+              <dd>
+                <strong>Runtime npm dependencies</strong>
+                Compiled 15 KB ESM module in <code>dist/index.js</code> with strict TypeScript declarations and zero network calls.
+              </dd>
+            </div>
+            <div class="fact">
+              <dt>16 kHz</dt>
+              <dd>
+                <strong>Mono 16-bit PCM contract</strong>
+                32,000 bytes/s with a 5-minute WAV limit (9,600,000 bytes), 1,024-chunk metadata bound, and split-sample carry.
+              </dd>
+            </div>
+            <div class="fact">
+              <dt>1&times;</dt>
+              <dd>
+                <strong>Exact-once teardown</strong>
+                <code>onReleaseDevice</code> runs before <code>onTerminal</code> on completion, cancel, revoke, or error without masking primary exceptions.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="section" id="start" aria-labelledby="start-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="start-title">Install Python or TypeScript independently</h2>
+            <p class="section-lead">
+              Both runtimes share no runtime coupling. Use the offline Python CLI for local WAV/PCM decoding, or import the TypeScript module to guard live dictation streams.
+            </p>
+          </div>
+
+          <div class="paths reveal">
+            <article class="path-card">
+              <span class="path-tag">Python 3.10+ · Offline CLI &amp; API</span>
+              <h3>Decode WAV and PCM streams locally</h3>
+              <p>
+                Install into a virtual environment with PocketSphinx for default US English CPU decoding, or pass your own offline <code>Recognizer</code> into <code>transcribe</code>, <code>decode</code>, or <code>DecodeSession</code>.
+              </p>
+              <div class="path-cmd">
+                <button type="button" class="copy-btn" data-copy="git clone https://github.com/phil8-li/open-local-voice-runtime.git&#10;cd open-local-voice-runtime &amp;&amp; pip install .&#10;ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav&#10;local-voice clip.wav" aria-label="Copy Python install and CLI commands">
+                  <svg class="ic-copy" width="16" height="16" aria-hidden="true"><use href="#icon-copy"/></svg>
+                  <svg class="ic-check" width="16" height="16" aria-hidden="true"><use href="#icon-check"/></svg>
+                </button>
+                <code><span class="cmd-line">git clone https://github.com/phil8-li/open-local-voice-runtime.git</span><span class="cmd-line">cd open-local-voice-runtime &amp;&amp; pip install .</span><span class="cmd-line">ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav</span><span class="cmd-line">local-voice clip.wav</span></code>
+              </div>
+            </article>
+
+            <article class="path-card">
+              <span class="path-tag">Node 24+ ESM · Zero Dependencies</span>
+              <h3>Isolate live voice sessions in TypeScript</h3>
+              <p>
+                Install the pinned MIT tarball to validate UTF-8 wire events, merge provisional revisions, bound circular FIFO queues, and route concurrent recordings with zero cross-talk.
+              </p>
+              <div class="path-cmd">
+                <button type="button" class="copy-btn" data-copy="npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e" aria-label="Copy npm install command">
+                  <svg class="ic-copy" width="16" height="16" aria-hidden="true"><use href="#icon-copy"/></svg>
+                  <svg class="ic-check" width="16" height="16" aria-hidden="true"><use href="#icon-check"/></svg>
+                </button>
+                <code><span class="cmd-line">npm install https://<wbr>codeload.github.com/<wbr>phil8-li/<wbr>open-local-voice-runtime/<wbr>tar.gz/<wbr>0f4ded03b5a046739e48<wbr>2e99fe9a247597bc002e</span></code>
+              </div>
+            </article>
+          </div>
+
+          <p class="paths-note">
+            Setting up with a coding agent? Follow the step-by-step verification runbook in <a href="./setup.md">setup.md</a> or inspect the <a href="./compare/">runtime comparison</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="contribute" aria-labelledby="contribute-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="contribute-title">Help test and extend the runtime</h2>
+          </div>
+
+          <ol class="ways reveal">
+            <li>
+              <a class="way-card" href="https://github.com/phil8-li/open-local-voice-runtime/issues" target="_blank" rel="noopener">
+                <span class="way-num" aria-hidden="true">1</span>
+                <h3>Report an edge case</h3>
+                <p>File malformed WAV headers, split-sample stream cases, or wire-event validation gaps without attaching private audio recordings.</p>
+                <span class="way-cta">Open an issue <svg width="14" height="14" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+              </a>
+            </li>
+            <li>
+              <a class="way-card" href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">
+                <span class="way-num" aria-hidden="true">2</span>
+                <h3>Follow CONTRIBUTING.md</h3>
+                <p>Run <code>npm run typecheck &amp;&amp; npm test</code> on Node 24 and <code>python3 -m unittest -v</code> across all 85 tests, keeping <code>dist/</code> synchronized.</p>
+                <span class="way-cta">Read contributing guide <svg width="14" height="14" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+              </a>
+            </li>
+            <li>
+              <a class="way-card" href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/TESTING.md" target="_blank" rel="noopener">
+                <span class="way-num" aria-hidden="true">3</span>
+                <h3>Benchmark local engines</h3>
+                <p>Plug a custom offline <code>Recognizer</code> factory into <code>bench_wer_cer.py --manifest</code> for local English WER or Mandarin CER checks.</p>
+                <span class="way-cta">Read test guide <svg width="14" height="14" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+              </a>
+            </li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <footer id="footer" class="site-footer">
+      <div class="shader-host footer-shader" id="footer-shader" data-shader-host aria-hidden="true"></div>
+
+      <div class="footer-stage">
+        <div class="footer-monitor-wrap" id="footer-monitor-wrap">
+          <div class="footer-sel" aria-hidden="true">
+            <span class="footer-sel-tag" id="fm-sel-tag">rec-B · locked</span>
+            <i></i><i></i><i></i><i></i>
+          </div>
+
+          <div class="footer-monitor" id="footer-monitor">
+            <div class="fm-top">
+              <span class="fm-name">Single-Terminal Monitor</span>
+              <span class="fm-lock" id="fm-lock" data-state="locked">seg-1 · final locked</span>
+            </div>
+
+            <div class="fm-body">
+              <canvas class="fm-wave" id="fm-wave" width="380" height="108" aria-label="Live acoustic waveform specimen"></canvas>
+
+              <div class="fm-transcript" id="fm-transcript" aria-live="polite">
+                Go forward ten meters.
+              </div>
+
+              <div class="fm-term-row">
+                <span id="fm-term-left">onReleaseDevice(1) &rarr; onTerminal(1)</span>
+                <strong id="fm-term-right">0 leaks</strong>
+              </div>
+            </div>
+
+            <div class="fm-foot">
+              <span id="fm-foot-left">createVoiceSession · 16 kHz</span>
+              <span id="fm-foot-right">MIT · 0 deps</span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="tweak" id="footer-tweak" aria-labelledby="tweak-title">
+          <p class="tweak-title" id="tweak-title">Try it on this page</p>
+
+          <div class="tweak-group">
+            <span class="tweak-scope">Page-wide</span>
+            <fieldset class="tweak-field">
+              <legend class="tweak-label">
+                <span>Accent swatch</span>
+                <output id="out-accent">Studio Rose</output>
+              </legend>
+              <div class="swatch-wheel">
+                <label class="swatch-opt swatch-rose">
+                  <input type="radio" name="ft-accent" value="rose" aria-label="Studio Rose" checked>
+                  <span aria-hidden="true"></span>
+                </label>
+                <label class="swatch-opt swatch-amber">
+                  <input type="radio" name="ft-accent" value="amber" aria-label="VU Amber">
+                  <span aria-hidden="true"></span>
+                </label>
+                <label class="swatch-opt swatch-emerald">
+                  <input type="radio" name="ft-accent" value="emerald" aria-label="Floor Green">
+                  <span aria-hidden="true"></span>
+                </label>
+                <label class="swatch-opt swatch-cobalt">
+                  <input type="radio" name="ft-accent" value="cobalt" aria-label="Tape Blue">
+                  <span aria-hidden="true"></span>
+                </label>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="tweak-group">
+            <span class="tweak-scope">Specimen</span>
+            <div class="tweak-field">
+              <label class="tweak-label" for="ft-cadence">
+                <span>Revision cadence</span>
+                <output id="out-cadence" for="ft-cadence">750 ms</output>
+              </label>
+              <div class="tweak-track" id="ft-cadence-track" style="--p: 0.4348">
+                <div class="tweak-fill" aria-hidden="true"></div>
+                <div class="tweak-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+                <div class="tweak-thumb" aria-hidden="true"></div>
+                <input type="range" id="ft-cadence" min="250" max="1400" step="50" value="750" aria-label="Revision cadence in milliseconds">
+              </div>
+            </div>
+
+            <fieldset class="tweak-field">
+              <legend class="tweak-label">
+                <span>Scenario</span>
+                <output id="out-scenario">Normal</output>
+              </legend>
+              <div class="tweak-radios">
+                <label class="tweak-radio">
+                  <input type="radio" name="ft-scenario" value="normal" checked>
+                  <span>Normal</span>
+                </label>
+                <label class="tweak-radio">
+                  <input type="radio" name="ft-scenario" value="late">
+                  <span>Late Rec-A</span>
+                </label>
+                <label class="tweak-radio">
+                  <input type="radio" name="ft-scenario" value="revoke">
+                  <span>Revoke Mic</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="tweak-field">
+              <legend class="tweak-label">
+                <span>Language specimen</span>
+                <output id="out-lang">English</output>
+              </legend>
+              <div class="tweak-radios tweak-radios-2">
+                <label class="tweak-radio">
+                  <input type="radio" name="ft-lang" value="en" checked>
+                  <span>English</span>
+                </label>
+                <label class="tweak-radio">
+                  <input type="radio" name="ft-lang" value="zh">
+                  <span>中文</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <button type="button" class="btn btn-secondary btn-sm tweak-play-btn" id="ft-play-toggle" aria-pressed="false">
+              <svg width="13" height="13" aria-hidden="true"><use id="ft-play-icon" href="#icon-pause"/></svg>
+              <span id="ft-play-label">Pause stream</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      <div class="footer-band" id="footer-band">
+        <div class="footer-lead">
+          <p class="footer-promise">Keep cancelled audio out of the next draft.</p>
+          <p class="footer-line">MIT offline Python decoder and TypeScript voice session runtime by Haoyang (Phil) Li.</p>
+          <div class="footer-actions">
+            <a class="btn btn-primary" href="#demo">Try the live lab</a>
+            <a class="btn btn-secondary" href="https://github.com/phil8-li/open-local-voice-runtime" target="_blank" rel="noopener">
+              <svg width="16" height="16" aria-hidden="true"><use href="#icon-github"/></svg>
+              GitHub
+            </a>
+          </div>
+        </div>
+
+        <div class="footer-cols">
+          <div>
+            <p class="footer-head">Use it</p>
+            <ul>
+              <li><a href="#demo">Live lab</a></li>
+              <li><a href="#start">Get started</a></li>
+              <li><a href="./setup.md">Setup for agents</a></li>
+              <li><a href="./compare/">Compare tools</a></li>
+              <li><a href="./index.md">Markdown view</a></li>
+            </ul>
+          </div>
+          <div>
+            <p class="footer-head">Project</p>
+            <ul>
+              <li><a href="https://github.com/phil8-li/open-local-voice-runtime" target="_blank" rel="noopener">GitHub</a></li>
+              <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+              <li><a href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">Open Note Editor</a></li>
+              <li><a href="https://github.com/phil8-li/open-design-system" target="_blank" rel="noopener">Open Design System</a></li>
+              <li><a href="https://github.com/phil8-li/open-icon-library" target="_blank" rel="noopener">Open Icon Library</a></li>
+              <li><a href="https://github.com/phil8-li/open-illustration" target="_blank" rel="noopener">Open Illustration</a></li>
+            </ul>
+          </div>
+          <div>
+            <p class="footer-head">Help</p>
+            <ul>
+              <li><a href="https://github.com/phil8-li/open-local-voice-runtime/issues" target="_blank" rel="noopener">Report a bug</a></li>
+              <li><a href="./llms.txt">llms.txt</a></li>
+              <li><a href="https://github.com/phil8-li/open-answer-markdown" target="_blank" rel="noopener">Open Answer Markdown</a></li>
+              <li><a href="https://github.com/phil8-li/open-genui-protocol" target="_blank" rel="noopener">Open GenUI Protocol</a></li>
+              <li><a href="https://github.com/phil8-li/open-ios-web-shell" target="_blank" rel="noopener">Open iOS Web Shell</a></li>
+              <li><a href="https://github.com/phil8-li/open-resumable-chat-stream" target="_blank" rel="noopener">Open Resumable Chat Stream</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <details class="footer-notices">
+          <summary>Licenses and notices</summary>
+          <p>
+            Open Local Voice Runtime source code is Copyright &copy; 2026 Haoyang Li and released under the MIT License.
+            Default Python speech decoding uses PocketSphinx (<code>pocketsphinx&gt;=5.0.4,&lt;6</code>) as a separate dependency under its own BSD-style license; Mandarin acoustic models are not bundled.
+            Self-hosted web fonts Inter and Instrument Sans are licensed under SIL OFL 1.1.
+            The browser lab exercises <code>./dist/index.js</code> directly; WAV validation and WER/CER alignment mirror <code>local_voice.py</code> and <code>bench_wer_cer.py</code> locally with zero network uploads.
+          </p>
+        </details>
+      </div>
+    </footer>
+
+    <p class="visually-hidden" id="live-status" role="status" aria-live="polite"></p>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
