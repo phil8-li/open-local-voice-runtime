@@ -1307,6 +1307,29 @@ class LongAudioProgress:
     reason: str | None
 
 
+def _is_cjk(char: str) -> bool:
+    """Scripts written without spaces between words. Hangul is excluded."""
+    return (
+        "\u3040" <= char <= "\u30ff"
+        or "\u3400" <= char <= "\u4dbf"
+        or "\u4e00" <= char <= "\u9fff"
+        or "\uf900" <= char <= "\ufaff"
+        or "\u3000" <= char <= "\u303f"
+        or "\uff00" <= char <= "\uffef"
+        or "\U00020000" <= char <= "\U0003ffff"
+    )
+
+
+def _join_transcript(parts: Iterable[str]) -> str:
+    """Join finals. No space between two CJK characters; one space at every other border."""
+    text = ""
+    for part in parts:
+        if part and text and not (_is_cjk(text[-1]) and _is_cjk(part[0])):
+            text += " "
+        text += part
+    return text
+
+
 class LongAudioSession:
     """Single-owner synchronous PCM16 stream. No logging, disk spool or network.
 
@@ -1343,7 +1366,7 @@ class LongAudioSession:
                     else "Start a fresh session and replay from retry_from_sample")
             gaps = (AudioGap(self._confirmed, end, self._reason, hint),)
         return LongAudioProgress(self._state, SampleRange(0, end), SampleRange(0, self._confirmed),
-                                 tail, self._index, gaps, " ".join(self._parts or ()),
+                                 tail, self._index, gaps, _join_transcript(self._parts or ()),
                                  self._confirmed, self._reason)
 
     def _end(self, state: str, reason: str | None = None) -> None:
@@ -1386,8 +1409,9 @@ class LongAudioSession:
             words.append(replace(word, start_sample=max(self._confirmed, start), end_sample=end))
         return tuple(sorted(words, key=lambda word: word.start_sample))
 
-    def _commit(self, size: int) -> None:
+    def _commit(self, size: int, *, final: bool = False) -> None:
         start = self._confirmed
+        forced = not final and size * 2 == len(self._pending)
         new = bytes(self._pending[:size * 2])
         pcm = self._context + new
         self._busy = True
@@ -1401,6 +1425,18 @@ class LongAudioSession:
                 return
             if self._state != "recording":  # Reentrant cancellation wins over late results.
                 return
+            if forced and words:
+                # Shorten a forced cut before a trailing word touching the seam to avoid
+                # split-word fragments; adjacent words can still drop or repeat if an
+                # engine shifts word boundary timestamps between passes.
+                cut = start + size
+                last = max(words, key=lambda word: (word.end_sample, word.start_sample))
+                if (cut - last.end_sample <= 320
+                        and last.end_sample - last.start_sample >= 640
+                        and last.start_sample > start + size // 2):
+                    size = last.start_sample - start
+                    words = tuple(word for word in words if word.end_sample <= last.start_sample)
+                    pcm = pcm[:len(self._context) + size * 2]
             text = "".join(word.text for word in words).strip()
             result = SegmentResult(start, start + size, self._index, text, words)
             self._prompt = text[-160:]
@@ -1476,7 +1512,7 @@ class LongAudioSession:
             if len(self._pending) % 2:
                 self._end("failed", "incomplete-sample")
             elif self._pending:
-                self._commit(len(self._pending) // 2)
+                self._commit(len(self._pending) // 2, final=True)
             if self._state == "recording":
                 self._end("completed")
         return self.progress()
