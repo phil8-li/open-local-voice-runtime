@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left, bisect_right
 from collections import deque
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from inspect import getattr_static
+from itertools import accumulate
 import json
 from pathlib import Path
 import re
@@ -1382,6 +1384,9 @@ class LongAudioProgress:
     trailing_bytes: int = 0
 
 
+_KEPT_BYTES = 60 * SAMPLE_RATE * SAMPLE_WIDTH  # Refused audio that a paused session compares.
+
+
 def _is_cjk(char: str) -> bool:
     """Scripts written without spaces between words. Hangul is excluded."""
     return (
@@ -1437,11 +1442,18 @@ def _heard_again(committed: Sequence[TimedWord], held: Sequence[TimedWord],
         return max(0, min(old.end_sample, new.end_sample) + slack
                    - max(old.start_sample, new.start_sample))
 
+    # Only words that share time are compared. The rest of a line repeats the best value so far.
+    starts = [word.start_sample for word in heard]
+    ends = list(accumulate((word.end_sample for word in heard), max))
     best = [[0] * (len(heard) + 1)]
-    for row in range(len(first)):
-        line = [0]
-        for at in range(len(heard)):
-            line.append(max(line[-1], best[-1][at + 1], best[-1][at] + common(row, at)))
+    for row, old in enumerate(first):
+        above, line = best[-1], best[-1][:]
+        at = bisect_right(ends, old.start_sample)
+        while at < len(heard) and starts[at] < old.end_sample:
+            line[at + 1] = max(line[at], above[at + 1], above[at] + common(row, at))
+            at += 1
+        stop = bisect_left(above, line[at], at + 1)
+        line[at + 1:stop] = [line[at]] * (stop - at - 1)
         best.append(line)
     partner = {}
     row, at = len(first), len(heard)
@@ -1493,8 +1505,14 @@ class LongAudioSession:
         self._ids: set[str] = set()
         self._recent: tuple[TimedWord, ...] = ()  # Committed words that the overlap can repeat.
         self._held: tuple[TimedWord, ...] = ()  # Words behind the last cut. The next window hears them again.
-        self._refused = bytearray()  # Offered, not taken yet, from the next byte on. At most one minute.
-        self._last = 0  # Where the last refused chunk begins in it.
+        # Audio that a pause refused, kept until the host has sent it again. See _offer().
+        self._refused = bytearray()  # At most one minute.
+        self._unheard: list[tuple[int, int, int]] = []  # Its chunks: start, end, and the place in _heard to look from.
+        self._heard = bytearray()  # What was consumed since. At most two minutes and one window.
+        self._sought = 0  # The first chunk does not begin before this place in _heard.
+        self._base = self._tail = 0  # Where _refused begins and where the refused audio ends, in bytes.
+        self._late: bytes | None = None  # The last chunk that did not fit in _refused. Such chunks are only counted.
+        self._guess = self._counted = 0  # The highest _tail, and the highest one with a count in it.
         self._trailing = 0
         self._confirmed = self._offered = self._index = 0
         self._state = "recording"
@@ -1502,7 +1520,7 @@ class LongAudioSession:
         self._busy = False
 
     def progress(self) -> LongAudioProgress:
-        end = (self._offered + self._trailing) // 2
+        end = (max(self._offered, self._guess) + self._trailing) // 2
         tail = SampleRange(self._confirmed, end)
         gaps = ()
         if self._reason is not None and self._confirmed < end:
@@ -1524,7 +1542,7 @@ class LongAudioSession:
         self._prompt = ""
         self._ids.clear()
         self._recent = self._held = ()
-        self._refused.clear()
+        self._forget()
         self._recognizer = self._on_segment = None
         if state == "cancelled":
             self._parts, self._text = None, ""
@@ -1648,48 +1666,134 @@ class LongAudioSession:
     def _next_byte(self) -> int:
         return 2 * self._confirmed + len(self._pending)
 
-    def _offer(self, data: bytes | memoryview) -> int:
-        """Count audio that waits for a later feed, once. Return its place in the refused audio.
+    def _forget(self) -> None:
+        self._refused.clear()
+        self._unheard.clear()
+        self._heard.clear()
+        self._sought = 0
+        self._late = None
 
-        The host may offer refused audio again: all of it, a part, or a longer chunk
-        that starts with it. Everything else is new.
+    def _place(self, data: bytes) -> int:
+        """Where data begins in the refused audio. At its end when it looks new."""
+        kept = self._refused
+        first = self._unheard[0][0] if self._unheard else 0
+        at = kept.find(data, first)
+        if at >= 0:
+            return at
+        at = max(first, len(kept) - len(data))
+        for _ in range(64):  # Silence begins alike everywhere, so do not try every place.
+            at = kept.find(data[:16], at)
+            if at < 0:
+                break
+            if data.startswith(kept[at:]):
+                return at
+            at += 1
+        return len(kept)
+
+    def _offer(self, data: bytes) -> None:
+        """Remember refused audio. The host may offer it again in any order and in other pieces.
+
+        How far the audio reaches is a guess: the bytes cannot tell a second of silence
+        from a retry of the last one. So the guess is only for progress(). What finish()
+        needs is certain: each refused chunk must be in the audio that was consumed later.
         """
-        waiting, size, position = self._refused, len(data), self._next_byte()
-        # False when more audio is missing than `waiting` holds.
-        whole = self._offered - position <= (len(waiting) or size)
-        # A few samples can match anywhere by chance, so they count as a repeat only at the start.
-        at = waiting.find(data, 0, None if size >= 16 else size)
-        if at < 0:
-            for at in (0, self._last if whole else 0):
-                known = len(waiting) - at
-                if waiting[at:] == data[:known]:
-                    self._offered = max(self._offered, position + at + size)
-                    break
-            else:
-                at, known = len(waiting), 0
-                self._offered += size
-            if whole:
-                waiting += data[known:][:120 * SAMPLE_RATE - len(waiting)]
-        self._last = at
-        return at
+        size = len(data)
+        if not size:
+            return
+        if not self._unheard:
+            self._base = self._tail = self._next_byte()
+        kept = self._refused
+        at = self._place(data)
+        if self._late is None or at < len(kept):
+            self._tail = max(self._tail, self._base + at + size)
+        else:
+            self._tail += size - (len(self._late) if data.startswith(self._late) else 0)
+        self._guess = max(self._guess, self._tail)
+        rest = data[len(kept) - at:]
+        if len(kept) + len(rest) > _KEPT_BYTES and self._unheard:
+            done = self._unheard[0][0]  # Consumed already.
+            del kept[:done]
+            self._unheard = [(start - done, end - done, since) for start, end, since in self._unheard]
+            self._base, at = self._base + done, at - done
+        room = _KEPT_BYTES - len(kept)
+        kept += rest[:room]
+        if len(rest) > room:
+            self._late = data if size <= _KEPT_BYTES else b""
+            self._counted = self._guess
+        end = min(at + size, len(kept))
+        # No chunk is inside another one, so starts and ends are both in order.
+        chunks = self._unheard
+        place = bisect_right(chunks, at, key=lambda chunk: chunk[0])
+        if at < end and not (place and chunks[place - 1][1] >= end):
+            before = place - (place > 0 and chunks[place - 1][0] == at)
+            after = place
+            while after < len(chunks) and chunks[after][1] <= end:
+                after += 1
+            chunks[before:after] = [(at, end, len(self._heard))]
+            if not before:
+                self._sought = len(self._heard)
 
-    def _taken(self, at: int, size: int) -> None:
-        del self._refused[at:at + size]
-        self._last = min(self._last, max(at, self._last - size))
+    def _consumed(self, piece: bytes | memoryview) -> None:
+        """Compare consumed audio with the refused chunks. A host that sends them in order needs no more."""
+        heard, chunks = self._heard, self._unheard
+        heard += piece
+        done = 0
+        for start, end, since in chunks:
+            at = max(self._sought, since)
+            if len(heard) - at < end - start:
+                break
+            found = heard.find(self._refused[start:end], at)
+            if found < 0:
+                self._sought = len(heard) - (end - start) + 1
+                break
+            self._sought = found
+            done += 1
+        del chunks[:done]
+        if chunks and len(heard) > 2 * _KEPT_BYTES:
+            self._search()
+            # A chunk that comes later can begin in the end of what was consumed.
+            old = max(0, len(heard) - max((end - start for start, end, _ in chunks), default=0))
+            del heard[:old]
+            self._sought = max(0, self._sought - old)
+            self._unheard = [(start, end, max(0, since - old)) for start, end, since in chunks]
+        self._settle()
+
+    def _search(self) -> None:
+        """Look for each refused chunk in all that was consumed after it."""
+        left, last = [], 0
+        for start, end, since in self._unheard:
+            chunk = self._refused[start:end]
+            found = self._heard.find(chunk, max(last, since))
+            if found < 0:
+                found = self._heard.find(chunk, since)
+            if found < 0:
+                left.append((start, end, since))
+            else:
+                last = found
+        self._unheard[:] = left
+        self._sought = 0
+
+    def _settle(self) -> None:
+        if not self._unheard:  # All of it came back. Nothing is left to guess, only what was counted.
+            self._forget()
+            self._guess = self._counted = self._counted if self._counted > self._next_byte() else 0
 
     def feed(self, pcm: bytes | bytearray | memoryview, *, start_sample: int | None = None) -> int:
         """Return bytes consumed. Stop on a short return, or on a non-recording state.
 
         While paused, or after a short return, the host must keep what was not
-        consumed and offer it again, in order. Audio that never comes back is a gap in
-        finish(). The session finds out by comparing the bytes: refused audio, or a
-        longer chunk that starts with it, is a repeat, and other audio is new. Two
-        equal chunks, for example digital silence, look like one, and only the first
-        minute of refused audio is compared.
+        consumed and offer it again. Pieces can have other sizes, and a paused session
+        accepts them in any order. Audio that never comes back is a gap in finish():
+        the session looks for the bytes of each refused chunk in what it consumed later.
+        So a chunk that is equal to later audio, for example digital silence, is not
+        missed. Only the first minute of refused audio is compared, which holds up to
+        6 MB until it came back. Later chunks are counted, and there a repeat of an older
+        one can count twice.
 
         start_sample is the exact answer: the position of pcm[0] in the recording.
-        Audio that was already fed is dropped and counts as consumed. Audio after a
-        missing part is refused until the missing part arrives.
+        Audio that was already fed is dropped and counts as consumed, and half a sample
+        at that position is replaced. Audio after a missing part is refused until the
+        missing part arrives. finish(end_sample=) is the exact end.
         """
         if start_sample is not None and (type(start_sample) is not int or start_sample < 0):
             raise ValueError("Expected start_sample to be a non-negative integer")
@@ -1705,34 +1809,31 @@ class LongAudioSession:
             raise InvalidAudioError("Expected bytes-like PCM chunks") from error
         source = memoryview(data)
         pos = 0
-        at = None
         if start_sample is not None:
-            self._refused.clear()
             self._offered = max(self._offered, 2 * start_sample + len(source))
             ahead = start_sample - self._next_byte() // 2
             if self._state == "recoverable" or ahead > 0:
                 return 0
             pos = min(-2 * ahead, len(source))
-            if 0 < pos < len(source) and len(self._pending) % 2:
+            if pos < len(source) and len(self._pending) % 2:
                 self._pending.pop()  # Half a sample. It comes again as a whole one.
+                del self._heard[-1:]
         elif self._state == "recoverable":
-            self._offer(source)
+            self._offer(data)
             return 0
-        elif self._refused:
-            at = self._offer(source)
         else:
             self._offered = max(self._offered, self._next_byte() + len(source))
         while pos < len(source) and self._state == "recording":
             room = 2 * self.segmenter.limit - len(self._context) - len(self._pending)
             take = min(room, len(source) - pos)
             self._pending.extend(source[pos:pos + take])
+            if self._unheard:
+                self._consumed(source[pos:pos + take])
             pos += take
             if self._full():
                 self._commit(self.segmenter.split(self._pending))
-        if at is not None:
-            self._taken(at, pos)
-        elif pos < len(source) and self._state == "recoverable" and start_sample is None:
-            self._offer(source[pos:])
+        if pos < len(source) and self._state == "recoverable" and start_sample is None:
+            self._offer(bytes(source[pos:]))
         return pos
 
     def resume(self) -> LongAudioProgress:
@@ -1746,16 +1847,27 @@ class LongAudioSession:
         """Wait for the last commit. Never turn a failed/paused stream into success.
 
         "completed" means that the confirmed range reaches the end of the recording.
-        end_sample is that end when the source knows it. A session that got no audio
-        cannot tell an empty recording from a source that never started: it stays
-        recoverable, as in TypeScript, unless end_sample=0 confirms it.
+        end_sample is that end when the source knows it. It replaces the count of
+        refused audio after the first minute. A session that got no audio cannot tell an
+        empty recording from a source that never started: it stays recoverable, as in
+        TypeScript, unless end_sample=0 confirms it.
         """
         if end_sample is not None and (type(end_sample) is not int or end_sample < 0):
             raise ValueError("Expected end_sample to be a non-negative integer")
         if self._state in ("recording", "recoverable"):
             self._offered = max(self._offered, 2 * (end_sample or 0))
         if self._state == "recording" and not self._busy:
-            if self._offered > self._next_byte() or (not self._offered and end_sample is None):
+            self._search()
+            if end_sample is not None:
+                self._counted = 0  # The exact end replaces a count.
+            self._settle()
+            missing = last = 0
+            for start, end, _ in self._unheard:
+                missing, last = missing + end - max(start, last), end
+            if missing:
+                self._guess = max(self._guess, self._next_byte() + missing)
+            reach = max(self._offered, self._guess)
+            if reach > self._next_byte() or (not reach and end_sample is None):
                 return self.interrupt("missing-input")
             if len(self._pending) % 2:
                 self._trailing = 1

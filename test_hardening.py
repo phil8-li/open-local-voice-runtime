@@ -560,6 +560,156 @@ class PausedFeedTests(unittest.TestCase):
         self.assertEqual(bytes(session._pending), noise(0, 2))
         self.assertEqual(session.finish().state, "completed")
 
+    def test_half_a_sample_at_the_next_position_is_replaced(self):
+        whole = noise(0, 1)
+        for first, again, start in ((b"\xaa", whole, 0), (whole[:-1], whole[-2:], 15999), (whole[:21], whole[20:200], 10)):
+            heard = []
+            with patch.object(voice, "_quiet", lambda data: heard.append(data) or True):
+                session = LongAudioSession(Script(), segment_seconds=5)
+                session.feed(first)
+                self.assertEqual(session.feed(again, start_sample=start), len(again))
+                self.assertEqual(session.finish().state, "completed")
+            self.assertEqual(b"".join(heard), whole[:2 * start] + again)
+        # The same after a pause, when the session compares what it consumes.
+        session = LongAudioSession(Script(), segment_seconds=5)
+        session.feed(whole[:21])
+        session.interrupt("offline")
+        session.feed(whole[21:])
+        session.resume()
+        session.feed(whole[21:41])
+        self.assertEqual(session.feed(whole[40:], start_sample=20), len(whole) - 40)
+        self.assertEqual(session.finish().state, "completed")
+
+    def test_refused_audio_can_come_back_in_any_order_and_size(self):
+        a, b, c = noise(5, 6), noise(6, 7), noise(7, 8)
+        short = b[:10]
+        for name, offers, backlog in (
+            ("an older chunk, then a longer retry", (a, b, a, b + c), a + b + c),
+            ("a chunk below 16 bytes again", (a, short, c, short), a + short + c),
+            ("the end of one chunk again", (a, a[-600:] + b), a + b),
+            ("the last chunk first", (b, a, a + b, c), a + b + c),
+            ("pieces of other sizes", (a + b, b[100:] + c, a[7:9], c[-3:]), a + b + c),
+        ):
+            for size in (len(backlog), 6400, 37):
+                with self.subTest(name, size=size):
+                    session = self.paused()
+                    for offer in offers:
+                        self.assertEqual(session.feed(offer), 0)
+                    session.resume()
+                    for at in range(0, len(backlog), size):
+                        session.feed(backlog[at:at + size])
+                    result = session.finish()
+                    end = 5 * 16000 + len(backlog) // 2
+                    self.assertEqual((result.state, result.input_range), ("completed", SampleRange(0, end)))
+
+    def test_silence_in_a_pause_is_no_false_alarm(self):
+        silence = bytes(6400)
+        for chunks in ([silence, silence, noise(5, 6)], [silence * 2, silence + noise(5, 6)],
+                       [noise(5, 6) + silence, silence, silence[:100] + noise(6, 7)]):
+            for whole in (True, False):
+                session = self.paused()
+                for chunk in chunks:
+                    session.feed(chunk)
+                session.resume()
+                for chunk in [b"".join(chunks)] if whole else chunks:
+                    self.assertEqual(session.feed(chunk), len(chunk))
+                result = session.finish()
+                self.assertEqual(result.state, "completed")
+                self.assertEqual(result.input_range.end_sample, 80000 + sum(map(len, chunks)) // 2)
+
+    def test_random_offers_against_the_truth(self):
+        """Refused audio with silence and tones in it comes back in any order and size. Some hosts lose a part."""
+        lost = correct = 0
+        for seed in range(int(os.environ.get("VOICE_PAUSE_SCHEDULES", "2000"))):
+            rng, faults = random.Random(seed), random.Random(seed + 1)
+            stream = bytearray()
+            while len(stream) < 60_000:
+                size = rng.randint(1, 6000)
+                stream += rng.choice((rng.randbytes(size), rng.randbytes(size), bytes(size), (b"\1\2\3\4" * size)[:size]))
+
+            class Engine:
+                def recognize(self, pcm, *, initial_prompt):
+                    if faults.random() < .15:
+                        raise TimeoutError
+                    return ()
+
+            session = LongAudioSession(Engine(), segment_seconds=.5, overlap_seconds=rng.choice((0, .1)))
+            careless, largest = rng.random() < .4, rng.choice((8, 300, 3000))
+            captured = consumed = 0
+            gone = []
+            for _ in range(rng.randint(10, 50)):
+                paused = session.progress().state == "recoverable"
+                act = rng.random()
+                if act < .12:
+                    session.interrupt("offline")
+                elif act < .5 and captured < len(stream) - 2 * largest:
+                    start, captured = captured, captured + 2 * rng.randint(1, largest)
+                    if paused and rng.random() < .9:
+                        chunk = bytes(stream[start:captured])
+                        self.assertEqual(session.feed(chunk), 0)
+                        if careless and rng.random() < .3:
+                            gone.append(chunk)
+                            del stream[start:captured]
+                            captured = start
+                elif paused and act < .8:
+                    for _ in range(rng.randint(1, 3)):
+                        start = rng.choice((consumed, rng.randint(consumed, captured)))
+                        self.assertEqual(session.feed(stream[start:rng.choice((captured, rng.randint(start, captured)))]), 0)
+                elif paused:
+                    session.resume()
+                while captured > consumed and session.progress().state == "recording":
+                    end = rng.choice((captured, min(captured, consumed + rng.randint(1, 2 * largest))))
+                    consumed += session.feed(stream[consumed:end])
+            for _ in range(200):
+                session.resume()
+                while captured > consumed and session.progress().state == "recording":
+                    consumed += session.feed(stream[consumed:captured])
+                result = session.finish()
+                if result.reason != "TimeoutError" and captured == consumed:
+                    break
+            if not captured:
+                continue
+            if any(chunk not in stream[:captured] for chunk in gone):
+                lost += 1
+                self.assertEqual((result.state, result.reason), ("recoverable", "missing-input"), seed)
+                self.assertGreater(result.gaps[0].end_sample, result.confirmed_range.end_sample, seed)
+            elif not gone:
+                correct += 1
+                self.assertEqual((result.state, result.input_range.end_sample), ("completed", captured // 2), seed)
+        self.assertGreater(min(lost, correct), 100)
+
+    def test_a_lost_chunk_does_not_keep_the_audio_after_it(self):
+        with patch.object(voice, "_KEPT_BYTES", 2 * len(SECOND)):
+            session = self.paused()
+            session.feed(noise(5, 6))
+            session.feed(noise(6, 7))
+            session.resume()
+            for second in range(6, 40):
+                session.feed(noise(second, second + 1))
+                self.assertLessEqual(len(session._heard), 4 * len(SECOND))
+            self.assertEqual(session.finish().reason, "missing-input")
+            session.resume()
+            for at in range(0, len(SECOND), 6400):  # It comes back late, in pieces.
+                session.feed(noise(5, 6)[at:at + 6400])
+            self.assertEqual(session.finish().confirmed_range, SampleRange(0, 40 * 16000))
+
+    def test_the_exact_end_replaces_the_count_after_one_minute(self):
+        session = self.paused()
+        for second in (*range(5, 70), 69, 66):  # The repeat of 69 is recognized. Later ones are only counted.
+            session.feed(noise(second, second + 1))
+        self.assertEqual(session.progress().input_range.end_sample, 71 * 16000)
+        session.resume()
+        session.feed(noise(5, 70))
+        self.assertEqual(session.finish().reason, "missing-input")
+        session.resume()
+        self.assertEqual(session.finish(end_sample=70 * 16000).confirmed_range, SampleRange(0, 70 * 16000))
+        # It does not hide a chunk of the first minute.
+        session = self.paused()
+        session.feed(noise(5, 6))
+        session.resume()
+        session.feed(noise(6, 7))
+        self.assertEqual(session.finish(end_sample=6 * 16000).reason, "missing-input")
+
     def test_random_hosts(self):
         careless = 0
         for seed in range(int(os.environ.get("VOICE_PAUSE_SCHEDULES", "2000"))):
@@ -771,6 +921,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([event["type"] for event in events], ["ready", "transcript", "end"])
         self.assertEqual(voice.replay_voice_stream_events(events)["confirmedText"], "kept text")
 
+    def test_the_outcome_and_the_final_event_have_the_same_text(self):
+        engine = self.Engine()
+        engine.hyp = lambda: SimpleNamespace(hypstr="hi\ud800there")
+        for sink in ([].append, None):
+            session = DecodeSession(engine, on_event=sink, emit_interim=False)
+            session.feed(b"\1\0" * 160)
+            session.drain()
+            self.assertEqual(session.partial(), "hi\ufffdthere")
+            self.assertEqual((session.finish(), session.outcome.text), ("hi\ufffdthere",) * 2)
+            if sink:
+                self.assertEqual(sink.__self__[1]["text"], "hi\ufffdthere")
+        self.assertEqual(voice.decode([b"\1\0"], engine), "hi\ufffdthere")
+        commits = []
+        long = LongAudioSession(Script([ms(100, 900, "a\udfff")]), segment_seconds=5, on_segment=commits.append)
+        long.feed(SECOND)
+        self.assertEqual((long.finish().text, commits[0].words[0].text), ("a\ufffd", " a\ufffd"))
+
     def test_without_events_the_text_stays_beside_the_old_status(self):
         self.assertEqual(self.session().status, "error")
 
@@ -824,9 +991,18 @@ class ReplayTests(unittest.TestCase):
         for extra, accepted in (("", True), ("a", False)):
             text = "a" * (voice.VOICE_STREAM_MAX_TEXT_BYTES - 3) + half + extra
             self.assertEqual(voice.parse_voice_stream_event(json.dumps(final(0, text))) is not None, accepted)
-        events = [{**final(0, f"x{half}"), "isFinal": False}, final(1, f"{half}b"), {"type": "end"}]
-        self.assertEqual(node("console.log(JSON.stringify(api.replayVoiceStreamEvents(JSON.parse(process.argv[1]))))",
-                              json.dumps(events)), voice.replay_voice_stream_events(events))
+        # In every field. "s\ud800" and "s\udfff" are one segment, because both are stored as "s\ufffd".
+        extra = {"recordingId": f"r{half}", "detectedLanguage": f"en{half}", "timestamps": {
+            "startMs": 0, "endMs": 9, "words": [{"word": f"w{half}", "startMs": 0, "endMs": 9}]}}
+        events = [{**final(0, f"x{half}", **extra), "isFinal": False}, final(1, f"{half}b", **extra),
+                  {**final(2, "one", **extra), "segmentId": "s\ud800"}, {**final(2, "two", **extra), "segmentId": "s\udfff"},
+                  {**final(3, "other"), "recordingId": "r\ufffd"}, {"type": "end", "recordingId": f"r{half}"}]
+        result = voice.replay_voice_stream_events(events, recording_id=f"r{half}")
+        self.assertEqual(result["confirmedText"], "\ufffdb one other")
+        json.dumps(result, ensure_ascii=False).encode()
+        self.assertEqual(node("console.log(JSON.stringify(api.replayVoiceStreamEvents(JSON.parse(process.argv[1]), "
+                              "{ recordingId: JSON.parse(process.argv[2]) })))", json.dumps(events),
+                              json.dumps(f"r{half}")), result)
 
 
 class CapabilityParityTests(unittest.TestCase):
@@ -920,6 +1096,16 @@ class CommandTests(unittest.TestCase):
         self.fails(self.folder / "missing.wav", problem="missing.wav: No such file", fix="path")
         self.fails(self.wav, problem="recognizer failed: cannot open hmm.bin", fix="model",
                    pocketsphinx=broken(RuntimeError(f"cannot open {self.folder}/hmm.bin")))
+        for words, line in (
+            ("decode/init failed on /home/me/private folder/hmm.bin", "decode/init failed on hmm.bin."),
+            ("cannot open private folder/models/hmm.bin", "cannot open private hmm.bin."),
+            ("cannot open 'private folder/models/hmm.bin'", "cannot open 'hmm.bin'."),
+            ("cannot open secret_tenant/hmm.bin", "cannot open hmm.bin."),
+            ("HTTP/1.1 error for path=C:\\home\\me\\hmm.bin", "HTTP/1.1 error for path=hmm.bin."),
+            ("read/write: ../secret/hmm.bin or ~/secret/lm.bin", "read/write: hmm.bin or lm.bin."),
+            ("I/O error", "I/O error."),
+        ):
+            self.fails(self.wav, problem=f"recognizer failed: {line}", fix="model", pocketsphinx=broken(RuntimeError(words)))
         self.fails(self.wav, problem="refused the audio", fix="--recognizer", pocketsphinx=broken(ValueError("library words")))
         self.fails(self.wav, problem="dependency unavailable", fix="pocketsphinx", pocketsphinx=None)
         self.fails(self.wav, "--long", "--segment-seconds", 0, problem="positive segment", fix="--segment-seconds")
