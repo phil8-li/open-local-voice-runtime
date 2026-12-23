@@ -121,9 +121,9 @@ function validateVoiceStreamEventObject(raw) {
             return null;
         if (rawTimestamps === undefined) {
             if (detectedLanguage === undefined && recordingId === undefined) {
-                return { type, segmentId, revision, text, isFinal };
+                return { type, segmentId, revision: revision + 0, text, isFinal };
             }
-            const event = { type, segmentId, revision, text, isFinal };
+            const event = { type, segmentId, revision: revision + 0, text, isFinal };
             if (detectedLanguage !== undefined)
                 event.detectedLanguage = detectedLanguage;
             if (recordingId !== undefined)
@@ -133,7 +133,7 @@ function validateVoiceStreamEventObject(raw) {
         const timestamps = validateTimestamps(rawTimestamps);
         if (!timestamps)
             return null;
-        const event = { type, segmentId, revision, text, isFinal, timestamps };
+        const event = { type, segmentId, revision: revision + 0, text, isFinal, timestamps };
         if (detectedLanguage !== undefined)
             event.detectedLanguage = detectedLanguage;
         if (recordingId !== undefined)
@@ -480,6 +480,80 @@ export function createRecordingRouter(options = {}) {
 function isOffset(value) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
+const MAX_LISTED_GAPS = 1000;
+// Scripts written without spaces between words. Hangul is excluded.
+const STARTS_CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
+// Reading the text so far would be quadratic.
+function transcriptJoiner() {
+    let text = "";
+    let last = "";
+    return {
+        add(part) {
+            if (!part)
+                return;
+            // V8 14.6 misses astral characters before `$`.
+            if (text && !(part >= "\u3000" && STARTS_CJK.test(part) &&
+                STARTS_CJK.test(last.slice(last.codePointAt(last.length - 2) > 0xffff ? -2 : -1))))
+                text += " ";
+            text += part;
+            last = part;
+        },
+        text: () => text,
+    };
+}
+/** Join finals. No space between two CJK characters; one space at every other border. */
+export function joinTranscript(parts) {
+    const joined = transcriptJoiner();
+    for (const part of parts)
+        joined.add(part);
+    return joined.text();
+}
+function longAudioWords(raw) {
+    if (!Array.isArray(raw) || !raw.length || raw.length > VOICE_STREAM_MAX_TIMESTAMP_WORDS)
+        return null;
+    const words = [];
+    for (const item of raw) {
+        const text = safeField(item, "text");
+        const startSample = safeField(item, "startSample");
+        const endSample = safeField(item, "endSample");
+        if (typeof text !== "string" || !text || !fits(text, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
+            !isOffset(startSample) || !isOffset(endSample) || endSample < startSample)
+            return null;
+        words.push({ text, startSample, endSample });
+    }
+    return words;
+}
+/** Copy the valid optional fields. A bad one never costs the host a final. */
+function addExtras(raw, segment) {
+    if (!("kind" in raw || "stableText" in raw || "language" in raw || "levelDbfs" in raw ||
+        "forced" in raw || "revised" in raw || "words" in raw))
+        return;
+    const kind = safeField(raw, "kind");
+    const reason = safeField(raw, "reason");
+    const stableText = safeField(raw, "stableText");
+    const language = safeField(raw, "language");
+    const levelDbfs = safeField(raw, "levelDbfs");
+    if (kind === "speech" || kind === "silence")
+        segment.kind = kind;
+    else if (kind === "gap" && segment.isFinal && !segment.text && isId(reason)) {
+        segment.kind = kind;
+        segment.reason = reason;
+    }
+    if (typeof stableText === "string" && segment.text.startsWith(stableText))
+        segment.stableText = stableText;
+    if (typeof language === "string" && language && fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
+        segment.language = language;
+    if (typeof levelDbfs === "number" && Number.isFinite(levelDbfs))
+        segment.levelDbfs = levelDbfs;
+    for (const key of ["forced", "revised"]) {
+        const value = safeField(raw, key);
+        if (typeof value === "boolean")
+            segment[key] = value;
+    }
+    const words = longAudioWords(safeField(raw, "words"));
+    if (words)
+        segment.words = words;
+}
 function longAudioSnapshot(raw) {
     try {
         if (typeof raw === "string") {
@@ -507,10 +581,22 @@ function longAudioSnapshot(raw) {
             return null;
         if (type === "input")
             return { type, recordingId, endSample };
-        if (type !== "transcript")
+        if (type === "end") {
+            const state = field(raw, "state");
+            return state === "completed" || state === "cancelled" || state === "failed"
+                ? { type, recordingId, state, endSample } : null;
+        }
+        if (type !== "transcript" && type !== "gap")
             return null;
         const startSample = field(raw, "startSample");
         const segmentIndex = field(raw, "segmentIndex");
+        if (type === "gap") {
+            const reason = field(raw, "reason");
+            if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) || !isId(reason))
+                return null;
+            return { type: "transcript", recordingId, segmentIndex: segmentIndex + 0, revision: 0, text: "", isFinal: true,
+                startSample: startSample + 0, endSample, kind: "gap", reason };
+        }
         const revision = field(raw, "revision");
         const text = field(raw, "text");
         const isFinal = field(raw, "isFinal");
@@ -518,7 +604,13 @@ function longAudioSnapshot(raw) {
             !isOffset(revision) || typeof isFinal !== "boolean" || typeof text !== "string" ||
             !fits(text, VOICE_STREAM_MAX_TEXT_BYTES))
             return null;
-        return { type, recordingId, segmentIndex, revision, text, isFinal, startSample, endSample };
+        const segment = { type, recordingId, segmentIndex: segmentIndex + 0, revision: revision + 0, text, isFinal,
+            startSample: startSample + 0, endSample };
+        try {
+            addExtras(raw, segment);
+        }
+        catch { } // A proxy trap.
+        return segment;
     }
     catch {
         return null; // Bad JSON, accessors or revoked proxies.
@@ -526,8 +618,9 @@ function longAudioSnapshot(raw) {
 }
 /**
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
- * contiguous range; even silence needs an empty final. Only the confirmed prefix
- * is durable. After a recoverable error replay from retryFromSample on resume.
+ * contiguous range; even silence needs an empty final, and audio that was never
+ * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
+ * error replay from retryFromSample on resume. A producer's `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true, }) {
@@ -542,25 +635,59 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
     let input = 0;
     let confirmed = 0;
     let next = 0;
-    let finalText = "";
+    let gapSamples = 0;
+    let finals = transcriptJoiner();
+    const gaps = [];
     function terminal() {
         return status === "completed" || status === "cancelled" || status === "failed";
     }
     function state() {
         const pendingTail = { startSample: confirmed, endSample: input };
+        const head = pending.get(next);
+        const listed = gaps.map((gap) => ({ ...gap }));
+        if (error && confirmed < input)
+            listed.push({ ...pendingTail, ...error });
         return {
             recordingId, state: status, segmentIndex: next, elapsedMs: input / 16,
             inputRange: { startSample: 0, endSample: input },
             confirmedRange: { startSample: 0, endSample: confirmed },
             pendingTail, retryFromSample: confirmed, error: error && { ...error },
-            gaps: error && confirmed < input ? [{ ...pendingTail, ...error }] : [],
-            partialText: pending.get(next)?.text ?? "", finalText,
+            gaps: listed, gapSamples,
+            partialText: head?.text ?? "", stableText: head?.stableText ?? "", finalText: finals.text(),
         };
     }
     function interrupt(reason, retryHint, recoverable) {
         pending.clear();
         status = recoverable ? "recoverable" : "failed";
         error = { reason, retryHint, recoverable };
+    }
+    function addGap({ startSample, endSample, reason = "" }) {
+        gapSamples += endSample - startSample;
+        const last = gaps.at(-1);
+        if (last && last.reason === reason && last.endSample === startSample)
+            last.endSample = endSample;
+        else if (gaps.length < MAX_LISTED_GAPS) {
+            gaps.push({ startSample, endSample, reason, recoverable: false,
+                retryHint: "Record this part again if you need it" });
+        }
+    }
+    function complete(ended) {
+        if (status !== "recording")
+            return;
+        if ((!input && !ended) || confirmed !== input || pending.size) {
+            interrupt("missing-final", "Resume and replay from the last confirmed sample", true);
+        }
+        else {
+            status = "completed";
+        }
+    }
+    function cancel() {
+        if (terminal())
+            return;
+        status = "cancelled";
+        pending.clear();
+        finals = transcriptJoiner();
+        error = null;
     }
     function push(raw) {
         if (terminal())
@@ -583,11 +710,21 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             input = event.endSample;
             return { status: "accepted", commits: [] };
         }
+        if (event.type === "end") {
+            input = Math.max(input, event.endSample);
+            if (event.state === "completed")
+                complete(true);
+            else if (event.state === "cancelled")
+                cancel();
+            else
+                interrupt("producer-failed", "Replay the audio in a new recording", false);
+            return { status: "accepted", commits: [] };
+        }
         if (status !== "recording")
             return { status: "ignored", reason: "paused" };
         const index = event.segmentIndex;
         const previous = pending.get(index);
-        if (index < next || previous?.isFinal || (previous && event.revision <= previous.revision)) {
+        if (index < next || previous?.isFinal || (previous && event.kind !== "gap" && event.revision <= previous.revision)) {
             return { status: "ignored", reason: "stale-or-duplicate" };
         }
         // Reserve room for the missing head even when all future events arrive first.
@@ -596,6 +733,9 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
         if (event.endSample > input || event.startSample - confirmed < index - next ||
             (index === next && event.startSample !== confirmed))
             return { status: "ignored", reason: "invalid" };
+        // A gap has no revision on the wire.
+        if (event.kind === "gap" && previous)
+            event.revision = Math.max(event.revision, previous.revision + 1);
         pending.set(index, event);
         const commits = [];
         // The contiguous index watermark is an exact replay filter, even after eviction.
@@ -611,8 +751,10 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
                 break;
             pending.delete(next++);
             confirmed = head.endSample;
-            if (collectText && head.text)
-                finalText += (finalText ? " " : "") + head.text;
+            if (head.kind === "gap")
+                addGap(head);
+            else if (collectText)
+                finals.add(head.text);
             commits.push(head);
         }
         return { status: "accepted", commits };
@@ -627,23 +769,11 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             return state();
         },
         finish() {
-            if (status === "recording") {
-                if (!input || confirmed !== input || pending.size) {
-                    interrupt("missing-final", "Resume and replay from the last confirmed sample", true);
-                }
-                else {
-                    status = "completed";
-                }
-            }
+            complete(false);
             return state();
         },
         cancel() {
-            if (!terminal()) {
-                status = "cancelled";
-                pending.clear();
-                finalText = "";
-                error = null;
-            }
+            cancel();
             return state();
         },
     };
@@ -694,7 +824,7 @@ function safeField(raw, key) {
 }
 function isDefaultPocketSphinxProvider(name) {
     const lower = name.trim().toLowerCase();
-    return lower === "pocketsphinx-en-us" || lower === "pocketsphinx";
+    return /^pocketsphinx([-_]en[-_]us)?$/.test(lower);
 }
 function isChineseLanguageTag(language) {
     const lower = language.trim().toLowerCase();
@@ -909,10 +1039,10 @@ export function probeVoiceProviderCapabilities(provider, options) {
     const rawTimestamps = capabilitiesFailed
         ? undefined
         : (safeField(capSource, "timestamps") ?? (capSource !== provider ? safeField(provider, "timestamps") : undefined));
-    const hotwords = rawHotwords === undefined && isPocketSphinx
+    const hotwords = isPocketSphinx
         ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords)
         : normalizeCapabilityDetail(rawHotwords, `Provider '${providerName}' did not declare hotwords support.`);
-    const timestamps = rawTimestamps === undefined && isPocketSphinx
+    const timestamps = isPocketSphinx
         ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps)
         : normalizeCapabilityDetail(rawTimestamps, `Provider '${providerName}' did not declare timestamps support.`);
     return { provider: providerName, languages, hotwords, timestamps };

@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Run from the repository root: npm run build && node site/serve.mjs --root .
+     Then open http://127.0.0.1:4321/examples/browser-capture/ -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Browser capture</title>
+    <link rel="icon" href="data:,">
+    <style>
+      /* System colors only: they follow the light, dark and high contrast settings. */
+      :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+      body { max-width: 36rem; margin: 0 auto; padding: 2rem 1rem; }
+      h1 { font-size: 1.5rem; margin: 0; }
+      .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.5rem 0 1rem; }
+      button { font: inherit; min-height: 2.75rem; padding: 0 1.25rem; }
+      #status { min-height: 3rem; }
+      meter { width: 100%; height: 1.25rem; }
+      dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1.5rem; font-variant-numeric: tabular-nums; }
+      dd { margin: 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Browser capture</h1>
+      <p>Records your microphone as 16 kHz audio. The audio stays in this page until you save it.</p>
+      <div class="actions">
+        <button id="record" type="button">Record</button>
+        <button id="stop" type="button" disabled>Stop</button>
+        <button id="save" type="button" disabled>Save WAV</button>
+      </div>
+      <p id="status" role="status">Ready</p>
+      <label for="level">Input level</label>
+      <meter id="level" min="-60" max="0" value="-60"></meter>
+      <dl>
+        <dt>Length</dt><dd id="length">0.0 s</dd>
+        <dt>Missing audio</dt><dd id="missing">None</dd>
+        <dt>Microphone rate</dt><dd id="rate">Not started</dd>
+      </dl>
+    </main>
+    <noscript>This page needs JavaScript.</noscript>
+    <script type="module" src="capture.js"></script>
+  </body>
+</html>

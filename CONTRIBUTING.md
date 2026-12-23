@@ -1,11 +1,11 @@
 # Contributing to Open Local Voice Runtime
 
-Thank you for helping improve **Open Local Voice Runtime**. This repository contains an independent offline Python decoder (`local_voice.py`), a zero-dependency TypeScript stream/session runtime (`src/index.ts`), a WER/CER evaluation harness (`bench_wer_cer.py`), and a zero-build static landing site (`site/`).
+Thank you for helping improve **Open Local Voice Runtime**. This repository contains the live runtime (`local_voice_runtime/`), the clip tools (`local_voice.py`), a zero-dependency TypeScript receiver and PCM converter (`src/`), evaluation harnesses (`bench_*.py`), and a static site without a build step (`site/`). [AGENTS.md](AGENTS.md) has the module map and the rules that a change must keep.
 
 ## Prerequisites
 
 - **Node.js 24+** (`npm ci` installs only `typescript` as a devDependency)
-- **Python 3.10+** (standard library is enough for all 68 model-independent tests; install into a virtual environment with `pip install .` when exercising PocketSphinx)
+- **Python 3.10+** (the standard library is enough for the tests; install into a virtual environment with `pip install '.[whisper]'` or `'.[mlx]'` to run an engine)
 
 ## Local development workflow
 
@@ -13,13 +13,13 @@ Thank you for helping improve **Open Local Voice Runtime**. This repository cont
    ```sh
    npm ci
    ```
-2. Run the full TypeScript and Python test suites (85 tests total):
+2. Run the full TypeScript and Python test suites:
    ```sh
    npm run typecheck
    npm test
    python3 -m unittest -v
    ```
-3. Keep compiled `dist/` synchronized whenever you edit `src/index.ts`:
+3. Keep compiled `dist/` synchronized whenever you edit `src/`:
    ```sh
    npm run build
    git diff --exit-code dist/

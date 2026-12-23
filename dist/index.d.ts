@@ -160,6 +160,9 @@ export type LongAudioError = {
     retryHint: string;
 };
 export type LongAudioGap = LongAudioRange & LongAudioError;
+export type LongAudioWord = LongAudioRange & {
+    text: string;
+};
 export type LongAudioSegment = LongAudioRange & {
     type: "transcript";
     recordingId: string;
@@ -167,12 +170,38 @@ export type LongAudioSegment = LongAudioRange & {
     revision: number;
     text: string;
     isFinal: boolean;
+    /** "gap" commits hold no text: `reason` says why the audio was never recognized. */
+    kind?: "speech" | "silence" | "gap";
+    /** Start of `text` that later partials keep. The final can still differ: see `revised`. */
+    stableText?: string;
+    language?: string;
+    reason?: string;
+    /** Cut at the length limit, not at a pause. */
+    forced?: boolean;
+    /** The final does not start with the last stable text. */
+    revised?: boolean;
+    /** Peak level of the range. On a silence commit it shows how loud the skipped audio was. */
+    levelDbfs?: number;
+    words?: LongAudioWord[];
+};
+/** Audio that was never captured or never recognized. It takes one index, like a final. */
+export type LongAudioGapEvent = LongAudioRange & {
+    type: "gap";
+    recordingId: string;
+    segmentIndex: number;
+    reason: string;
+};
+export type LongAudioEndEvent = {
+    type: "end";
+    recordingId: string;
+    state: "completed" | "cancelled" | "failed";
+    endSample: number;
 };
 export type LongAudioEvent = {
     type: "input";
     recordingId: string;
     endSample: number;
-} | LongAudioSegment | ({
+} | LongAudioSegment | LongAudioGapEvent | LongAudioEndEvent | ({
     type: "error";
     recordingId: string;
 } & LongAudioError);
@@ -182,13 +211,18 @@ export type LongAudioProgress = {
     inputRange: LongAudioRange;
     confirmedRange: LongAudioRange;
     pendingTail: LongAudioRange;
+    /** The first 1,000 committed gaps, then the tail that an error left open. */
     gaps: LongAudioGap[];
+    /** Samples in all committed gaps, listed or not. A completed recording can have some. */
+    gapSamples: number;
     error: LongAudioError | null;
     /** Next unconfirmed index, initially zero. */
     segmentIndex: number;
     elapsedMs: number;
     retryFromSample: number;
     partialText: string;
+    /** Start of partialText that will not change before the final. */
+    stableText: string;
     finalText: string;
 };
 export type LongAudioPushResult = {
@@ -216,10 +250,13 @@ export type LongAudioSessionOptions = {
     /** Set false and consume push().commits for memory independent of transcript length. */
     collectText?: boolean;
 };
+/** Join finals. No space between two CJK characters; one space at every other border. */
+export declare function joinTranscript(parts: Iterable<string>): string;
 /**
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
- * contiguous range; even silence needs an empty final. Only the confirmed prefix
- * is durable. After a recoverable error replay from retryFromSample on resume.
+ * contiguous range; even silence needs an empty final, and audio that was never
+ * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
+ * error replay from retryFromSample on resume. A producer's `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export declare function createLongAudioSession({ recordingId, maxSegments, collectText, }: LongAudioSessionOptions): LongAudioSession;

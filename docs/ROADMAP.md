@@ -1,5 +1,17 @@
 # Roadmap
 
+## Done in 0.2.0
+
+Live sessions with partial text, neural speech detection, local Mandarin, English and mixed-speech engines, a crash-safe journal, named gaps, and exact resampling in Python and TypeScript.
+
+## Next, when someone needs it
+
+- Results of the [device protocol](DEVICE_PROTOCOL.md) from real microphones.
+- A native streaming engine for a faster first partial. The `Engine` protocol would need an incremental form.
+- Word times for engines without them, and speaker labels, as separate steps after a commit.
+
+Each needs a second real user or a measured gain first. The sections below are the record of 0.1.0.
+
 ## P0 · Before integrating a change (Complete)
 
 Test silence, odd sample counts, wrong sample rates, truncated headers, duplicate finals, out-of-order revisions, and stale `recordingId` isolation. Verify whole WAV and PCM chunks separately.

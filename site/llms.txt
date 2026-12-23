@@ -1,6 +1,6 @@
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
 
 ## Primary surfaces
 
@@ -12,6 +12,11 @@
 ## Repository documentation
 
 - [README](https://github.com/phil8-li/open-local-voice-runtime/blob/main/README.md)
+- [API reference](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/API.md)
+- [Troubleshooting](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/TROUBLESHOOTING.md)
+- [Performance](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/PERFORMANCE.md)
+- [Limitations](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/LIMITATIONS.md)
+- [Migration](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/MIGRATION.md)
 - [Architecture](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/ARCHITECTURE.md)
 - [Product requirements](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/REQUIREMENTS.md)
 - [Verification & stress benchmarks](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/TESTING.md)
@@ -20,9 +25,9 @@
 
 ## Verified key facts
 
-- License: MIT (PocketSphinx `>=5.0.4,<6` is a separate optional Python dependency)
+- License: MIT (PocketSphinx `>=5.0.4,<6` is a separate Python dependency; other engines are optional extras)
 - Author: Haoyang (Phil) Li (phil8-li)
-- Tests: 85 passing (68 Python + 17 Node 24 TypeScript)
+- Tests: 185 passing (134 Python + 51 Node 24 TypeScript)
 - npm package: `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
 - Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e
 - Core invariant: Late finals from cancelled recording A never affect recording B; `onReleaseDevice` runs once before `onTerminal`.

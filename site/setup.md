@@ -5,7 +5,7 @@ This runbook provides exact, deterministic commands to install, verify, and inte
 ## Prerequisites
 
 - **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; `typescript` is a devDependency for building).
-- **Python offline decoder**: Python 3.10+ (standard library runs all 68 model-independent tests; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
+- **Python offline decoder**: Python 3.10+ (the standard library runs the 134 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
 - **Audio conversion (optional)**: `ffmpeg` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
 
 ## Path 1 — Install the TypeScript package (no Python required)
@@ -66,7 +66,15 @@ ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav
 .venv/bin/local-voice clip.wav
 ```
 
-## Run full repository verification (85 tests)
+Add live text and a multilingual engine:
+
+```sh
+.venv/bin/python -m pip install '.[mlx]'     # Apple silicon. Every other machine: '.[whisper]'
+.venv/bin/local-voice-live doctor             # Names what is missing and the command that installs it
+.venv/bin/local-voice-live transcribe clip.wav
+```
+
+## Run full repository verification (185 tests)
 
 ```sh
 npm ci
@@ -77,9 +85,9 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 17 passing Node 24 tests, 0 failures.
-- `python3 -m unittest -v`: 68 passing Python tests, 0 failures.
-- `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/index.ts`).
+- `npm test`: 51 passing Node 24 tests, 0 failures.
+- `python3 -m unittest -v`: 134 passing Python tests, 0 failures.
+- `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 
 ## Failure handling & consumer rules
 
@@ -87,4 +95,6 @@ Expected results:
 2. **Handle backpressure explicitly**: When `session.push()` returns `{ status: "backpressure" }` (or Python `DecodeSession.feed()` returns `False`), call `drain()` / `drainEvents()` and retry. Control events (`end`, `error`) are never blocked by backpressure.
 3. **Never log raw transcripts**: Retain `stats()` for telemetry; it deliberately excludes recording IDs, transcript text, and error reasons.
 4. **Invalid WAV inputs**: Catch `InvalidAudioError` (subclass of `ValueError`) and re-encode to mono 16 kHz signed 16-bit LE PCM within 5 minutes (9,600,000 bytes).
-5. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply `--recognizer module:factory` to `bench_wer_cer.py --manifest` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.
+5. **Lost audio**: A live recording can complete with gaps. Check `gaps` before you treat its text as whole.
+6. **Stored speech**: A journal holds transcript text and a spool holds audio. Both are off unless the host passes them.
+7. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply `--recognizer module:factory` to `bench_wer_cer.py --manifest` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.

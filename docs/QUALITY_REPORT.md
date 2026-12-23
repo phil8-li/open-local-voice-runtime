@@ -1,5 +1,7 @@
 # Offline Reproducible Quality Report
 
+> A record of one revision before 0.1.0 was complete. Its test counts and file sizes belong to that revision. [Performance](PERFORMANCE.md) has the current numbers.
+
 This report compares the baseline revision (`0f4ded03b5a046739e482e99fe9a247597bc002e`) against the upgraded runtime (`main` after merging streaming parity, capability probing, holdout evaluation, stress benchmarks, and standalone examples).
 
 > **Strict Separation Notice:** This document separates **Event Pipeline & Deterministic Synthetic Evaluation** (fully verified offline on this machine) from **Real Acoustic ASR Evaluation** (unverified locally because neither `pocketsphinx` / Mandarin / bilingual acoustic models nor physical capture microphones nor licensed external real speech corpora are installed here). No acoustic WER/CER or live microphone claims follow from the synthetic measurements below.
@@ -76,8 +78,8 @@ Both stress suites preserve the original default caps (`MAX_CLIP_SECONDS = 300`,
 
 1. **English (`en`, WER):** Unicode NFC → lowercase → curly apostrophes (`\u2018`, `\u2019`) to ASCII `'` → regex `[a-z0-9]+(?:'[a-z0-9]+)*`.
 2. **Mandarin (`zh`, CER):** Unicode NFC → lowercase → strip whitespace and Unicode categories `P` (punctuation), `Z` (separators), `C` (control) → individual character tokens.
-3. **Code-Switched (`zh-en`, MER):** Unicode NFC → fullwidth ASCII alphanumeric (`U+FF10..FF19`, `U+FF21..FF3A`, `U+FF41..FF5A`) mapped to halfwidth → lowercase → curly apostrophes to ASCII `'` → each CJK ideograph (`U+3400..4DBF`, `U+4E00..9FFF`, `U+F900..FAFF`) emitted as 1 token and each contiguous ASCII alphanumeric/contraction word emitted as 1 word token; whitespace/punctuation stripped.
-4. **Proper-Noun Recall:** Each reference proper noun and the hypothesis are normalized with `normalize_mixed_tokens`; a noun matches if its normalized token sequence appears contiguously in the hypothesis tokens.
+3. **Code-Switched (`zh-en`, MER):** Unicode NFKC, which also maps fullwidth characters to halfwidth → lowercase → curly apostrophes to ASCII `'` → each contiguous ASCII alphanumeric/contraction word is 1 token, and every other letter or digit is 1 token of its own. So `café` counts as `caf` and `é`. Whitespace and punctuation are dropped.
+4. **Proper-Noun Recall:** Each reference proper noun and the hypothesis are normalized with the rule of their language above (the English rule drops accented letters); a noun matches if its normalized token sequence appears contiguously in the hypothesis tokens.
 5. **False Insertions & Silence Hallucinations:** Total Levenshtein insertions over reference tokens, plus exact count/rate of non-empty hypotheses emitted on empty-reference silence/noise clips.
 
 ### Stratification & Results (50 EN + 50 ZH + 50 ZH-EN; 10 each of `names`, `numbers`, `accents`, `silence`, `background_noise`)
