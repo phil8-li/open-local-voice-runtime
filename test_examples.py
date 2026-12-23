@@ -540,12 +540,47 @@ class FaultScenarioExampleTests(unittest.TestCase):
         self.assertTrue(single["allPassed"])
 
 
+class LiveExampleTests(unittest.TestCase):
+    @unittest.skipIf(NODE_BIN is None, "node is required")
+    def test_live_view_shows_commits_gaps_and_an_incomplete_recording(self) -> None:
+        view = str(EXAMPLES_DIR / "live_view.mjs")
+        demo = _run_cmd([NODE_BIN, view, "--demo"])
+        self.assertEqual(demo.returncode, 0, demo.stderr)
+        self.assertEqual(demo.stdout.splitlines(), [
+            "00:00:00  我们明天再讨论",
+            "00:00:02  (3.0 s missing: device-change)",
+            "00:00:05  open source 项目",
+            "completed: 00:00:07, 3.0 s missing",
+        ])
+        lines = ["", "not json", json.dumps({"type": "input", "recordingId": "r", "endSample": 32000}), "secret words"]
+        cut = _run_cmd([NODE_BIN, view], input_text="\n".join(lines))
+        self.assertEqual(cut.returncode, 3)
+        self.assertEqual(cut.stdout, "recoverable: 00:00:02, 0.0 s missing\n")
+        self.assertEqual(cut.stderr, "2 events were not valid here\n")
+        self.assertEqual(_run_cmd([NODE_BIN, view], input_text="").returncode, 3)
+
+    @unittest.skipUnless((REPO_ROOT / "local_voice_runtime" / "live.py").is_file(), "needs the live runtime")
+    def test_live_demo_ends_complete_without_a_model(self) -> None:
+        demo = _run_cmd([sys.executable, str(EXAMPLES_DIR / "live.py"), "--demo"])
+        self.assertEqual(demo.returncode, 0, demo.stderr)
+        self.assertIn("go forward ten meters", demo.stdout)
+        self.assertIn("then stop", demo.stdout)
+        self.assertRegex(demo.stdout, r"completed: 4\.20 s, 0 gaps\n$")
+
+    def test_capture_page_loads_only_its_own_files(self) -> None:
+        page = EXAMPLES_DIR / "browser-capture"
+        source = "".join((page / name).read_text(encoding="utf-8") for name in ("index.html", "capture.js", "worklet.js"))
+        for upload in ("fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "localStorage", "https://"):
+            self.assertNotIn(upload, source)
+        self.assertIn('from "../../dist/pcm.js"', source)
+
+
 class ExampleHygieneTests(unittest.TestCase):
     def test_python_310_syntax_executable_package_imports_and_zero_personal_paths(self) -> None:
         example_files = sorted(
             path for path in EXAMPLES_DIR.iterdir() if path.is_file() and path.suffix in (".py", ".mjs")
         )
-        self.assertEqual(len(example_files), 8)
+        self.assertEqual(len(example_files), 10)
 
         forbidden = (
             "/" + "google/src",
