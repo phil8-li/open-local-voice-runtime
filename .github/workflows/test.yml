@@ -17,27 +17,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: python -m pip install .
+      - run: python -m pip install --require-hashes -r requirements/ci.txt
+      - run: python -m pip install --no-deps --no-build-isolation .
       - run: python -m unittest -v
       - run: python -O examples/replay_parity.py --json
       - run: python bench_wer_cer.py --json
       - run: local-voice --help
       - run: local-voice --capabilities
+      - run: local-voice-live --help
       - name: Verify clean-directory Python wheel install
         run: |
           TMPDIR="$(mktemp -d)"
           python -m venv "$TMPDIR/venv"
-          python -m pip wheel --no-deps --wheel-dir "$TMPDIR" .
-          "$TMPDIR/venv/bin/python" -m pip install "$TMPDIR"/*.whl
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$TMPDIR" .
+          "$TMPDIR/venv/bin/python" -m pip install --require-hashes -r requirements/ci.txt
+          "$TMPDIR/venv/bin/python" -m pip install --no-deps "$TMPDIR"/*.whl
           mkdir -p "$TMPDIR/examples"
-          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py "$TMPDIR/examples/"
+          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             "$TMPDIR/venv/bin/local-voice" --help
             "$TMPDIR/venv/bin/local-voice" --capabilities
+            "$TMPDIR/venv/bin/local-voice-live" --help
             "$TMPDIR/venv/bin/python" - <<'PY'
           import json, subprocess, sys, wave
           from pathlib import Path
+          import local_voice_runtime
+          for name in local_voice_runtime.__all__:
+              getattr(local_voice_runtime, name)  # Every public name loads without a model.
           from local_voice import (
               DecodeSession,
               InvalidAudioError,
@@ -68,22 +75,58 @@ jobs:
             "$TMPDIR/venv/bin/python" examples/cli_transcribe.py --capabilities --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/headless_stream.py --demo --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/fault_scenarios.py --scenario all --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/live.py --demo >/dev/null
           )
           rm -rf "$TMPDIR"
 
-  typescript:
-    runs-on: ubuntu-latest
+  # The core needs only the standard library, so this job installs nothing.
+  python-core:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python-version: '3.10' }
+          - { os: ubuntu-latest, python-version: '3.12' }
+          - { os: ubuntu-latest, python-version: '3.14' }
+          - { os: macos-15, python-version: '3.12' }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest -v
+
+  # The journal lock uses another system call on Windows. The benchmarks need Unix.
+  python-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest -v test_audio test_journal test_live_core
+
+  typescript:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [24, 26]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # The tests compare with the 0.1.0 build.
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: node examples/replay_parity.mjs --demo
       - run: node examples/headless_stream.mjs --demo
       - run: node examples/fault_scenarios.mjs --scenario all
+      - run: node examples/live_view.mjs --demo
       - run: npm pack --dry-run
       - name: Verify clean-directory npm tarball install
         run: |
@@ -131,6 +174,10 @@ jobs:
               consumer.push({ type: "transcript", recordingId: "r3", segmentId: "s1", revision: 1, text: "headless", isFinal: true });
               consumer.stop();
               assert.equal(consumer.confirmedText(), "headless");
+              const { createPcmNormalizer, encodePcm16 } = await import("@phil8-li/open-local-voice-runtime/pcm");
+              const pcm = createPcmNormalizer({ sampleRate: 48000, channels: 2 });
+              const chunks = [...pcm.push([new Float32Array(4800), new Float32Array(4800)], 0), ...pcm.flush()];
+              assert.equal(chunks.reduce((bytes, chunk) => bytes + encodePcm16(chunk.samples).length, 0), 3200);
               console.log("npm clean-dir ok");
             '
             node examples/replay_parity.mjs --demo >/dev/null
@@ -152,12 +199,14 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
+      - run: python -m pip install --require-hashes -r requirements/ci.txt
       - name: Verify cross-runtime examples in a clean consumer directory
         run: |
           TMPDIR="$(mktemp -d)"
           python -m venv "$TMPDIR/venv"
-          python -m pip wheel --no-deps --wheel-dir "$TMPDIR" .
-          "$TMPDIR/venv/bin/python" -m pip install "$TMPDIR"/*.whl
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$TMPDIR" .
+          "$TMPDIR/venv/bin/python" -m pip install --require-hashes -r requirements/ci.txt
+          "$TMPDIR/venv/bin/python" -m pip install --no-deps "$TMPDIR"/*.whl
           TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
           mkdir -p "$TMPDIR/examples"
           cp examples/*.py examples/*.mjs "$TMPDIR/examples/"

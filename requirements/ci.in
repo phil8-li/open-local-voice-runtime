@@ -1,5 +1,5 @@
-# What the CI jobs install. Lock it again after a change:
-#   uv pip compile --universal --generate-hashes --python-version 3.10 --no-header requirements/ci.in -o requirements/ci.txt
+# What the CI jobs install. After a change, lock it again and read the diff:
+#   uv pip compile --universal --generate-hashes --python-version 3.10 --no-header --no-emit-index-url requirements/ci.in -o requirements/ci.txt
 pocketsphinx>=5.0.4,<6
 setuptools>=77
 wheel
