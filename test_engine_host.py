@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
+import gc
 import os
 from pathlib import Path
 from queue import SimpleQueue
@@ -204,6 +205,20 @@ class ThreadHostTests(HostCase):
         self.assertEqual(ask(host, start=3)[1].get(timeout=WAIT).text, "3")  # Not the late value.
         self.assertTrue(first.empty())
         self.assertEqual([host.stats()[key] for key in ("timeouts", "late")], [1, 1])
+
+    def test_a_finished_job_frees_its_audio_without_the_garbage_collector(self):
+        host = self.host()
+        gc.disable()
+        self.addCleanup(gc.enable)
+        for command in (b"t", b"r"):
+            audio = command * 1000
+            before = sys.getrefcount(audio)
+            answers = SimpleQueue()
+            host.submit(RecognitionRequest(audio, 0, True), owner=1, done=answers.put)
+            answers.get(timeout=WAIT)
+            answers = None
+            ask(host)[1].get(timeout=WAIT)  # The host has let go of the job before this one.
+            until(lambda: sys.getrefcount(audio) == before, 5)
 
     def test_a_failed_load_can_be_tried_again(self):
         tries = []

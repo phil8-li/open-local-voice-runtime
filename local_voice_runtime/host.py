@@ -71,13 +71,26 @@ def _close_engine(engine: Any) -> None:
         pass  # The worker ends either way, and nobody waits for a result.
 
 
+class _Stop:
+    """The cancel flag of one job. It does not point back to the job: a cycle would keep the audio in memory
+    until the garbage collector runs."""
+
+    __slots__ = ("withdrawn", "preempted")
+
+    def __init__(self) -> None:
+        self.withdrawn = self.preempted = False
+
+    def __call__(self) -> bool:
+        return self.withdrawn or self.preempted
+
+
 class _Job:
-    __slots__ = ("id", "request", "owner", "done", "withdrawn", "preempted")
+    __slots__ = ("id", "request", "owner", "done", "stop")
 
     def __init__(self, id: int, request: RecognitionRequest, owner: object, done: Callable[[Result], None]):
         self.id, self.owner, self.done = id, owner, done
-        self.withdrawn = self.preempted = False
-        self.request = replace(request, cancelled=lambda: self.withdrawn or self.preempted)
+        self.stop = _Stop()
+        self.request = replace(request, cancelled=self.stop)
 
 
 class _Timeout(Exception):
@@ -355,7 +368,7 @@ class EngineHost:
                 self._begin()
             if self._state in ("closed", "failed"):
                 assert isinstance(self._loaded, EngineError)
-                raise self._loaded
+                raise self._loaded.with_traceback(None)  # Else each raise adds its frames to the last one.
             if self._state == "stalled":
                 raise EngineError("engine-stalled", "The last call still runs")
             if not request.final:
@@ -371,7 +384,7 @@ class EngineHost:
             running, worker = self._running, self._worker
             preempt = request.final and running is not None and not running.request.final
             if preempt:
-                running.preempted = True
+                running.stop.preempted = True
             self._work.notify()
         if preempt:
             worker.withdraw(running)
@@ -388,8 +401,8 @@ class EngineHost:
         with self._lock:
             running = self._running
             if running is not None and running.id == job:
-                if not running.withdrawn:
-                    running.withdrawn = True
+                if not running.stop.withdrawn:
+                    running.stop.withdrawn = True
                     self._counts["withdrawn"] += 1
                     worker = self._worker
             else:
@@ -422,7 +435,7 @@ class EngineHost:
                 self._loaded = EngineError("engine-unavailable", "closed", "Create a new EngineHost")
             running, worker, thread = self._running, self._worker, self._thread
             if running is not None:
-                running.preempted = True
+                running.stop.preempted = True
             self._work.notify()
         if running is not None:
             worker.withdraw(running)
@@ -487,7 +500,7 @@ class EngineHost:
             else:  # Killed between two requests, for example by the system.
                 with self._lock:
                     self._running = None
-                    if not job.withdrawn:
+                    if not job.stop.withdrawn:
                         (self._finals if job.request.final else self._partials).appendleft(job)
                 self._restart()
         with self._lock:
@@ -546,18 +559,18 @@ class EngineHost:
             self._busy += monotonic() - begin
             self._counts["finals" if job.request.final else "partials"] += 1
             self._counts["timeouts"] += isinstance(stopped, _Timeout)
-            if job.withdrawn:
+            if job.stop.withdrawn:
                 self._counts["late"] += 1
-            elif job.preempted and stopped is None:
+            elif job.stop.preempted and stopped is None:
                 # The engine may have stopped early, so its text can be cut.
                 result = self._loaded if self._state == "closed" else EngineError("engine-failed", "preempted")
-            self._counts["failed"] += not job.withdrawn and isinstance(result, EngineError)
+            self._counts["failed"] += not job.stop.withdrawn and isinstance(result, EngineError)
             if stalled:
-                job.preempted = True
+                job.stop.preempted = True
                 if self._state != "closed":
                     self._state = "stalled"
                     jobs = self._drain()
-        if not job.withdrawn:
+        if not job.stop.withdrawn:
             self._answer(job.done, result)
         for waiting in jobs:
             self._answer(waiting.done, EngineError("engine-stalled", "The last call still runs"))
