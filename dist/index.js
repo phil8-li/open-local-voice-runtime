@@ -582,7 +582,7 @@ function addExtras(raw, segment) {
     if (words)
         segment.words = words;
 }
-function longAudioSnapshot(raw) {
+function longAudioSnapshot(raw, sessionId) {
     try {
         if (typeof raw === "string") {
             if (!fits(raw, VOICE_STREAM_MAX_WIRE_BYTES))
@@ -593,9 +593,9 @@ function longAudioSnapshot(raw) {
             return null;
         const type = field(raw, "type");
         const rawId = field(raw, "recordingId");
-        if (!isId(rawId))
+        if (rawId !== sessionId && !isId(rawId))
             return null;
-        const recordingId = wellFormed(rawId);
+        const recordingId = rawId === sessionId ? sessionId : wellFormed(rawId); // Every event has the ID, so compare first.
         if (type === "error") {
             const reason = field(raw, "reason");
             const retryHint = field(raw, "retryHint");
@@ -722,7 +722,7 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
     function push(raw) {
         if (terminal())
             return { status: "ignored", reason: "terminal" };
-        const event = longAudioSnapshot(raw);
+        const event = longAudioSnapshot(raw, recordingId);
         if (terminal())
             return { status: "ignored", reason: "terminal" }; // Reentrant cancellation.
         if (!event)

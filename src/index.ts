@@ -774,7 +774,7 @@ function addExtras(raw: object, segment: LongAudioSegment): void {
 
 type LongAudioSnapshot = Exclude<LongAudioEvent, LongAudioGapEvent>
 
-function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
+function longAudioSnapshot(raw: unknown, sessionId: string): LongAudioSnapshot | null {
   try {
     if (typeof raw === "string") {
       if (!fits(raw, VOICE_STREAM_MAX_WIRE_BYTES)) return null
@@ -783,8 +783,8 @@ function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
     const type = field(raw, "type")
     const rawId = field(raw, "recordingId")
-    if (!isId(rawId)) return null
-    const recordingId = wellFormed(rawId)
+    if (rawId !== sessionId && !isId(rawId)) return null
+    const recordingId = rawId === sessionId ? sessionId : wellFormed(rawId) // Every event has the ID, so compare first.
     if (type === "error") {
       const reason = field(raw, "reason")
       const retryHint = field(raw, "retryHint")
@@ -903,7 +903,7 @@ export function createLongAudioSession({
 
   function push(raw: unknown): LongAudioPushResult {
     if (terminal()) return { status: "ignored", reason: "terminal" }
-    const event = longAudioSnapshot(raw)
+    const event = longAudioSnapshot(raw, recordingId)
     if (terminal()) return { status: "ignored", reason: "terminal" } // Reentrant cancellation.
     if (!event) return { status: "ignored", reason: "invalid" }
     if (event.recordingId !== recordingId) return { status: "ignored", reason: "recording-mismatch" }
