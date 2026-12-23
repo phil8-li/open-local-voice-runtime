@@ -5,22 +5,29 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import random
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import wave
 
 import bench_live
 from bench_live import (
     NORMALIZER,
     _format_human,
+    _last_voiced_sample,
+    _score_tokens,
+    _tokenize_normalized,
     count_script_mismatch,
     normalize_eval_text,
     run_live_manifest,
     summarize_samples,
 )
 from local_voice import SAMPLE_RATE
-from local_voice_runtime.contracts import Commit, End, LiveOptions, Partial
+from local_voice_runtime.contracts import Commit, End, LiveOptions, Partial, Problem
 
 
 def _write_tone_wav(path: Path, seconds: float = 1.0, amp: int = 8000) -> None:
@@ -70,6 +77,53 @@ class NormalizerAndScriptTests(unittest.TestCase):
         mismatch = count_script_mismatch(ref, hyp)
         self.assertEqual(mismatch["mismatched_chars"], 4)
         self.assertEqual(mismatch["opposite_script"], 1)
+
+    def test_wrong_numbers_stay_errors_and_equivalent_formats_match(self) -> None:
+        def rate(lang: str, ref: str, hyp: str) -> float:
+            return _score_tokens(
+                _tokenize_normalized(ref, lang), _tokenize_normalized(hyp, lang)
+            ).rate
+
+        # Wrong transcripts must never collapse to 0 error rate.
+        wrong_pairs = (
+            ("en", "one two three", "six"),
+            ("en", "one two three four", "ten"),
+            ("en", "two and three apples", "five apples"),
+            ("en", "call five five five", "call fifteen"),
+            ("zh", "百分之五十", "五十"),
+            ("zh", "三点五", "三十五"),
+            ("zh", "二十一二岁", "二十二岁"),
+        )
+        for lang, ref, hyp in wrong_pairs:
+            with self.subTest(kind="wrong", lang=lang, ref=ref, hyp=hyp):
+                self.assertGreater(rate(lang, ref, hyp), 0.0)
+
+        # Equivalent numbers in different formats must score 0.0.
+        same_pairs = (
+            ("en", "nineteen ninety nine", "1999"),
+            ("en", "twenty twenty four", "2024"),
+            ("en", "twenty oh five", "2005"),
+            ("en", "one hundred and five", "105"),
+            ("zh", "一万五", "15000"),
+            ("zh", "两百五", "250"),
+            ("zh", "三点二十分", "3点20分"),
+            ("zh", "零零七", "007"),
+            ("zh", "一千零五十", "1050"),
+        )
+        for lang, ref, hyp in same_pairs:
+            with self.subTest(kind="same", lang=lang, ref=ref, hyp=hyp):
+                self.assertEqual(rate(lang, ref, hyp), 0.0)
+
+        # Swapped digits in 4-digit spoken sequences must never score 0.0.
+        rng = random.Random(7)
+        digits = "one two three four five six seven eight nine".split()
+        for _ in range(100):
+            seq = [rng.choice(digits) for _ in range(4)]
+            swapped = seq[:]
+            i, j = rng.sample(range(4), 2)
+            swapped[i], swapped[j] = swapped[j], swapped[i]
+            if seq != swapped:
+                self.assertGreater(rate("en", " ".join(seq), " ".join(swapped)), 0.0)
 
 
 class BenchLiveFakeSessionTests(unittest.TestCase):
@@ -287,6 +341,169 @@ class BenchLiveFakeSessionTests(unittest.TestCase):
             with self.assertRaises(OSError) as ctx:
                 run_live_manifest(bad, session_cls=object)  # type: ignore[arg-type]
             self.assertNotIn("secret_missing_file", str(ctx.exception))
+
+    def test_engine_failure_and_gaps_are_reported_and_cli_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_tone_wav(root / "a.wav", seconds=1.0)
+            _write_tone_wav(root / "b.wav", seconds=1.0)
+            manifest = root / "m.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "language": "en",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "fake",
+                            "wav": "a.wav",
+                            "reference": "hello",
+                        },
+                        {
+                            "language": "en",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "fake",
+                            "wav": "b.wav",
+                            "reference": "world",
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            class FailingFakeSession:
+                def __init__(
+                    self,
+                    _e: object,
+                    *,
+                    vad: object = None,
+                    options: LiveOptions,
+                    recording_id: str,
+                    on_event: object,
+                ) -> None:
+                    self._on_event = on_event
+
+                def feed(self, pcm: bytes, *, timeout: float | None = 0) -> bool:
+                    return True
+
+                def finish(self) -> object:
+                    self._on_event(Commit(0, SAMPLE_RATE, 0, "speech", 1, "hello"))
+                    self._on_event(
+                        Commit(SAMPLE_RATE, 2 * SAMPLE_RATE, 1, "gap", reason="overrun")
+                    )
+                    prob = Problem(
+                        "engine-failed",
+                        "output-limit",
+                        True,
+                        2 * SAMPLE_RATE,
+                        "Call resume()",
+                    )
+                    self._on_event(prob)
+
+                    class _Rep:
+                        state = "recoverable"
+                        confirmed_sample = 2 * SAMPLE_RATE
+                        gaps = 1
+                        problem = prob
+
+                    return _Rep()
+
+            report = run_live_manifest(manifest, session_cls=FailingFakeSession)
+            grp = report["groups"][0]
+            self.assertEqual(grp["state"], "recoverable")
+            self.assertEqual(grp["gaps"], 1)
+            self.assertGreater(grp["missing_seconds"], 0.0)
+            self.assertEqual(len(grp["problems"]), 1)
+            self.assertEqual(grp["problems"][0]["code"], "engine-failed")
+            self.assertEqual(grp["problems"][0]["detail"], "output-limit")
+            human = _format_human(report)
+            self.assertIn("state=recoverable", human)
+            self.assertIn("engine-failed", human)
+
+            # CLI must exit non-zero when any group is not completed.
+            import contextlib
+            import io
+
+            with (
+                mock.patch.object(bench_live, "run_live_manifest", return_value=report),
+                mock.patch(
+                    "local_voice_runtime.engines.select_engine", return_value=object
+                ),
+                mock.patch("local_voice_runtime.vad.select_vad", return_value=object()),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                with self.assertRaises(SystemExit) as ctx:
+                    bench_live.main([str(manifest), "--json"])
+                self.assertEqual(ctx.exception.code, 1)
+
+    def test_last_voiced_sample_handles_white_noise(self) -> None:
+        rng = random.Random(7)
+        # Speech in [0..16000], silence in [16000..32000], plus +15 dB white noise throughout.
+        sig = [
+            8000.0 * math.sin(2.0 * math.pi * 300.0 * i / SAMPLE_RATE)
+            if i < 16000
+            else 0.0
+            for i in range(32000)
+        ]
+        sig_rms = math.sqrt(sum(v * v for v in sig[:16000]) / 16000)
+        noise_rms = sig_rms / (10.0 ** (15.0 / 20.0))
+        noisy = [
+            max(-32768, min(32767, round(v + rng.gauss(0.0, noise_rms)))) for v in sig
+        ]
+        pcm = struct.pack("<32000h", *noisy)
+        end = _last_voiced_sample(pcm)
+        self.assertLessEqual(abs(end - 16000), 1024)
+
+    def test_importable_without_resource_module(self) -> None:
+        code = (
+            "import sys; sys.modules['resource'] = None; "
+            "import bench_live; assert bench_live._max_rss_kib() == 0"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(Path(__file__).resolve().parent),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_virtual_clock_controller_tracks_engine_time(self) -> None:
+        ctrl = bench_live._VirtualClockController(frame_samples=512)
+
+        class _StubEngine:
+            info = object()
+
+            def run(self, req: object) -> str:
+                import time
+
+                time.sleep(0.05)
+                return "ok"
+
+            def close(self) -> None:
+                pass
+
+        wrapped_factory = ctrl.wrap_engine_factory(_StubEngine)
+        eng = wrapped_factory()
+        ctrl._submitted_count = 1
+        ctrl.finish_feeding()
+
+        class _Req:
+            start_sample = 0
+            pcm = b"\x00\x00" * 16000
+            final = True
+
+            @staticmethod
+            def cancelled() -> bool:
+                return False
+
+        self.assertEqual(eng.run(_Req()), "ok")
+        done_t = ctrl.done_time(0, 16000, True)
+        self.assertIsNotNone(done_t)
+        assert done_t is not None
+        # Request ended at 1.0 s + ~0.05 s engine cost.
+        self.assertGreaterEqual(done_t, 1.04)
+        self.assertLess(done_t, 1.5)
 
 
 if __name__ == "__main__":

@@ -13,33 +13,127 @@ file name.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from collections import Counter
+from dataclasses import asdict, dataclass
 import json
 import math
 from pathlib import Path
 import random
 import re
-import resource
 import struct
 import sys
+import threading
 import time
 from typing import Any, Callable, Iterable, Sequence
 import unicodedata
 
-from bench_wer_cer import (
-    ErrorRateResult,
-    align_edit_ops,
-    entity_hits,
-    normalize_chinese_chars,
-    normalize_english_words,
-    normalize_mixed_tokens,
-)
+try:
+    from bench_wer_cer import (
+        ErrorRateResult,
+        align_edit_ops,
+        entity_hits,
+        normalize_chinese_chars,
+        normalize_english_words,
+        normalize_mixed_tokens,
+    )
+except ImportError:
+    # Windows has no stdlib `resource` module (imported at top level of 0.1.0 bench_wer_cer.py).
+    _FALLBACK_EN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
+    _FALLBACK_MIX_RE = re.compile(_FALLBACK_EN_RE.pattern + r"|[^\W_]", re.UNICODE)
+    _FALLBACK_ENT_RE = re.compile(
+        r"[$¥€£%+-]|[0-9]+(?:[.,][0-9]+)+|" + _FALLBACK_MIX_RE.pattern
+    )
+
+    @dataclass(frozen=True)
+    class ErrorRateResult:  # type: ignore[no-redef]
+        rate: float
+        substitutions: int
+        deletions: int
+        insertions: int
+        reference_length: int
+        hypothesis_length: int
+
+    def _fb_fold(text: str) -> str:
+        return (
+            unicodedata.normalize("NFKC", text)
+            .lower()
+            .replace("\u2019", "'")
+            .replace("\u2018", "'")
+        )
+
+    def normalize_english_words(text: str) -> list[str]:  # type: ignore[no-redef]
+        norm = unicodedata.normalize("NFC", text).lower()
+        norm = norm.replace("\u2019", "'").replace("\u2018", "'")
+        return _FALLBACK_EN_RE.findall(norm)
+
+    def normalize_chinese_chars(text: str) -> list[str]:  # type: ignore[no-redef]
+        norm = unicodedata.normalize("NFC", text).lower()
+        return [
+            ch
+            for ch in norm
+            if not ch.isspace()
+            and not (
+                unicodedata.category(ch)
+                and unicodedata.category(ch)[0] in ("P", "Z", "C")
+            )
+        ]
+
+    def normalize_mixed_tokens(text: str) -> list[str]:  # type: ignore[no-redef]
+        return _FALLBACK_MIX_RE.findall(_fb_fold(text))
+
+    def entity_hits(expected: Sequence[str], hypothesis: str) -> tuple[int, int]:  # type: ignore[no-redef]
+        labels = Counter(
+            tuple(_FALLBACK_ENT_RE.findall(_fb_fold(label))) for label in expected
+        )
+        if () in labels:
+            raise ValueError("Empty entity label")
+        tokens = _FALLBACK_ENT_RE.findall(_fb_fold(hypothesis))
+        hits = 0
+        for label, count in labels.items():
+            i = 0
+            while count and i + len(label) <= len(tokens):
+                if tuple(tokens[i : i + len(label)]) == label:
+                    hits += 1
+                    count -= 1
+                    i += len(label)
+                else:
+                    i += 1
+        return hits, len(expected)
+
+    def align_edit_ops(ref: Sequence[str], hyp: Sequence[str]) -> tuple[int, int, int]:  # type: ignore[no-redef]
+        m, n = len(ref), len(hyp)
+        if not m or not n:
+            return 0, m, n
+        unit = max(m, n) + 1
+        prev = [j * unit for j in range(n + 1)]
+        for i in range(1, m + 1):
+            curr = [i * unit] + [0] * n
+            r_tok = ref[i - 1]
+            for j in range(1, n + 1):
+                if r_tok == hyp[j - 1]:
+                    curr[j] = prev[j - 1]
+                else:
+                    curr[j] = min(
+                        prev[j - 1] + unit + 1,
+                        prev[j] + unit,
+                        curr[j - 1] + unit,
+                    )
+            prev = curr
+        cost = prev[n]
+        edits, subs = divmod(cost, unit)
+        dels = (edits - subs + m - n) // 2
+        ins = edits - subs - dels
+        return subs, dels, ins
+
+
 from local_voice import InvalidAudioError, SAMPLE_RATE, iter_wav_pcm
 from local_voice_runtime.contracts import (
     Commit,
+    End,
     Event,
     LiveOptions,
     Partial,
+    Problem,
     join_transcript,
 )
 
@@ -110,9 +204,7 @@ _TRAD_TO_SIMP: dict[str, str] = {
     pair[1]: pair[0] for pair in _SIMP_TRAD_PAIRS if len(pair) == 2
 }
 
-_EN_SMALL: dict[str, int] = {
-    "zero": 0,
-    "oh": 0,
+_EN_ONES_1_9: dict[str, int] = {
     "one": 1,
     "two": 2,
     "three": 3,
@@ -122,6 +214,8 @@ _EN_SMALL: dict[str, int] = {
     "seven": 7,
     "eight": 8,
     "nine": 9,
+}
+_EN_TEENS: dict[str, int] = {
     "ten": 10,
     "eleven": 11,
     "twelve": 12,
@@ -133,6 +227,12 @@ _EN_SMALL: dict[str, int] = {
     "eighteen": 18,
     "nineteen": 19,
 }
+_EN_SMALL: dict[str, int] = {
+    "zero": 0,
+    "oh": 0,
+    **_EN_ONES_1_9,
+    **_EN_TEENS,
+}
 _EN_TENS: dict[str, int] = {
     "twenty": 20,
     "thirty": 30,
@@ -143,11 +243,26 @@ _EN_TENS: dict[str, int] = {
     "eighty": 80,
     "ninety": 90,
 }
-_EN_SCALES: dict[str, int] = {
-    "hundred": 100,
+_EN_BIG_SCALES: dict[str, int] = {
     "thousand": 1000,
     "million": 1_000_000,
     "billion": 1_000_000_000,
+}
+_EN_SCALES: dict[str, int] = {
+    "hundred": 100,
+    **_EN_BIG_SCALES,
+}
+_EN_YEAR_PREFIXES: dict[str, int] = {
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
 }
 _EN_NUM_WORDS = set(_EN_SMALL) | set(_EN_TENS) | set(_EN_SCALES)
 
@@ -174,46 +289,86 @@ _ZH_BIG_UNITS: dict[str, int] = {
     "億": 100_000_000,
 }
 _ZH_NUM_CHARS = set(_ZH_DIGITS) | set(_ZH_UNITS) | set(_ZH_BIG_UNITS)
+# Match Chinese numerals; keep 点/點 as clock time when followed by 十/分/秒/钟/整/半/刻.
 _ZH_NUM_RE = re.compile(
-    r"[零〇一二两兩三四五六七八九十百千万萬亿億]+(?:[点點][零〇一二三四五六七八九]+)?"
+    r"[零〇一二两兩三四五六七八九十百千万萬亿億]+"
+    r"(?:[点點][零〇一二三四五六七八九]+(?![十百千万萬亿億分秒钟鐘整半刻]))?"
 )
 
 
-def _parse_zh_int(token: str) -> int | None:
+def _parse_zh_int(token: str) -> str | None:
+    """Strictly parse a Chinese integer or digit sequence, returning its canonical digit string."""
     if not token:
         return None
-    # Pure digit sequence (e.g. "二零二四" -> 2024)
+    # Pure digit sequence (e.g. "二零二四" -> "2024", "零零七" -> "007").
     if all(ch in _ZH_DIGITS for ch in token):
         if len(token) == 1:
-            return _ZH_DIGITS[token]
-        return int("".join(str(_ZH_DIGITS[ch]) for ch in token))
+            return str(_ZH_DIGITS[token])
+        if "两" in token or "兩" in token:
+            return None
+        return "".join(str(_ZH_DIGITS[ch]) for ch in token)
+
     total = 0
     section = 0
-    number = 0
-    has_num = False
+    pending_digit: int | None = None
+    last_unit_in_section = 10_000
+    last_big_unit = 10**12
+    last_emitted_unit: int | None = None
+    saw_zero = False
+
     for ch in token:
-        if ch in _ZH_DIGITS:
-            number = _ZH_DIGITS[ch]
-            has_num = True
+        if ch in ("零", "〇"):
+            if pending_digit is not None or saw_zero:
+                return None
+            saw_zero = True
+            last_emitted_unit = None
+        elif ch in _ZH_DIGITS:
+            if pending_digit is not None:
+                # Reject adjacent digits without a unit inside a structured numeral (e.g. 二十一二).
+                return None
+            pending_digit = _ZH_DIGITS[ch]
         elif ch in _ZH_UNITS:
             unit = _ZH_UNITS[ch]
-            if not has_num:
-                number = 1
-            section += number * unit
-            number = 0
-            has_num = False
+            if unit >= last_unit_in_section:
+                return None
+            if pending_digit is None:
+                if unit != 10 or section != 0 or saw_zero:
+                    return None
+                digit = 1
+            else:
+                digit = pending_digit
+            section += digit * unit
+            pending_digit = None
+            last_unit_in_section = unit
+            last_emitted_unit = unit
+            saw_zero = False
         elif ch in _ZH_BIG_UNITS:
-            unit = _ZH_BIG_UNITS[ch]
-            section += number
+            big_unit = _ZH_BIG_UNITS[ch]
+            if big_unit >= last_big_unit:
+                return None
+            if pending_digit is not None:
+                section += pending_digit
+                pending_digit = None
             if section == 0:
-                section = 1
-            total += section * unit
+                return None
+            total += section * big_unit
             section = 0
-            number = 0
-            has_num = False
+            last_unit_in_section = 10_000
+            last_big_unit = big_unit
+            last_emitted_unit = big_unit
+            saw_zero = False
         else:
             return None
-    return total + section + number
+
+    if saw_zero and pending_digit is None:
+        return None
+    if pending_digit is not None:
+        # Colloquial shorthand without intervening 零: 一万五 -> 15000, 两百五 -> 250, 三千二 -> 3200.
+        if not saw_zero and last_emitted_unit is not None and last_emitted_unit >= 100:
+            section += pending_digit * (last_emitted_unit // 10)
+        else:
+            section += pending_digit
+    return str(total + section)
 
 
 def _replace_zh_numbers(text: str) -> str:
@@ -223,6 +378,8 @@ def _replace_zh_numbers(text: str) -> str:
         if re.fullmatch(r"\d+(?:\.\d+)?", raw):
             return f"{raw}%"
         converted = _replace_zh_number_match(raw)
+        if converted == raw:
+            return match.group(0)
         return f"{converted}%"
 
     text = re.sub(
@@ -231,13 +388,7 @@ def _replace_zh_numbers(text: str) -> str:
         text,
     )
 
-    def _num_sub(match: re.Match[str]) -> str:
-        raw = match.group(0)
-        # Keep single idiomatic "一" / "两" only when surrounded by non-numeric prose?
-        # Normalize multi-char numerals and standalone numerals consistently for ref and hyp.
-        return _replace_zh_number_match(raw)
-
-    text = _ZH_NUM_RE.sub(_num_sub, text)
+    text = _ZH_NUM_RE.sub(lambda m: _replace_zh_number_match(m.group(0)), text)
     # Currency normalization in Chinese
     text = re.sub(r"(\d+(?:\.\d+)?)\s*(?:美元|美金)", r"$\1", text)
     text = re.sub(r"(?:人民币|人民幣)?\s*(\d+(?:\.\d+)?)\s*(?:元|块|塊)", r"¥\1", text)
@@ -253,42 +404,116 @@ def _replace_zh_number_match(raw: str) -> str:
         parsed = _parse_zh_int(int_part)
         if parsed is None:
             return raw
-        frac_digits = "".join(
-            str(_ZH_DIGITS[ch]) for ch in frac_part if ch in _ZH_DIGITS
-        )
-        return f"{parsed}.{frac_digits}" if frac_digits else str(parsed)
+        if not frac_part or not all(ch in _ZH_DIGITS for ch in frac_part):
+            return raw
+        frac_digits = "".join(str(_ZH_DIGITS[ch]) for ch in frac_part)
+        return f"{parsed}.{frac_digits}"
     parsed = _parse_zh_int(raw)
-    return str(parsed) if parsed is not None else raw
+    return parsed if parsed is not None else raw
 
 
-def _parse_en_number_words(words: Sequence[str]) -> int | None:
-    if not words:
+def _parse_en_under_100(words: Sequence[str], idx: int) -> tuple[int, int] | None:
+    if idx >= len(words):
         return None
-    total = 0
-    current = 0
-    seen = False
-    for word in words:
-        if word == "and":
-            if not seen:
-                return None
-            continue
-        if word in _EN_SMALL:
-            current += _EN_SMALL[word]
-            seen = True
-        elif word in _EN_TENS:
-            current += _EN_TENS[word]
-            seen = True
-        elif word == "hundred":
-            current = (current or 1) * 100
-            seen = True
-        elif word in _EN_SCALES:
-            scale = _EN_SCALES[word]
-            total += (current or 1) * scale
-            current = 0
-            seen = True
-        else:
+    w = words[idx]
+    if w in _EN_TENS:
+        if idx + 1 < len(words) and words[idx + 1] in _EN_ONES_1_9:
+            return _EN_TENS[w] + _EN_ONES_1_9[words[idx + 1]], idx + 2
+        return _EN_TENS[w], idx + 1
+    if w in _EN_TEENS:
+        return _EN_TEENS[w], idx + 1
+    if w in _EN_ONES_1_9:
+        return _EN_ONES_1_9[w], idx + 1
+    if w == "zero":
+        return 0, idx + 1
+    return None
+
+
+def _parse_en_under_1000(words: Sequence[str], idx: int) -> tuple[int, int] | None:
+    if idx >= len(words):
+        return None
+    w = words[idx]
+    if (
+        (w in _EN_ONES_1_9 or (w in _EN_TEENS and _EN_TEENS[w] >= 11))
+        and idx + 1 < len(words)
+        and words[idx + 1] == "hundred"
+    ):
+        lead = _EN_ONES_1_9[w] if w in _EN_ONES_1_9 else _EN_TEENS[w]
+        val = lead * 100
+        nxt = idx + 2
+        if nxt < len(words) and words[nxt] == "and":
+            sub = _parse_en_under_100(words, nxt + 1)
+            if sub is not None and sub[0] > 0:
+                return val + sub[0], sub[1]
+            return val, nxt
+        sub = _parse_en_under_100(words, nxt)
+        if sub is not None and sub[0] > 0:
+            return val + sub[0], sub[1]
+        return val, nxt
+    return _parse_en_under_100(words, idx)
+
+
+def _parse_en_year_pair(words: Sequence[str], idx: int) -> tuple[str, int] | None:
+    """Parse spoken 4-digit years like 'nineteen ninety nine' or 'twenty twenty four'."""
+    if idx + 1 >= len(words):
+        return None
+    first = words[idx]
+    if first not in _EN_YEAR_PREFIXES:
+        return None
+    first_val = _EN_YEAR_PREFIXES[first]
+    nxt = words[idx + 1]
+    # "twenty oh five" -> "2005"
+    if nxt == "oh" and idx + 2 < len(words) and words[idx + 2] in _EN_ONES_1_9:
+        if idx + 3 < len(words) and words[idx + 3] in _EN_SCALES:
             return None
-    return total + current if seen else None
+        return f"{first_val}{_EN_ONES_1_9[words[idx + 2]]:02d}", idx + 3
+    if nxt in _EN_TEENS or nxt in _EN_TENS:
+        sub = _parse_en_under_100(words, idx + 1)
+        if sub is not None and 10 <= sub[0] <= 99:
+            b_val, b_end = sub
+            if b_end < len(words) and words[b_end] in _EN_SCALES:
+                return None
+            return f"{first_val}{b_val:02d}", b_end
+    return None
+
+
+def _parse_en_cardinal(words: Sequence[str], idx: int) -> tuple[int, int] | None:
+    """Strictly parse one valid English cardinal number starting at idx."""
+    first = _parse_en_under_1000(words, idx)
+    if first is None:
+        return None
+    val, pos = first
+    if val > 0 and pos < len(words) and words[pos] in _EN_BIG_SCALES:
+        scale = _EN_BIG_SCALES[words[pos]]
+        total = val * scale
+        last_scale = scale
+        pos += 1
+        while pos < len(words):
+            if words[pos] == "and":
+                sub = _parse_en_under_100(words, pos + 1)
+                if sub is not None and sub[0] > 0:
+                    if sub[1] < len(words) and words[sub[1]] in _EN_SCALES:
+                        break
+                    total += sub[0]
+                    pos = sub[1]
+                break
+            nxt = _parse_en_under_1000(words, pos)
+            if nxt is None or nxt[0] == 0:
+                break
+            nv, npos = nxt
+            if npos < len(words) and words[npos] in _EN_BIG_SCALES:
+                sc = _EN_BIG_SCALES[words[npos]]
+                if sc >= last_scale:
+                    break
+                total += nv * sc
+                last_scale = sc
+                pos = npos + 1
+            else:
+                total += nv
+                pos = npos
+                break
+        return total, pos
+    return val, pos
 
 
 def _replace_en_numbers(text: str) -> str:
@@ -297,7 +522,7 @@ def _replace_en_numbers(text: str) -> str:
         r"\b("
         + "|".join(sorted(_EN_TENS))
         + r")-("
-        + "|".join(sorted(_EN_SMALL))
+        + "|".join(sorted(_EN_ONES_1_9))
         + r")\b",
         r"\1 \2",
         text,
@@ -308,54 +533,52 @@ def _replace_en_numbers(text: str) -> str:
     i = 0
     while i < len(tokens):
         low = tokens[i].lower()
-        if low in _EN_NUM_WORDS:
-            run_words = [low]
-            end = i + 1
+        if low in _EN_NUM_WORDS and low != "oh":
+            # Collect a contiguous whitespace-separated run of candidate words.
+            word_positions: list[int] = [i]
+            words: list[str] = [low]
             j = i + 1
             while j + 1 < len(tokens) and tokens[j].isspace():
                 nxt = tokens[j + 1].lower()
-                if nxt in _EN_NUM_WORDS or (
-                    nxt == "and"
-                    and j + 3 < len(tokens)
-                    and tokens[j + 3].lower() in _EN_NUM_WORDS
-                ):
-                    run_words.append(nxt)
-                    end = j + 2
+                if nxt in _EN_NUM_WORDS or nxt in ("and", "point"):
+                    word_positions.append(j + 1)
+                    words.append(nxt)
                     j += 2
                 else:
                     break
-            # Avoid turning standalone "oh" into 0 unless paired with other number words
-            if run_words == ["oh"]:
-                out.append(tokens[i])
-                i += 1
+
+            year = _parse_en_year_pair(words, 0)
+            if year is not None:
+                num_str, consumed = year
+                end_tok = word_positions[consumed - 1] + 1
+                out.append(num_str)
+                i = end_tok
                 continue
-            val = _parse_en_number_words(run_words)
-            if val is not None:
-                # Handle "three point five"
+
+            card = _parse_en_cardinal(words, 0)
+            if card is not None:
+                val, consumed = card
+                # Handle decimals like "three point five"
                 if (
-                    end + 3 < len(tokens)
-                    and tokens[end].isspace()
-                    and tokens[end + 1].lower() == "point"
-                    and tokens[end + 2].isspace()
-                    and tokens[end + 3].lower() in _EN_SMALL
+                    consumed + 1 < len(words)
+                    and words[consumed] == "point"
+                    and words[consumed + 1] in _EN_SMALL
+                    and _EN_SMALL[words[consumed + 1]] < 10
                 ):
                     frac: list[str] = []
-                    k = end + 3
+                    k = consumed + 1
                     while (
-                        k < len(tokens)
-                        and tokens[k].lower() in _EN_SMALL
-                        and _EN_SMALL[tokens[k].lower()] < 10
+                        k < len(words)
+                        and words[k] in _EN_SMALL
+                        and _EN_SMALL[words[k]] < 10
                     ):
-                        frac.append(str(_EN_SMALL[tokens[k].lower()]))
-                        end = k + 1
-                        if k + 2 < len(tokens) and tokens[k + 1].isspace():
-                            k += 2
-                        else:
-                            break
+                        frac.append(str(_EN_SMALL[words[k]]))
+                        k += 1
                     out.append(f"{val}.{''.join(frac)}")
+                    i = word_positions[k - 1] + 1
                 else:
                     out.append(str(val))
-                i = end
+                    i = word_positions[consumed - 1] + 1
                 continue
         out.append(tokens[i])
         i += 1
@@ -410,8 +633,7 @@ def _tokenize_normalized(text: str, language: str) -> list[str]:
         return re.findall(
             r"[$€£¥]?\d+(?:\.\d+)?%?|[a-z0-9]+(?:'[a-z0-9]+)*", norm.lower()
         )
-    if language == "zh":
-        return normalize_chinese_chars(norm)
+    # Keep normalized numbers (with currency, decimal point, and %) as single tokens in zh and mixed.
     return re.findall(
         r"[$€£¥]?\d+(?:\.\d+)?%?|[\u3400-\u9fff]|[a-z0-9]+(?:'[a-z0-9]+)*",
         norm.lower(),
@@ -545,33 +767,67 @@ def _low_noise_pcm(seconds: float, seed: int) -> bytes:
     return struct.pack(f"<{count}h", *samples)
 
 
-def _last_voiced_sample(pcm: bytes, threshold_ratio: float = 0.02) -> int:
-    """Return the sample offset of the last active frame within a clip."""
+def _last_voiced_sample(
+    pcm: bytes, threshold_ratio: float = 0.02, *, vad: Any = None
+) -> int:
+    """Return the sample offset of the last voiced frame within a clip.
+
+    Uses a neural VAD when provided; otherwise estimates per-frame RMS against
+    the clip's noise floor so added white noise does not mask the true speech end.
+    """
     n_samples = len(pcm) // 2
     if n_samples == 0:
         return 0
-    if sys.byteorder == "little":
-        view = memoryview(pcm).cast("h")
-        peak = max((abs(s) for s in view), default=0)
-        if peak == 0:
-            return n_samples
-        cutoff = max(1, int(peak * threshold_ratio))
-        for idx in range(n_samples - 1, -1, -1):
-            if abs(view[idx]) >= cutoff:
-                return idx + 1
+    if vad is not None and getattr(vad, "name", "") == "silero":
+        frame_samples = int(getattr(vad, "frame_samples", _FRAME_SAMPLES))
+        frame_bytes = frame_samples * 2
+        vad.reset()
+        last_active = -1
+        for idx, off in enumerate(range(0, len(pcm) - frame_bytes + 1, frame_bytes)):
+            if vad.probability(pcm[off : off + frame_bytes]) >= 0.35:
+                last_active = idx
+        vad.reset()
+        if last_active >= 0:
+            return min(n_samples, (last_active + 1) * frame_samples)
+
+    frame_dbs: list[float] = []
+    full_scale_sq = 32768.0 * 32768.0
+    for off in range(0, n_samples * 2, _FRAME_BYTES):
+        chunk = pcm[off : off + _FRAME_BYTES]
+        count = len(chunk) // 2
+        if count == 0:
+            continue
+        if sys.byteorder == "little":
+            samples = memoryview(chunk).cast("h")
+            energy = sum(s * s for s in samples)
+        else:
+            energy = sum(s * s for (s,) in struct.iter_unpack("<h", chunk))
+        mean_sq = energy / count
+        db = -120.0 if mean_sq <= 0.0 else 10.0 * math.log10(mean_sq / full_scale_sq)
+        frame_dbs.append(db)
+
+    if not frame_dbs:
         return n_samples
-    unpacked = [s for (s,) in struct.iter_unpack("<h", pcm)]
-    peak = max((abs(s) for s in unpacked), default=0)
-    if peak == 0:
+    peak_db = max(frame_dbs)
+    if peak_db <= -100.0:
         return n_samples
-    cutoff = max(1, int(peak * threshold_ratio))
-    for idx in range(n_samples - 1, -1, -1):
-        if abs(unpacked[idx]) >= cutoff:
-            return idx + 1
+    sorted_dbs = sorted(frame_dbs)
+    floor_db = sorted_dbs[max(0, (len(sorted_dbs) - 1) // 10)]
+    if peak_db - floor_db < 6.0:
+        return n_samples
+    ratio_db = 20.0 * math.log10(max(1e-6, threshold_ratio))
+    cutoff_db = max(peak_db + ratio_db, floor_db + 6.0)
+    for idx in range(len(frame_dbs) - 1, -1, -1):
+        if frame_dbs[idx] >= cutoff_db:
+            return min(n_samples, (idx + 1) * _FRAME_SAMPLES)
     return n_samples
 
 
 def _max_rss_kib() -> int:
+    try:
+        import resource
+    except ImportError:
+        return 0
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if sys.platform == "darwin":
         return usage // 1024
@@ -619,6 +875,214 @@ def _validate_manifest(rows: object) -> list[dict[str, Any]]:
     return validated
 
 
+class _VirtualClockController:
+    """Drive a live session on a deterministic 1x virtual clock with real engine wall times."""
+
+    def __init__(self, frame_samples: int = _FRAME_SAMPLES) -> None:
+        self._frame_sec = frame_samples / SAMPLE_RATE
+        self._cond = threading.Condition()
+        self._audio_t = 0.0
+        self._vad_frames = 0
+        self._virtual_free = 0.0
+        self._measuring = False
+        self._holding: dict[str, Any] | None = None
+        self._pending_deliver = 0
+        self._feeder_done = False
+        self._stopped = False
+        self._submitted_count = 0
+        self._call_done_t: dict[tuple[int, int, bool], float] = {}
+        self._job_keys: dict[int, tuple[int, int, bool]] = {}
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopped = True
+            if self._holding is not None:
+                self._holding["released"] = True
+            self._cond.notify_all()
+
+    def finish_feeding(self) -> None:
+        with self._cond:
+            self._feeder_done = True
+            if self._holding is not None:
+                self._holding["released"] = True
+            self._cond.notify_all()
+
+    def done_time(
+        self, start_sample: int, end_sample: int, final: bool
+    ) -> float | None:
+        with self._cond:
+            return self._call_done_t.get((start_sample, end_sample, final))
+
+    def wrap_engine_factory(self, base_factory: Callable[[], Any]) -> Callable[[], Any]:
+        ctrl = self
+
+        def _make() -> Any:
+            inner = base_factory()
+
+            class _TimedEngine:
+                info = inner.info
+
+                def run(self, request: Any) -> Any:
+                    with ctrl._cond:
+                        is_warmup = ctrl._submitted_count == 0
+                    if is_warmup:
+                        return inner.run(request)
+                    req_end = request.start_sample + len(request.pcm) // 2
+                    req_t = req_end / SAMPLE_RATE
+                    key = (request.start_sample, req_end, bool(request.final))
+                    with ctrl._cond:
+                        ctrl._measuring = True
+                        ctrl._cond.notify_all()
+                    t0 = time.perf_counter()
+                    try:
+                        res = inner.run(request)
+                    except BaseException:
+                        dt = time.perf_counter() - t0
+                        with ctrl._cond:
+                            start_t = max(req_t, ctrl._virtual_free)
+                            done_t = start_t + dt
+                            ctrl._virtual_free = done_t
+                            ctrl._call_done_t[key] = done_t
+                            ctrl._measuring = False
+                            ctrl._cond.notify_all()
+                        raise
+                    dt = time.perf_counter() - t0
+                    with ctrl._cond:
+                        start_t = max(req_t, ctrl._virtual_free)
+                        done_t = start_t + dt
+                        ctrl._virtual_free = done_t
+                        ctrl._call_done_t[key] = done_t
+                        ctrl._measuring = False
+                        hold: dict[str, Any] = {
+                            "key": key,
+                            "done_t": done_t,
+                            "released": False,
+                            "withdrawn": False,
+                            "counted_deliver": False,
+                        }
+                        ctrl._holding = hold
+                        ctrl._cond.notify_all()
+                        while (
+                            not hold["released"]
+                            and not hold["withdrawn"]
+                            and not ctrl._feeder_done
+                            and not ctrl._stopped
+                            and ctrl._audio_t < done_t
+                        ):
+                            if request.cancelled():
+                                hold["withdrawn"] = True
+                                break
+                            ctrl._cond.wait(timeout=0.02)
+                        if ctrl._holding is hold:
+                            ctrl._holding = None
+                        ctrl._cond.notify_all()
+                    return res
+
+                def close(self) -> None:
+                    inner.close()
+
+            return _TimedEngine()
+
+        return _make
+
+    def wrap_vad(self, inner_vad: Any) -> Any:
+        ctrl = self
+
+        class _VirtualVad:
+            frame_samples = int(getattr(inner_vad, "frame_samples", _FRAME_SAMPLES))
+            name = getattr(inner_vad, "name", type(inner_vad).__name__)
+
+            def probability(self, frame: bytes) -> float:
+                with ctrl._cond:
+                    while ctrl._measuring and not ctrl._stopped:
+                        ctrl._cond.wait(timeout=0.05)
+                prob = inner_vad.probability(frame)
+                with ctrl._cond:
+                    ctrl._vad_frames += 1
+                    ctrl._audio_t = ctrl._vad_frames * ctrl._frame_sec
+                    ctrl._cond.notify_all()
+                return prob
+
+            def reset(self) -> None:
+                inner_vad.reset()
+
+        return _VirtualVad()
+
+    def make_host(self, engine_factory: Callable[[], Any]) -> Any:
+        from local_voice_runtime.host import EngineHost
+
+        ctrl = self
+
+        class _VirtualHost(EngineHost):
+            def submit(self, request: Any, *, owner: Any, done: Any) -> int:
+                req_key = (
+                    request.start_sample,
+                    request.start_sample + len(request.pcm) // 2,
+                    bool(request.final),
+                )
+
+                def _wrapped_done(value: Any) -> None:
+                    try:
+                        done(value)
+                    finally:
+                        with ctrl._cond:
+                            if ctrl._pending_deliver > 0:
+                                ctrl._pending_deliver -= 1
+                            ctrl._cond.notify_all()
+
+                with ctrl._cond:
+                    ctrl._submitted_count += 1
+                    if ctrl._holding is None:
+                        ctrl._measuring = True
+                host_job = super().submit(request, owner=owner, done=_wrapped_done)
+                with ctrl._cond:
+                    ctrl._job_keys[host_job] = req_key
+                return host_job
+
+            def withdraw(self, job: int) -> None:
+                with ctrl._cond:
+                    req_key = ctrl._job_keys.pop(job, None)
+                    hold = ctrl._holding
+                    if hold is not None and (req_key is None or hold["key"] == req_key):
+                        hold["withdrawn"] = True
+                        hold["released"] = True
+                        if hold.get("counted_deliver"):
+                            hold["counted_deliver"] = False
+                            if ctrl._pending_deliver > 0:
+                                ctrl._pending_deliver -= 1
+                        ctrl._cond.notify_all()
+                super().withdraw(job)
+
+        return _VirtualHost(self.wrap_engine_factory(engine_factory))
+
+    def before_feed(self, next_audio_t: float) -> bool:
+        with self._cond:
+            while self._measuring and not self._stopped:
+                self._cond.wait(timeout=0.05)
+            if self._stopped:
+                return False
+            hold = self._holding
+            if (
+                hold is not None
+                and not hold["withdrawn"]
+                and next_audio_t >= hold["done_t"]
+            ):
+                hold["released"] = True
+                hold["counted_deliver"] = True
+                self._pending_deliver += 1
+                self._cond.notify_all()
+                while self._pending_deliver > 0 and not self._stopped:
+                    self._cond.wait(timeout=0.05)
+            return not self._stopped
+
+    def after_feed(self, frame_index: int, full_frame: bool) -> None:
+        if not full_frame:
+            return
+        with self._cond:
+            while self._vad_frames < frame_index and not self._stopped:
+                self._cond.wait(timeout=0.05)
+
+
 def run_live_manifest(
     manifest_path: Path,
     *,
@@ -642,10 +1106,19 @@ def run_live_manifest(
     except ValueError as exc:
         raise ValueError(str(exc)) from None
 
+    live_session_cls: type[Any] | None = None
     if session_cls is None:
         from local_voice_runtime.live import LiveSession
 
         session_cls = LiveSession
+        live_session_cls = LiveSession
+    else:
+        try:
+            from local_voice_runtime.live import LiveSession
+
+            live_session_cls = LiveSession
+        except ImportError:
+            live_session_cls = None
 
     opts = options or LiveOptions()
     group_fields = ("language", "device", "noise", "model")
@@ -669,7 +1142,19 @@ def run_live_manifest(
             audio_path = manifest_path.parent / row["wav"]
             clip_pcm = _read_audio_pcm(audio_path, row_idx)
             clip_samples = len(clip_pcm) // 2
-            last_voiced = cursor + _last_voiced_sample(clip_pcm)
+            if isinstance(row.get("speech_end_sample"), int):
+                last_voiced = cursor + max(
+                    0, min(clip_samples, int(row["speech_end_sample"]))
+                )
+            elif isinstance(row.get("clean_wav"), str) and row["clean_wav"].strip():
+                clean_pcm = _read_audio_pcm(
+                    manifest_path.parent / row["clean_wav"], row_idx
+                )
+                last_voiced = cursor + min(
+                    clip_samples, _last_voiced_sample(clean_pcm, vad=vad)
+                )
+            else:
+                last_voiced = cursor + _last_voiced_sample(clip_pcm, vad=vad)
             clip_spans.append(
                 {
                     "start": cursor,
@@ -691,41 +1176,33 @@ def run_live_manifest(
 
         partials_by_index: dict[int, list[tuple[float, Partial]]] = {}
         commits_with_time: list[tuple[float, Commit]] = []
+        problems: list[Problem] = []
+        end_event: list[End] = []
         t_start = now_fn()
 
-        use_virtual_timing = pace == 0 and clock is None and callable(engine_factory)
-        call_durations: dict[tuple[int, int, bool], float] = {}
-        virtual_free = [0.0]
-
-        def _wrap_factory(base_factory: Callable[[], Any]) -> Callable[[], Any]:
-            def _make() -> Any:
-                inner = base_factory()
-
-                class _TimedEngine:
-                    info = inner.info
-
-                    def run(self, request: Any) -> Any:
-                        t0 = time.perf_counter()
-                        res = inner.run(request)
-                        dt = time.perf_counter() - t0
-                        key = (
-                            request.start_sample,
-                            request.start_sample + len(request.pcm) // 2,
-                            bool(request.final),
-                        )
-                        call_durations[key] = dt
-                        return res
-
-                    def close(self) -> None:
-                        inner.close()
-
-                return _TimedEngine()
-
-            return _make
-
-        session_engine = (
-            _wrap_factory(engine_factory) if use_virtual_timing else engine_factory
+        use_virtual_driver = (
+            pace == 0
+            and clock is None
+            and callable(engine_factory)
+            and live_session_cls is not None
+            and issubclass(session_cls, live_session_cls)
         )
+        controller: _VirtualClockController | None = None
+        virtual_host: Any = None
+        session_engine: Any = engine_factory
+        session_vad: Any = vad
+
+        if use_virtual_driver:
+            if session_vad is None:
+                from local_voice_runtime.vad import select_vad
+
+                session_vad = select_vad()
+            frame_samples = int(getattr(session_vad, "frame_samples", _FRAME_SAMPLES))
+            controller = _VirtualClockController(frame_samples=frame_samples)
+            virtual_host = controller.make_host(engine_factory)
+            session_engine = virtual_host
+            session_vad = controller.wrap_vad(session_vad)
+
         endpoint_tail_s_ev = (
             0.0
             if opts.speculate_ms == 0
@@ -733,25 +1210,34 @@ def run_live_manifest(
         )
 
         def on_event(event: Event) -> None:
-            if use_virtual_timing:
+            if isinstance(event, Problem):
+                problems.append(event)
+                if controller is not None:
+                    controller.stop()
+                return
+            if isinstance(event, End):
+                end_event.append(event)
+                if controller is not None:
+                    controller.stop()
+                return
+            if controller is not None:
                 if isinstance(event, Partial):
-                    dt = call_durations.get(
-                        (event.start_sample, event.end_sample, False), 0.0
+                    done_t = controller.done_time(
+                        event.start_sample, event.end_sample, False
                     )
-                    audio_t = event.end_sample / SAMPLE_RATE
-                    done_t = max(audio_t, virtual_free[0]) + dt
-                    virtual_free[0] = done_t
+                    if done_t is None:
+                        return
                     partials_by_index.setdefault(event.index, []).append(
                         (done_t, event)
                     )
                 elif isinstance(event, Commit):
                     if event.kind == "speech":
-                        dt = call_durations.get(
-                            (event.start_sample, event.end_sample, True), 0.0
+                        done_t = controller.done_time(
+                            event.start_sample, event.end_sample, True
                         )
                         spec_t = event.end_sample / SAMPLE_RATE
-                        done_t = max(spec_t, virtual_free[0]) + dt
-                        virtual_free[0] = done_t
+                        if done_t is None:
+                            done_t = spec_t
                         ep_t = (
                             spec_t
                             if event.forced
@@ -770,27 +1256,85 @@ def run_live_manifest(
                 commits_with_time.append((ts, event))
 
         wall_start = time.perf_counter()
-        session = session_cls(
-            session_engine,
-            vad=vad,
-            options=opts,
-            recording_id=f"bench-{language}",
-            on_event=on_event,
-        )
-        chunk_count = 0
-        for offset in range(0, len(full_pcm), _FRAME_BYTES):
-            chunk = full_pcm[offset : offset + _FRAME_BYTES]
-            chunk_count += 1
-            if pace == 1:
-                target_wall = t_start + (chunk_count * _FRAME_SAMPLES) / SAMPLE_RATE
-                remaining = target_wall - now_fn()
-                if remaining > 0:
-                    time.sleep(remaining)
-            session.feed(chunk, timeout=None)
-        session.finish()
+        finish_report: Any = None
+        try:
+            session = session_cls(
+                session_engine,
+                vad=session_vad,
+                options=opts,
+                recording_id=f"bench-{language}",
+                on_event=on_event,
+            )
+            chunk_count = 0
+            frame_bytes = (
+                int(getattr(session_vad, "frame_samples", _FRAME_SAMPLES)) * 2
+                if session_vad is not None
+                else _FRAME_BYTES
+            )
+            frame_samples_cur = frame_bytes // 2
+            for offset in range(0, len(full_pcm), frame_bytes):
+                chunk = full_pcm[offset : offset + frame_bytes]
+                chunk_count += 1
+                if controller is not None:
+                    next_t = (chunk_count * frame_samples_cur) / SAMPLE_RATE
+                    if not controller.before_feed(next_t):
+                        break
+                elif pace == 1:
+                    target_wall = (
+                        t_start + (chunk_count * frame_samples_cur) / SAMPLE_RATE
+                    )
+                    remaining = target_wall - now_fn()
+                    if remaining > 0:
+                        time.sleep(remaining)
+                accepted = session.feed(chunk, timeout=None)
+                if not accepted:
+                    if controller is not None:
+                        controller.stop()
+                    break
+                if controller is not None:
+                    controller.after_feed(chunk_count, len(chunk) == frame_bytes)
+            if controller is not None:
+                controller.finish_feeding()
+            finish_report = session.finish()
+        finally:
+            if virtual_host is not None:
+                virtual_host.close()
         wall_elapsed = time.perf_counter() - wall_start
 
         speech_commits = [(ts, c) for ts, c in commits_with_time if c.kind == "speech"]
+        gap_commits = [c for _, c in commits_with_time if c.kind == "gap"]
+        gap_samples = sum(c.end_sample - c.start_sample for c in gap_commits)
+
+        if finish_report is not None and hasattr(finish_report, "state"):
+            group_state = str(finish_report.state)
+            confirmed_sample = int(getattr(finish_report, "confirmed_sample", 0))
+            rep_problem = getattr(finish_report, "problem", None)
+            if rep_problem is not None and rep_problem not in problems:
+                problems.append(rep_problem)
+            gap_count = int(getattr(finish_report, "gaps", len(gap_commits)))
+        else:
+            if end_event:
+                group_state = end_event[-1].state
+                confirmed_sample = (
+                    max((c.end_sample for _, c in commits_with_time), default=0)
+                    if group_state != "completed"
+                    else end_event[-1].end_sample
+                )
+                gap_count = max(len(gap_commits), end_event[-1].gaps)
+            elif problems:
+                group_state = "recoverable" if problems[-1].recoverable else "failed"
+                confirmed_sample = max(
+                    (c.end_sample for _, c in commits_with_time), default=0
+                )
+                gap_count = len(gap_commits)
+            else:
+                group_state = "completed"
+                confirmed_sample = total_samples
+                gap_count = len(gap_commits)
+
+        unconfirmed_samples = max(0, total_samples - confirmed_sample)
+        missing_seconds = round((unconfirmed_samples + gap_samples) / SAMPLE_RATE, 3)
+
         full_ref = join_transcript(span["reference"] for span in clip_spans)
         full_hyp = join_transcript(c.text for _, c in speech_commits if c.text)
 
@@ -901,6 +1445,17 @@ def run_live_manifest(
             "noise": noise,
             "model": model_label,
             "sample_origin": sample_origin,
+            "state": group_state,
+            "problems": [
+                {
+                    "code": p.code,
+                    "detail": p.detail,
+                    "recoverable": p.recoverable,
+                }
+                for p in problems
+            ],
+            "gaps": gap_count,
+            "missing_seconds": missing_seconds,
             "clips": len(clip_spans),
             "utterances": len(speech_commits),
             "audio_seconds": round(total_seconds, 3),
@@ -923,7 +1478,7 @@ def run_live_manifest(
                 "stable_utterances": stable_utterances,
                 "rate": round(stable_revised / stable_utterances, 6)
                 if stable_utterances
-                else 0.0,
+                else None,
             },
         }
         if entity_recall:
@@ -946,6 +1501,13 @@ def _format_human(report: dict[str, Any]) -> str:
     ]
     for grp in report["groups"]:
         lat = grp["latency_ms"]
+        extra = ""
+        if grp.get("state") != "completed" or grp.get("problems") or grp.get("gaps"):
+            codes = ",".join(p["code"] for p in grp.get("problems", [])) or "none"
+            extra = (
+                f" | state={grp.get('state')} problems={codes} "
+                f"gaps={grp.get('gaps', 0)} missing_s={grp.get('missing_seconds', 0.0)}"
+            )
         lines.append(
             f"{grp['language']} | {grp['model']} | {grp['noise']} | clips={grp['clips']} "
             f"| {grp['metric']} raw={grp['raw']['rate'] * 100:.2f}% norm={grp['normalized']['rate'] * 100:.2f}% "
@@ -953,6 +1515,7 @@ def _format_human(report: dict[str, Any]) -> str:
             f"| first_partial_med={lat['first_partial']['median']}ms "
             f"| endpoint_final_med={lat['endpoint_to_final']['median']}ms "
             f"| speech_end_final_med={lat['speech_end_to_final']['median']}ms"
+            f"{extra}"
         )
     return "\n".join(lines)
 
@@ -1003,6 +1566,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(_format_human(report))
+    if any(grp.get("state") != "completed" for grp in report["groups"]):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
