@@ -283,6 +283,15 @@ def _never() -> bool:
     return False
 
 
+def check_timeout(timeout: float | None) -> float | None:
+    """A lock waits for ever on NaN and raises on a very long time."""
+    if timeout is None:
+        return None
+    if timeout != timeout:
+        raise ValueError("Expected timeout to be a number of seconds")
+    return min(timeout, threading.TIMEOUT_MAX / 2)
+
+
 class EngineHost:
     """Load an engine once and run requests from many sessions, finals first.
 
@@ -356,11 +365,12 @@ class EngineHost:
     def submit(
         self, request: RecognitionRequest, *, owner: object, done: Callable[[Result], None]
     ) -> int:
-        """Queue one request. `done` runs once, on a thread of the host or of another caller.
+        """Queue one request. `done` runs once, on a thread of the host or of another caller, and never for a
+        job that was withdrawn or replaced.
 
         Finals go first, then first come, first served. A new partial replaces the queued partial of the
-        same owner. The host sets request.cancelled itself. Raises EngineError when it cannot take
-        the job: "engine-stalled" with the detail "queue-full" is the bound of the queue.
+        same owner, and never a final. The host sets request.cancelled itself. Raises EngineError when it
+        cannot take the job: "engine-stalled" with the detail "queue-full" is the bound of the queue.
         """
         evicted = None
         with self._lock:
@@ -372,7 +382,7 @@ class EngineHost:
             if self._state == "stalled":
                 raise EngineError("engine-stalled", "The last call still runs")
             if not request.final:
-                self._drop(lambda job: job.owner is owner, "replaced")
+                self._drop((self._partials,), lambda job: job.owner is owner, "replaced")
             if len(self._finals) + len(self._partials) >= self._max_queue:
                 if not request.final or not self._partials:
                     raise EngineError("engine-stalled", QUEUE_FULL)
@@ -406,7 +416,7 @@ class EngineHost:
                     self._counts["withdrawn"] += 1
                     worker = self._worker
             else:
-                self._drop(lambda queued: queued.id == job, "withdrawn")
+                self._drop((self._finals, self._partials), lambda queued: queued.id == job, "withdrawn")
         if worker is not None:
             worker.withdraw(running)
 
@@ -429,6 +439,7 @@ class EngineHost:
         A load or call that does not end in `timeout` seconds is killed in process mode. In thread mode its
         daemon thread stays until the call returns.
         """
+        timeout = check_timeout(timeout)
         with self._lock:
             if self._state != "closed":
                 self._state = "closed"
@@ -441,8 +452,11 @@ class EngineHost:
             worker.withdraw(running)
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
-            if thread.is_alive() and worker is not None:
-                worker.abort()
+            if thread.is_alive():
+                with self._lock:
+                    worker = self._worker  # It can have started after this close began.
+                if worker is not None:
+                    worker.abort()
                 thread.join(1)
 
     # Under the lock
@@ -454,8 +468,8 @@ class EngineHost:
             self._thread.start()
         self._work.notify()
 
-    def _drop(self, match: Callable[[_Job], bool], count: str) -> None:
-        for queue in (self._finals, self._partials):
+    def _drop(self, queues: tuple[deque[_Job], ...], match: Callable[[_Job], bool], count: str) -> None:
+        for queue in queues:
             for job in [job for job in queue if match(job)]:
                 queue.remove(job)
                 self._counts[count] += 1
@@ -521,7 +535,11 @@ class EngineHost:
             worker, loaded = None, EngineError("engine-unavailable", type(error).__name__, hint)
         else:
             with self._lock:
-                self._worker = worker
+                closed = self._state == "closed"
+                self._worker = None if closed else worker
+            if closed:  # Closed while the worker started: do not wait for a model that nobody wants.
+                worker.kill()
+                return
             loaded = worker.load()
         failed = isinstance(loaded, EngineError)
         if failed and worker is not None:

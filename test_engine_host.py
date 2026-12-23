@@ -6,6 +6,7 @@ import gc
 import os
 from pathlib import Path
 from queue import SimpleQueue
+import random
 import signal
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from local_voice_runtime import EngineError, EngineHost, EngineInfo, Recognition, RecognitionRequest
+from local_voice_runtime.host import _ProcessWorker
 
 WAIT = 20
 
@@ -56,6 +58,10 @@ def broken_factory():
 
 def dying_factory():
     os._exit(3)
+
+
+def hung_factory():
+    time.sleep(60)
 
 
 def missing_module():
@@ -140,6 +146,44 @@ class ThreadHostTests(HostCase):
         self.assertEqual([request.start_sample for request in log], [1, 5, 6, 3, 4])
         self.assertTrue(old.empty())
         self.assertEqual(host.stats()["replaced"], 1)
+
+    def test_a_new_partial_never_drops_a_final(self):
+        host, log, gate = self.gated()
+        ask(host, start=1)
+        until(lambda: log)
+        _, final = ask(host, start=2)
+        ask(host, final=False, start=3)
+        gate.release(3)
+        self.assertEqual(final.get(timeout=WAIT).text, "2")
+        self.assertEqual(host.stats()["replaced"], 0)
+
+    def test_random_queues_run_in_the_order_of_a_plain_model(self):
+        for seed in range(100):
+            rng = random.Random(seed)
+            host, log, gate = self.gated()
+            ask(host, start=0)
+            until(lambda: log)
+            finals, partials, answers = [], {}, {}
+            for n in range(1, 25):
+                owner, final = rng.choice("abc"), rng.random() < 0.5
+                job, answers[n] = ask(host, owner=owner, final=final, start=n)
+                if final:
+                    finals.append((n, job))
+                else:
+                    partials.pop(owner, None)  # The new one goes to the end.
+                    partials[owner] = n, job
+                if rng.random() < 0.2:
+                    n, job = gone = rng.choice([*finals, *partials.values()])
+                    host.withdraw(job)
+                    finals = [item for item in finals if item != gone]
+                    partials = {key: item for key, item in partials.items() if item != gone}
+            expected = [n for n, _ in (*finals, *partials.values())]
+            gate.release(100)
+            for n in expected:
+                self.assertEqual(answers[n].get(timeout=WAIT).text, str(n))
+            host.close()
+            self.assertEqual([request.start_sample for request in log], [0, *expected], seed)
+            self.assertTrue(all(answers[n].empty() for n in answers))
 
     def test_a_waiting_final_stops_a_running_partial(self):
         host, log, gate = self.gated()
@@ -290,6 +334,9 @@ class ThreadHostTests(HostCase):
                 EngineHost(ScriptEngine, **options)
         with self.assertRaises(ValueError):
             EngineHost(None)
+        with self.assertRaises(ValueError):
+            self.host().close(float("nan"))
+        self.host().close(float("inf"))
 
     def test_two_owners_share_one_engine_fairly(self):
         host, log, gate = self.gated()
@@ -414,6 +461,33 @@ class ProcessHostTests(HostCase):
                 time.sleep(0.05)
                 parent.kill()
             self.assert_gone(engine)
+
+    def test_close_kills_a_child_that_started_after_the_close_began(self):
+        started, closing = SimpleQueue(), threading.Event()
+
+        class Slow(_ProcessWorker):
+            def __init__(self, *arguments):
+                super().__init__(*arguments)
+                started.put(self._process.pid)
+                closing.wait(WAIT)
+
+        with patch("local_voice_runtime.host._ProcessWorker", Slow):
+            for moment in ("while close waits", "after close returned"):
+                with self.subTest(moment):
+                    closing.clear()
+                    host, answers = self.process_host(hung_factory), SimpleQueue()
+                    host.start(answers.put)
+                    pid = started.get(timeout=WAIT)
+                    if moment == "while close waits":
+                        threading.Timer(0.05, closing.set).start()
+                        host.close(0.5)
+                    else:
+                        host.close(0)
+                        closing.set()
+                    self.assertEqual(answers.get(timeout=WAIT).detail, "closed")
+                    self.assert_gone(pid)
+                    host._thread.join(WAIT)
+                    self.assertFalse(host._thread.is_alive())
 
     def assert_gone(self, pid):
         with self.assertRaises(ProcessLookupError):
