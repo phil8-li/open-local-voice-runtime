@@ -32,16 +32,201 @@ from .mlx_qwen import (
     INSTALL_MLX,
     QWEN_LANGUAGES,
     QwenMlxEngine,
+    _NAME_TO_ISO,
     _normalize_iso,
     validate_phrases,
 )
 
-# Measured peak process/accelerator memory in MiB for each supported model.
+# All 99 ISO language codes accepted by faster-whisper / WhisperTokenizer.
+WHISPER_LANGUAGES: tuple[str, ...] = (
+    "af",
+    "am",
+    "ar",
+    "as",
+    "az",
+    "ba",
+    "be",
+    "bg",
+    "bn",
+    "bo",
+    "br",
+    "bs",
+    "ca",
+    "cs",
+    "cy",
+    "da",
+    "de",
+    "el",
+    "en",
+    "es",
+    "et",
+    "eu",
+    "fa",
+    "fi",
+    "fo",
+    "fr",
+    "gl",
+    "gu",
+    "ha",
+    "haw",
+    "he",
+    "hi",
+    "hr",
+    "ht",
+    "hu",
+    "hy",
+    "id",
+    "is",
+    "it",
+    "ja",
+    "jw",
+    "ka",
+    "kk",
+    "km",
+    "kn",
+    "ko",
+    "la",
+    "lb",
+    "ln",
+    "lo",
+    "lt",
+    "lv",
+    "mg",
+    "mi",
+    "mk",
+    "ml",
+    "mn",
+    "mr",
+    "ms",
+    "mt",
+    "my",
+    "ne",
+    "nl",
+    "nn",
+    "no",
+    "oc",
+    "pa",
+    "pl",
+    "ps",
+    "pt",
+    "ro",
+    "ru",
+    "sa",
+    "sd",
+    "si",
+    "sk",
+    "sl",
+    "sn",
+    "so",
+    "sq",
+    "sr",
+    "su",
+    "sv",
+    "sw",
+    "ta",
+    "te",
+    "tg",
+    "th",
+    "tk",
+    "tl",
+    "tr",
+    "tt",
+    "uk",
+    "ur",
+    "uz",
+    "vi",
+    "yi",
+    "yo",
+    "yue",
+    "zh",
+)
+
+_WHISPER_NAME_TO_ISO: dict[str, str] = {
+    **_NAME_TO_ISO,
+    "afrikaans": "af",
+    "albanian": "sq",
+    "amharic": "am",
+    "armenian": "hy",
+    "assamese": "as",
+    "azerbaijani": "az",
+    "bashkir": "ba",
+    "basque": "eu",
+    "belarusian": "be",
+    "bengali": "bn",
+    "bosnian": "bs",
+    "breton": "br",
+    "bulgarian": "bg",
+    "burmese": "my",
+    "catalan": "ca",
+    "croatian": "hr",
+    "estonian": "et",
+    "faroese": "fo",
+    "farsi": "fa",
+    "filipino": "tl",
+    "galician": "gl",
+    "georgian": "ka",
+    "gujarati": "gu",
+    "haitian creole": "ht",
+    "hausa": "ha",
+    "hawaiian": "haw",
+    "hebrew": "he",
+    "icelandic": "is",
+    "javanese": "jw",
+    "kannada": "kn",
+    "kazakh": "kk",
+    "khmer": "km",
+    "lao": "lo",
+    "latin": "la",
+    "latvian": "lv",
+    "lingala": "ln",
+    "lithuanian": "lt",
+    "luxembourgish": "lb",
+    "malagasy": "mg",
+    "malayalam": "ml",
+    "maltese": "mt",
+    "mandarin": "zh",
+    "maori": "mi",
+    "marathi": "mr",
+    "mongolian": "mn",
+    "myanmar": "my",
+    "nepali": "ne",
+    "norwegian": "no",
+    "nynorsk": "nn",
+    "occitan": "oc",
+    "pashto": "ps",
+    "punjabi": "pa",
+    "sanskrit": "sa",
+    "serbian": "sr",
+    "shona": "sn",
+    "sindhi": "sd",
+    "sinhala": "si",
+    "slovak": "sk",
+    "slovenian": "sl",
+    "somali": "so",
+    "sundanese": "su",
+    "swahili": "sw",
+    "tagalog": "tl",
+    "tajik": "tg",
+    "tamil": "ta",
+    "tatar": "tt",
+    "telugu": "te",
+    "tibetan": "bo",
+    "turkmen": "tk",
+    "ukrainian": "uk",
+    "urdu": "ur",
+    "uzbek": "uz",
+    "welsh": "cy",
+    "yiddish": "yi",
+    "yoruba": "yo",
+}
+
+# Measured peak process physical footprint / accelerator memory in MiB for each
+# supported model (including 1..20 s partial sweeps with bounded MLX cache).
 # Used by select_engine and probe_engines against the host memory budget
 # (default: 25% of physical RAM).
 MODEL_MEMORY_MB: dict[str, int] = {
     "mlx-community/Qwen3-ASR-1.7B-8bit": 3628,
-    "mlx-community/Qwen3-ASR-0.6B-8bit": 2039,
+    "mlx-community/Qwen3-ASR-0.6B-8bit": 2160,
     "large-v3": 3100,
     "large-v2": 3100,
     "large-v1": 3100,
@@ -141,7 +326,14 @@ class SegmentEngine:
 
 
 class _FasterWhisperEngine:
-    """Offline faster-whisper CPU INT8 engine with hotwords and cancellation."""
+    """Offline faster-whisper CPU INT8 engine with hotwords.
+
+    Cancellation is checked before transcription, after setup/language
+    detection, and between decoded segments; a single CTranslate2 decode
+    window (up to 30 s) runs to completion and cannot be interrupted inside
+    one process. Use EngineHost(..., isolation="process") for mid-window
+    interruption.
+    """
 
     def __init__(
         self,
@@ -159,6 +351,13 @@ class _FasterWhisperEngine:
                 "faster-whisper-missing",
                 hint=INSTALL_WHISPER,
             ) from None
+
+        lang_code = _whisper_language_code(language)
+        if lang_code is not None and lang_code not in WHISPER_LANGUAGES:
+            raise EngineError(
+                "engine-unavailable",
+                f"language {lang_code} not supported",
+            )
 
         snapshot = _resolve_whisper_snapshot(str(model))
         if snapshot is None:
@@ -178,7 +377,7 @@ class _FasterWhisperEngine:
             )
 
         self._np = np
-        self._language = _whisper_language_code(language)
+        self._language = lang_code
         self._model = WhisperModel(
             str(snapshot),
             device="cpu",
@@ -186,15 +385,53 @@ class _FasterWhisperEngine:
             cpu_threads=cpu_threads,
             local_files_only=True,
         )
+        self._timestamp_begin: int | None = None
+        try:
+            from faster_whisper.tokenizer import Tokenizer
+
+            tok = Tokenizer(
+                self._model.hf_tokenizer,
+                self._model.model.is_multilingual,
+                task="transcribe",
+                language=lang_code or "en",
+            )
+            self._timestamp_begin = int(tok.timestamp_begin)
+        except Exception:
+            self._timestamp_begin = None
+
         label = Path(model).name if Path(model).is_dir() else str(model)
         en_only = label.endswith(".en")
+        if en_only and lang_code is not None and lang_code != "en":
+            raise EngineError(
+                "engine-unavailable",
+                "english-only-model",
+                hint=DOWNLOAD_WHISPER_SMALL,
+            )
         self.info = EngineInfo(
             name=f"faster-whisper:{label}",
             word_times=True,
             phrases=True,
-            languages=("en",) if en_only else None,
+            languages=("en",) if en_only else WHISPER_LANGUAGES,
             max_seconds=MAX_UTTERANCE_SECONDS,
         )
+
+    def _max_new_tokens(self, n_samples: int, hotwords: str | None) -> int:
+        model_max_length = int(getattr(self._model, "max_length", 448) or 448)
+        half_limit = max(1, model_max_length // 2 - 1)
+        # sot_sequence is 1 token (.en) or 3 tokens (multilingual); reserve 4.
+        prompt_len = 4
+        if hotwords:
+            hf_tok = getattr(self._model, "hf_tokenizer", None)
+            if hf_tok is not None and callable(getattr(hf_tok, "encode", None)):
+                encoded = hf_tok.encode(" " + hotwords.strip())
+                tok_ids = encoded.ids if hasattr(encoded, "ids") else encoded
+                hw_len = min(half_limit, len(tok_ids))
+            else:
+                hw_len = half_limit
+            prompt_len += 1 + hw_len  # sot_prev + hotword tokens
+        max_allowed = max(1, model_max_length - prompt_len)
+        desired = max(32, int(32 + 14 * (n_samples / SAMPLE_RATE)))
+        return min(max_allowed, desired)
 
     def run(self, request: RecognitionRequest) -> Recognition:
         if self._model is None:
@@ -210,7 +447,12 @@ class _FasterWhisperEngine:
             / 32768.0
         )
         lang_arg = _whisper_language_code(request.language) or self._language
-        max_tokens = max(32, int(32 + 14 * (len(samples) / SAMPLE_RATE)))
+        if lang_arg is not None and lang_arg not in WHISPER_LANGUAGES:
+            raise EngineError(
+                "engine-unavailable",
+                f"language {lang_arg} not supported",
+            )
+        max_tokens = self._max_new_tokens(len(samples), hotwords)
         segments, seg_info = self._model.transcribe(
             samples,
             language=lang_arg,
@@ -224,12 +466,23 @@ class _FasterWhisperEngine:
             temperature=0.0,
             max_new_tokens=max_tokens,
         )
+        if request.cancelled():
+            return Recognition(text="", words=(), language=None)
+
         words: list[TimedWord] = []
         parts: list[str] = []
         n_samples = len(samples)
         for segment in segments:
             if request.cancelled():
                 return Recognition(text="", words=(), language=None)
+            seg_tokens = getattr(segment, "tokens", None) or ()
+            if len(seg_tokens) >= max_tokens or (
+                self._timestamp_begin is not None
+                and len(seg_tokens) >= 2
+                and seg_tokens[0] >= self._timestamp_begin
+                and seg_tokens[-1] < self._timestamp_begin
+            ):
+                raise EngineError("engine-failed", "output-limit")
             seg_words = getattr(segment, "words", None) or ()
             if seg_words:
                 for word in seg_words:
@@ -303,14 +556,21 @@ def _default_memory_budget_mb() -> int:
     return max(128, _physical_memory_mb() // 4)
 
 
+def _expand_path(raw: str) -> Path:
+    return Path(os.path.expanduser(os.path.expandvars(raw)))
+
+
 def _hf_cache_dir() -> Path:
     explicit = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
     if explicit:
-        return Path(explicit)
+        return _expand_path(explicit)
     hf_home = os.environ.get("HF_HOME")
     if hf_home:
-        return Path(hf_home) / "hub"
-    return Path.home() / ".cache" / "huggingface" / "hub"
+        return _expand_path(hf_home) / "hub"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME")
+    if xdg_cache:
+        return _expand_path(xdg_cache) / "huggingface" / "hub"
+    return Path(os.path.expanduser("~")) / ".cache" / "huggingface" / "hub"
 
 
 def _snapshot_complete(snapshot: Path, required_files: tuple[str, ...]) -> bool:
@@ -381,11 +641,30 @@ def _whisper_language_code(language: str | None) -> str | None:
     if language is None or not language.strip():
         return None
     cleaned = language.strip().lower().replace("_", "-")
-    if cleaned == "chinese":
-        return "zh"
-    if cleaned == "english":
-        return "en"
-    return cleaned.split("-", 1)[0]
+    if cleaned in _WHISPER_NAME_TO_ISO:
+        return _WHISPER_NAME_TO_ISO[cleaned]
+    parts = cleaned.split("-", 2)
+    if parts[:2] == ["zh", "yue"]:
+        return "yue"
+    return parts[0]
+
+
+def _budget_download_hint(
+    candidates: tuple[str, ...],
+    budget_mb: int,
+    *,
+    is_cached: Any,
+    repo_of: Any,
+    default_mem: int,
+    fallback: str,
+) -> str:
+    """Choose the largest uncached candidate that fits budget_mb, else name needed RAM."""
+    for cand in candidates:
+        mem = _model_memory_mb(cand, default_mem)
+        if mem <= budget_mb and not is_cached(cand):
+            return _download_hint(repo_of(cand), fallback=fallback)
+    min_needed = min(_model_memory_mb(c, default_mem) for c in candidates)
+    return f"increase memory_mb to at least {min_needed}"
 
 
 def _download_hint(target: str, *, fallback: str) -> str:
@@ -449,10 +728,11 @@ def _probe_qwen(
 
     candidates = (model,) if model is not None else QWEN_MODELS
     cached_too_large: tuple[str, int] | None = None
+    default_qwen_mem = MODEL_MEMORY_MB[QWEN_MODELS[-1]]
     for candidate in candidates:
         if _resolve_qwen_snapshot(candidate) is None:
             continue
-        mem = _model_memory_mb(candidate, 1988)
+        mem = _model_memory_mb(candidate, default_qwen_mem)
         if mem <= budget_mb:
             info = EngineInfo(
                 name=f"qwen-mlx:{candidate}",
@@ -475,6 +755,14 @@ def _probe_qwen(
 
     if cached_too_large is not None:
         cand_name, cand_mem = cached_too_large
+        hint = _budget_download_hint(
+            candidates,
+            budget_mb,
+            is_cached=lambda c: _resolve_qwen_snapshot(c) is not None,
+            repo_of=lambda c: c,
+            default_mem=default_qwen_mem,
+            fallback=DOWNLOAD_QWEN_SMALL,
+        )
         return EngineStatus(
             name="qwen-mlx",
             available=False,
@@ -482,10 +770,25 @@ def _probe_qwen(
             model=cand_name,
             memory_mb=cand_mem,
             reason=f"cached model needs {cand_mem} MB (budget {budget_mb} MB)",
-            install=DOWNLOAD_QWEN_SMALL if cand_mem > 1988 else DOWNLOAD_WHISPER_SMALL,
+            install=hint,
         )
 
-    target = model or QWEN_MODELS[-1]
+    if model is not None:
+        mem_req = _model_memory_mb(model, default_qwen_mem)
+        hint = (
+            _download_hint(model, fallback=DOWNLOAD_QWEN_SMALL)
+            if mem_req <= budget_mb
+            else f"increase memory_mb to at least {mem_req}"
+        )
+    else:
+        hint = _budget_download_hint(
+            QWEN_MODELS,
+            budget_mb,
+            is_cached=lambda c: _resolve_qwen_snapshot(c) is not None,
+            repo_of=lambda c: c,
+            default_mem=default_qwen_mem,
+            fallback=DOWNLOAD_QWEN_SMALL,
+        )
     return EngineStatus(
         name="qwen-mlx",
         available=False,
@@ -493,7 +796,7 @@ def _probe_qwen(
         model=None,
         memory_mb=None,
         reason="no cached Qwen3-ASR model",
-        install=_download_hint(target, fallback=DOWNLOAD_QWEN_SMALL),
+        install=hint,
     )
 
 
@@ -512,6 +815,18 @@ def _probe_whisper(
             memory_mb=None,
             reason="faster-whisper not installed",
             install=INSTALL_WHISPER,
+        )
+
+    lang_code = _whisper_language_code(language)
+    if lang_code is not None and lang_code not in WHISPER_LANGUAGES:
+        return EngineStatus(
+            name="faster-whisper",
+            available=False,
+            info=None,
+            model=None,
+            memory_mb=None,
+            reason=f"language {lang_code} not supported",
+            install="",
         )
 
     if model is not None and model.endswith(".en") and not _is_english(language):
@@ -549,7 +864,7 @@ def _probe_whisper(
                 name=f"faster-whisper:{candidate}",
                 word_times=True,
                 phrases=True,
-                languages=("en",) if en_only else None,
+                languages=("en",) if en_only else WHISPER_LANGUAGES,
                 max_seconds=MAX_UTTERANCE_SECONDS,
             )
             return EngineStatus(
@@ -566,10 +881,13 @@ def _probe_whisper(
 
     if cached_too_large is not None:
         cand_name, cand_mem = cached_too_large
-        smaller = (
-            "Systran/faster-whisper-base"
-            if cand_mem > 460
-            else "Systran/faster-whisper-tiny"
+        hint = _budget_download_hint(
+            candidates,
+            budget_mb,
+            is_cached=lambda c: _resolve_whisper_snapshot(c) is not None,
+            repo_of=lambda c: WHISPER_REPOS.get(c, c),
+            default_mem=950,
+            fallback=DOWNLOAD_WHISPER_SMALL,
         )
         return EngineStatus(
             name="faster-whisper",
@@ -578,12 +896,26 @@ def _probe_whisper(
             model=cand_name,
             memory_mb=cand_mem,
             reason=f"cached model needs {cand_mem} MB (budget {budget_mb} MB)",
-            install=f"hf download {smaller}",
+            install=hint,
         )
 
-    target_repo = WHISPER_REPOS.get(
-        model or "small", model or "Systran/faster-whisper-small"
-    )
+    if model is not None:
+        mem_req = _model_memory_mb(model, 950)
+        target_repo = WHISPER_REPOS.get(model, model)
+        hint = (
+            _download_hint(target_repo, fallback=DOWNLOAD_WHISPER_SMALL)
+            if mem_req <= budget_mb
+            else f"increase memory_mb to at least {mem_req}"
+        )
+    else:
+        hint = _budget_download_hint(
+            candidates,
+            budget_mb,
+            is_cached=lambda c: _resolve_whisper_snapshot(c) is not None,
+            repo_of=lambda c: WHISPER_REPOS.get(c, c),
+            default_mem=950,
+            fallback=DOWNLOAD_WHISPER_SMALL,
+        )
     return EngineStatus(
         name="faster-whisper",
         available=False,
@@ -591,7 +923,7 @@ def _probe_whisper(
         model=None,
         memory_mb=None,
         reason="no cached multilingual faster-whisper model",
-        install=_download_hint(target_repo, fallback=DOWNLOAD_WHISPER_SMALL),
+        install=hint,
     )
 
 

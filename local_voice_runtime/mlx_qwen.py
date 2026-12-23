@@ -8,9 +8,10 @@ method.
 
 from __future__ import annotations
 
+import ctypes
 import math
+import os
 from pathlib import Path
-import resource
 import sys
 from typing import Any
 
@@ -25,6 +26,8 @@ from .contracts import (
 
 MAX_PHRASES = 64
 MAX_PHRASE_CHARS = 1024
+_MIN_AUDIO_SAMPLES = 160  # 10 ms (one STFT hop); shorter fragments carry no speech.
+_DEFAULT_MLX_CACHE_LIMIT_BYTES = 128 * 1024 * 1024
 
 INSTALL_MLX = 'pip install "open-local-voice-runtime[mlx] @ git+https://github.com/phil8-li/open-local-voice-runtime"'
 
@@ -107,10 +110,21 @@ _REQUIRED_PRIVATE_ATTRS = (
 )
 
 
-def _normalize_iso(language: str | None) -> str | None:
-    if language is None:
+def _coerce_language(language: Any) -> str | None:
+    if isinstance(language, str):
+        return language
+    if isinstance(language, (list, tuple)):
+        for item in language:
+            if isinstance(item, str) and item.strip():
+                return item
+    return None
+
+
+def _normalize_iso(language: Any) -> str | None:
+    raw = _coerce_language(language)
+    if raw is None:
         return None
-    cleaned = language.strip()
+    cleaned = raw.strip()
     if not cleaned or cleaned.lower() == "none":
         return None
     lower = cleaned.lower().replace("_", "-")
@@ -120,6 +134,41 @@ def _normalize_iso(language: str | None) -> str | None:
     if parts[:2] == ["zh", "yue"]:
         return "yue"
     return parts[0]
+
+
+def _has_repetition_loop(tokens: list[int]) -> bool:
+    """Return True if the tail of tokens is stuck in a repeating n-gram loop."""
+    n = len(tokens)
+    for period in range(1, min(25, n // 3 + 1)):
+        min_reps = 12 if period == 1 else (4 if period <= 4 else 3)
+        span = period * min_reps
+        if n < span:
+            continue
+        unit = tokens[n - period : n]
+        matched = True
+        for rep in range(2, min_reps + 1):
+            start = n - rep * period
+            if tokens[start : start + period] != unit:
+                matched = False
+                break
+        if matched:
+            return True
+    return False
+
+
+def _has_text_repetition(text: str) -> bool:
+    """Return True if text ends in a repeating substring loop (fallback path)."""
+    cleaned = text.strip()
+    n = len(cleaned)
+    for period in range(1, min(40, n // 3 + 1)):
+        min_reps = 12 if period == 1 else (4 if period <= 6 else 3)
+        span = period * min_reps
+        if n < span:
+            continue
+        unit = cleaned[n - period : n]
+        if cleaned[n - span : n] == unit * min_reps:
+            return True
+    return False
 
 
 def validate_phrases(phrases: tuple[str, ...] | list[str]) -> str | None:
@@ -227,6 +276,10 @@ def _load_mlx_model(snapshot_path: Path) -> tuple[Any, Any, Any]:
 
 
 def _process_rss_mb() -> float:
+    try:
+        import resource
+    except ImportError:
+        return 0.0
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # macOS reports ru_maxrss in bytes; Linux reports kilobytes.
     if sys.platform == "darwin":
@@ -234,19 +287,53 @@ def _process_rss_mb() -> float:
     return usage / 1024.0
 
 
+def _peak_footprint_mb() -> float:
+    """Return lifetime peak physical footprint in MiB on macOS, else max RSS."""
+    if sys.platform == "darwin":
+        try:
+
+            class _RusageInfoV4(ctypes.Structure):
+                _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+                    (f"f{i}", ctypes.c_uint64) for i in range(40)
+                ]
+
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            info = _RusageInfoV4()
+            if lib.proc_pid_rusage(os.getpid(), 4, ctypes.byref(info)) == 0:
+                return float(info.f28) / (1024.0 * 1024.0)
+        except Exception:
+            pass
+    return _process_rss_mb()
+
+
 class QwenMlxEngine:
     """Offline MLX Qwen3-ASR engine with per-token cancellation and output limits."""
 
-    def __init__(self, model: str | Path, *, max_units_per_second: float = 14) -> None:
+    def __init__(
+        self,
+        model: str | Path,
+        *,
+        max_units_per_second: float = 14,
+        cache_limit_mb: int = _DEFAULT_MLX_CACHE_LIMIT_BYTES // (1024 * 1024),
+    ) -> None:
         if not math.isfinite(max_units_per_second) or max_units_per_second <= 0:
             raise ValueError(
                 "Expected max_units_per_second to be a finite positive number"
             )
+        if type(cache_limit_mb) is not int or cache_limit_mb < 0:
+            raise ValueError("Expected cache_limit_mb to be a non-negative integer")
         self._max_units_per_second = float(max_units_per_second)
+        self._cache_limit_bytes = cache_limit_mb * 1024 * 1024
         self._model_label = Path(model).name if Path(model).is_dir() else str(model)
 
         snapshot = _resolve_snapshot(model)
         loaded, mx, np = _load_mlx_model(snapshot)
+        set_cache_limit = getattr(mx, "set_cache_limit", None)
+        if callable(set_cache_limit):
+            try:
+                set_cache_limit(self._cache_limit_bytes)
+            except Exception:
+                pass
         inner = getattr(loaded, "_model", loaded)
 
         self._mx = mx
@@ -255,6 +342,8 @@ class QwenMlxEngine:
         self._model = inner
         self._rss_mb: float = _process_rss_mb()
         self._mlx_peak_mb: float = 0.0
+        self._mlx_cache_mb: float = 0.0
+        self._peak_footprint_mb: float = _peak_footprint_mb()
 
         if _has_fast_path(inner):
             self._fast_path = True
@@ -284,24 +373,41 @@ class QwenMlxEngine:
 
     def _record_memory(self) -> None:
         self._rss_mb = _process_rss_mb()
+        self._peak_footprint_mb = max(self._peak_footprint_mb, _peak_footprint_mb())
         get_peak = getattr(self._mx, "get_peak_memory", None)
         if callable(get_peak):
             try:
                 self._mlx_peak_mb = float(get_peak()) / (1024.0 * 1024.0)
             except Exception:
                 pass
+        get_cache = getattr(self._mx, "get_cache_memory", None)
+        if callable(get_cache):
+            try:
+                self._mlx_cache_mb = float(get_cache()) / (1024.0 * 1024.0)
+            except Exception:
+                pass
 
     def memory_stats(self) -> dict[str, float]:
-        """Return process max RSS and MLX peak memory in MiB."""
+        """Return process RSS, MLX active peak, MLX cache, and peak footprint in MiB."""
         self._record_memory()
         return {
             "rss_mb": round(self._rss_mb, 1),
             "mlx_peak_mb": round(self._mlx_peak_mb, 1),
+            "mlx_cache_mb": round(self._mlx_cache_mb, 1),
+            "peak_footprint_mb": round(self._peak_footprint_mb, 1),
         }
 
     def _token_limit(self, pcm_bytes: int) -> int:
         seconds = pcm_bytes / (2.0 * SAMPLE_RATE)
         return max(32, int(32.0 + self._max_units_per_second * seconds))
+
+    def _hard_token_limit(self, pcm_bytes: int) -> int:
+        """Ceiling for non-repeating high-token-density scripts (e.g. Devanagari, Thai)."""
+        seconds = pcm_bytes / (2.0 * SAMPLE_RATE)
+        return max(
+            self._token_limit(pcm_bytes),
+            int(32.0 + max(self._max_units_per_second * 2.0, 28.0) * seconds),
+        )
 
     def run(self, request: RecognitionRequest) -> Recognition:
         if self._model is None:
@@ -310,7 +416,7 @@ class QwenMlxEngine:
             raise EngineError("invalid-audio", "odd-pcm-bytes")
 
         system_prompt = validate_phrases(request.phrases)
-        if not request.pcm:
+        if len(request.pcm) < _MIN_AUDIO_SAMPLES * 2:
             return Recognition(
                 text="", words=(), language=_normalize_iso(request.language)
             )
@@ -318,6 +424,7 @@ class QwenMlxEngine:
             return Recognition(text="", words=(), language=None)
 
         token_limit = self._token_limit(len(request.pcm))
+        hard_limit = self._hard_token_limit(len(request.pcm))
         audio = (
             self._np.frombuffer(request.pcm, dtype="<i2").astype(self._np.float32)
             / 32768.0
@@ -325,9 +432,13 @@ class QwenMlxEngine:
 
         try:
             if self._fast_path:
-                result = self._run_fast(audio, request, system_prompt, token_limit)
+                result = self._run_fast(
+                    audio, request, system_prompt, token_limit, hard_limit
+                )
             else:
-                result = self._run_fallback(audio, request, system_prompt, token_limit)
+                result = self._run_fallback(
+                    audio, request, system_prompt, token_limit, hard_limit
+                )
         finally:
             self._record_memory()
             if request.final:
@@ -342,6 +453,7 @@ class QwenMlxEngine:
         request: RecognitionRequest,
         system_prompt: str | None,
         token_limit: int,
+        hard_limit: int,
     ) -> Recognition:
         mx = self._mx
         m = self._model
@@ -390,7 +502,9 @@ class QwenMlxEngine:
             token_id = int(token.item())
             if token_id in self._eos_ids:
                 break
-            if len(generated) >= token_limit:
+            if len(generated) >= token_limit and (
+                len(generated) >= hard_limit or _has_repetition_loop(generated)
+            ):
                 raise EngineError("engine-failed", "output-limit")
             generated.append(token_id)
             next_embeds = m.model.embed_tokens(token[None])
@@ -407,6 +521,7 @@ class QwenMlxEngine:
         request: RecognitionRequest,
         system_prompt: str | None,
         token_limit: int,
+        hard_limit: int,
     ) -> Recognition:
         target = (
             self._model
@@ -414,7 +529,7 @@ class QwenMlxEngine:
             else self._loaded
         )
         kwargs: dict[str, Any] = {
-            "max_tokens": token_limit + 1,
+            "max_tokens": hard_limit + 1,
             "temperature": 0.0,
             "language": request.language,
             "verbose": False,
@@ -422,11 +537,14 @@ class QwenMlxEngine:
         if system_prompt is not None:
             kwargs["system_prompt"] = system_prompt
         output = target.generate(audio, **kwargs)
-        gen_tokens = getattr(output, "generation_tokens", None)
-        if isinstance(gen_tokens, int) and gen_tokens > token_limit:
-            raise EngineError("engine-failed", "output-limit")
         raw_text = output.text if hasattr(output, "text") else str(output)
-        out_lang = getattr(output, "language", None)
+        gen_tokens = getattr(output, "generation_tokens", None)
+        if isinstance(gen_tokens, int) and (
+            gen_tokens > hard_limit
+            or (gen_tokens > token_limit and _has_text_repetition(raw_text))
+        ):
+            raise EngineError("engine-failed", "output-limit")
+        out_lang = _coerce_language(getattr(output, "language", None))
         lang, text = parse_qwen_output(
             raw_text, requested_language=out_lang or request.language
         )

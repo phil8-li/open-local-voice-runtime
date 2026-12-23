@@ -9,6 +9,9 @@ import os
 from pathlib import Path
 import pickle
 import struct
+import subprocess
+import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -82,6 +85,9 @@ class _FakeArray:
     def tolist(self) -> object:
         return self.data
 
+    def __len__(self) -> int:
+        return len(self.data) if isinstance(self.data, list) else 0
+
     def __truediv__(self, _other: float) -> _FakeArray:
         return self
 
@@ -111,7 +117,9 @@ class _FakeNp:
 class _FakeMx:
     def __init__(self) -> None:
         self.clear_cache_calls = 0
+        self.cache_limit_bytes: int | None = None
         self.peak_bytes = 512 * 1024 * 1024
+        self.cache_bytes = 16 * 1024 * 1024
 
     @staticmethod
     def eval(*_args: object) -> None:
@@ -139,8 +147,14 @@ class _FakeMx:
     def clear_cache(self) -> None:
         self.clear_cache_calls += 1
 
+    def set_cache_limit(self, limit_bytes: int) -> None:
+        self.cache_limit_bytes = limit_bytes
+
     def get_peak_memory(self) -> int:
         return self.peak_bytes
+
+    def get_cache_memory(self) -> int:
+        return self.cache_bytes
 
 
 class _FakeConfig:
@@ -214,7 +228,7 @@ class _FakeFastQwenModel:
 @dataclass
 class _FakeGenerateOutput:
     text: str
-    language: str | None = None
+    language: list[str] | str | None = None
     generation_tokens: int = 5
 
 
@@ -354,6 +368,9 @@ class QwenAdapterTests(unittest.TestCase):
         stats = engine.memory_stats()
         self.assertGreater(stats["rss_mb"], 0)
         self.assertEqual(stats["mlx_peak_mb"], 512.0)
+        self.assertEqual(stats["mlx_cache_mb"], 16.0)
+        self.assertIn("peak_footprint_mb", stats)
+        self.assertEqual(mx.cache_limit_bytes, 128 * 1024 * 1024)
 
     def test_cancel_at_token_k(self) -> None:
         vocab = {i: f"w{i} " for i in range(1, 25)}
@@ -377,7 +394,7 @@ class QwenAdapterTests(unittest.TestCase):
         self.assertLessEqual(fake.forward_calls, 5)
 
     def test_output_limit_raises_engine_failed(self) -> None:
-        # 1.0 s audio -> limit = 32 + 14 * 1 = 46 tokens; stream 60 non-EOS tokens.
+        # 1.0 s audio -> limit = 32 + 14 * 1 = 46 tokens; repeating loop raises at token_limit.
         vocab = {1: "a"}
         fake = _FakeFastQwenModel([1] * 60, vocab, eos=0)
         engine, _ = self._make_engine(fake)
@@ -388,6 +405,40 @@ class QwenAdapterTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "engine-failed")
         self.assertEqual(ctx.exception.detail, "output-limit")
+
+        # Dense non-repeating script (e.g. fast Hindi at ~18 tok/s over 2 s = 68 tokens > 60 soft limit)
+        # must succeed without false output-limit, while exceeding hard limit (88) still fails.
+        dense_stream = list(range(1, 69)) + [0]
+        dense_vocab = {i: f"t{i}" for i in range(1, 100)}
+        dense_engine, _ = self._make_engine(
+            _FakeFastQwenModel(dense_stream, dense_vocab, eos=0)
+        )
+        res = dense_engine.run(
+            RecognitionRequest(pcm=_pcm_seconds(2.0), start_sample=0, final=True)
+        )
+        self.assertTrue(res.text.startswith("t1"))
+
+        runaway_stream = list(range(1, 100)) + [0]
+        runaway_engine, _ = self._make_engine(
+            _FakeFastQwenModel(runaway_stream, dense_vocab, eos=0)
+        )
+        with self.assertRaises(EngineError) as ctx2:
+            runaway_engine.run(
+                RecognitionRequest(pcm=_pcm_seconds(2.0), start_sample=0, final=True)
+            )
+        self.assertEqual(ctx2.exception.detail, "output-limit")
+
+    def test_very_short_audio_returns_empty_instead_of_crashing(self) -> None:
+        fake = _FakeFastQwenModel([0], {})
+        engine, _ = self._make_engine(fake)
+        for n_samples in (1, 80, 159):
+            res = engine.run(
+                RecognitionRequest(
+                    pcm=b"\x00\x00" * n_samples, start_sample=0, final=True
+                )
+            )
+            self.assertEqual(res.text, "")
+            self.assertEqual(fake.forward_calls, 0)
 
     def test_phrases_limits(self) -> None:
         self.assertEqual(validate_phrases(("alpha", " beta ")), "alpha, beta")
@@ -414,10 +465,9 @@ class QwenAdapterTests(unittest.TestCase):
             )
 
     def test_private_methods_absent_uses_public_generate_fallback(self) -> None:
+        # mlx-audio 0.6.9 returns STTOutput.language as a list of strings (e.g. ["Chinese"] or []).
         fake = _FakeFallbackQwenModel(
-            _FakeGenerateOutput(
-                text="language Chinese<asr_text>测试", generation_tokens=4
-            )
+            _FakeGenerateOutput(text="测试", language=["Chinese"], generation_tokens=4)
         )
         engine, mx = self._make_engine(fake)
 
@@ -432,9 +482,24 @@ class QwenAdapterTests(unittest.TestCase):
         self.assertEqual(fake.last_kwargs.get("system_prompt"), "测试")
         self.assertEqual(mx.clear_cache_calls, 1)
 
+        # Empty list language also works without AttributeError.
+        empty_lang_fake = _FakeFallbackQwenModel(
+            _FakeGenerateOutput(text="hello", language=[], generation_tokens=2)
+        )
+        empty_lang_engine, _ = self._make_engine(empty_lang_fake)
+        res2 = empty_lang_engine.run(
+            RecognitionRequest(
+                pcm=_pcm_seconds(1.0), start_sample=0, final=True, language="en"
+            )
+        )
+        self.assertEqual(res2.text, "hello")
+        self.assertEqual(res2.language, "en")
+
         # Output limit also caught on fallback path.
         loop_fake = _FakeFallbackQwenModel(
-            _FakeGenerateOutput(text="loop", generation_tokens=999)
+            _FakeGenerateOutput(
+                text="loop", language=["English"], generation_tokens=999
+            )
         )
         loop_engine, _ = self._make_engine(loop_fake)
         with self.assertRaises(EngineError) as ctx:
@@ -488,14 +553,14 @@ class EngineSelectionTableTests(unittest.TestCase):
                 ),
                 ("_build_qwen_mlx", (q17,)),
             ),
-            # 2. Apple Silicon 8 GB (budget 2048 MB) -> Qwen 1.7B too big, picks Qwen 0.6B
+            # 2. Apple Silicon 12 GB (budget 3072 MB) -> Qwen 1.7B too big (3628 MB), picks Qwen 0.6B (2160 MB)
             (
-                "m02_mac_8gb_qwen_06b",
+                "m02_mac_12gb_qwen_06b",
                 dict(
                     apple_silicon=True,
                     modules={"mlx_audio"},
                     cached_repos={q17, q06},
-                    ram_mb=8192,
+                    ram_mb=12288,
                 ),
                 ("_build_qwen_mlx", (q06,)),
             ),
@@ -694,21 +759,36 @@ class EngineSelectionTableTests(unittest.TestCase):
             self.assertIsInstance(status, EngineStatus)
 
     def test_no_bare_pypi_pip_install_in_shipped_files(self) -> None:
-        """Package is not registered on PyPI: shipped files must use direct git+https URLs."""
+        """Package is not registered on PyPI: all shipped text files must use direct git+https URLs."""
         import re
 
         bare_re = re.compile(
             r"""pip\s+install\s+(?:-[^\s]+\s+)*["']?open-local-voice-runtime(?:\[[^\]]+\])?(?!\s*@\s*git\+)(?:["']|\s|$)"""
         )
         repo_root = Path(__file__).resolve().parent
-        skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "dist"}
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files"],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            paths = [repo_root / rel for rel in proc.stdout.splitlines() if rel.strip()]
+        else:
+            skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "dist"}
+            paths = [
+                p
+                for p in repo_root.rglob("*")
+                if p.is_file() and not any(part in skip_dirs for part in p.parts)
+            ]
+
         offenders: list[str] = []
-        for path in repo_root.rglob("*"):
-            if any(part in skip_dirs for part in path.parts):
+        for path in paths:
+            if not path.is_file():
                 continue
-            if path.suffix not in (".py", ".md") or not path.is_file():
+            raw = path.read_bytes()
+            if b"\x00" in raw:
                 continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            text = raw.decode("utf-8", errors="ignore")
             for lineno, line in enumerate(text.splitlines(), 1):
                 if bare_re.search(line):
                     offenders.append(f"{path.relative_to(repo_root)}:{lineno}")
@@ -721,6 +801,262 @@ class EngineSelectionTableTests(unittest.TestCase):
             eng_mod.INSTALL_WHISPER,
         )
         self.assertEqual(offenders, [], f"Bare PyPI pip install found: {offenders}")
+
+    def test_selection_hints_respect_budget_and_cache(self) -> None:
+        q06 = "mlx-community/Qwen3-ASR-0.6B-8bit"
+        q17 = "mlx-community/Qwen3-ASR-1.7B-8bit"
+        w_sm = "Systran/faster-whisper-small"
+        w_tiny = "Systran/faster-whisper-tiny"
+
+        # 8 GB Mac (budget 2048 MB) must not pick 0.6B (needs 2160 MB).
+        with self.assertRaises(EngineError) as ctx_8gb:
+            self._run_machine(
+                apple_silicon=True,
+                modules={"mlx_audio"},
+                cached_repos={q06},
+                ram_mb=8192,
+                kwargs={"name": "qwen-mlx"},
+            )
+        self.assertIn("increase memory_mb", ctx_8gb.exception.hint)
+        self.assertNotIn("hf download", ctx_8gb.exception.hint)
+
+        cases = [
+            ({q06}, 1500, {"name": "qwen-mlx"}, "increase memory_mb"),
+            ({q17}, 1500, {"name": "qwen-mlx"}, "increase memory_mb"),
+            ({q17}, 3000, {"name": "qwen-mlx"}, f"hf download {q06}"),
+            ({w_sm}, 300, {"name": "faster-whisper"}, f"hf download {w_tiny}"),
+            ({w_tiny}, 200, {"name": "faster-whisper"}, "increase memory_mb"),
+        ]
+        for cached, budget, kw, expected_substr in cases:
+            with self.subTest(cached=cached, budget=budget, kw=kw):
+                with self.assertRaises(EngineError) as ctx:
+                    self._run_machine(
+                        apple_silicon=True,
+                        modules={"mlx_audio", "faster_whisper"},
+                        cached_repos=cached,
+                        ram_mb=budget * 4,
+                        kwargs={"memory_mb": budget, **kw},
+                    )
+                self.assertIn(expected_substr, ctx.exception.hint)
+
+    def test_hf_cache_lookup_supports_xdg_and_tilde(self) -> None:
+        env_keys = (
+            "HF_HUB_CACHE",
+            "HUGGINGFACE_HUB_CACHE",
+            "HF_HOME",
+            "XDG_CACHE_HOME",
+            "HOME",
+        )
+        base = {k: v for k, v in os.environ.items() if k not in env_keys}
+        with tempfile.TemporaryDirectory() as tmp:
+            for title, env, hub in (
+                (
+                    "XDG_CACHE_HOME",
+                    {"HOME": f"{tmp}/h1", "XDG_CACHE_HOME": f"{tmp}/xdg"},
+                    Path(f"{tmp}/xdg/huggingface/hub"),
+                ),
+                (
+                    "HF_HOME with ~",
+                    {"HOME": f"{tmp}/h2", "HF_HOME": "~/models"},
+                    Path(f"{tmp}/h2/models/hub"),
+                ),
+            ):
+                snap = (
+                    hub / "models--Systran--faster-whisper-tiny" / "snapshots" / "abc"
+                )
+                snap.mkdir(parents=True)
+                for fn in ("model.bin", "tokenizer.json", "config.json"):
+                    (snap / fn).write_text("x", encoding="utf-8")
+                refs = snap.parent.parent / "refs"
+                refs.mkdir()
+                (refs / "main").write_text("abc", encoding="utf-8")
+                with mock.patch.dict(os.environ, {**base, **env}, clear=True):
+                    found = eng_mod._resolve_whisper_snapshot("tiny")
+                self.assertIsNotNone(found, f"Failed for {title}")
+
+    def test_whisper_language_names_and_unknown_rejection(self) -> None:
+        self.assertEqual(eng_mod._whisper_language_code("Japanese"), "ja")
+        self.assertEqual(eng_mod._whisper_language_code("Korean"), "ko")
+        self.assertEqual(eng_mod._whisper_language_code("Mandarin"), "zh")
+        self.assertEqual(eng_mod._whisper_language_code("zh-CN"), "zh")
+        self.assertEqual(eng_mod._whisper_language_code("Filipino"), "tl")
+
+        # Valid language name ("Japanese") selects multilingual faster-whisper.
+        factory = self._run_machine(
+            apple_silicon=False,
+            modules={"faster_whisper"},
+            cached_repos={"Systran/faster-whisper-small"},
+            ram_mb=16384,
+            kwargs={"name": "faster-whisper", "language": "Japanese"},
+        )
+        self.assertIsInstance(factory, partial)
+
+        # Unknown language must be refused at selection instead of crashing per request.
+        with self.assertRaises(EngineError) as ctx:
+            self._run_machine(
+                apple_silicon=False,
+                modules={"faster_whisper"},
+                cached_repos={"Systran/faster-whisper-small"},
+                ram_mb=16384,
+                kwargs={"name": "faster-whisper", "language": "klingon"},
+            )
+        self.assertEqual(ctx.exception.code, "engine-unavailable")
+        self.assertIn("not supported", ctx.exception.detail)
+
+    def test_importable_without_unix_resource_module(self) -> None:
+        code = (
+            "import sys; sys.modules['resource'] = None; "
+            "import local_voice_runtime; "
+            "statuses = local_voice_runtime.probe_engines(); "
+            "assert [s.name for s in statuses] == ['qwen-mlx', 'faster-whisper', 'pocketsphinx']"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(Path(__file__).resolve().parent),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class FasterWhisperAdapterUnitTests(unittest.TestCase):
+    """Model-free unit tests for _FasterWhisperEngine prompt bounds, cancel, and output-limit."""
+
+    def _make_stub_whisper(
+        self,
+        segments_fn: object,
+        *,
+        max_length: int = 448,
+        timestamp_begin: int = 50363,
+    ) -> eng_mod._FasterWhisperEngine:
+        class _FakeTok:
+            @staticmethod
+            def encode(text: str) -> object:
+                class _Enc:
+                    # 1 token per 2 chars simulates dense BPE hotwords hitting the 223 cap.
+                    ids = list(range(max(1, len(text) // 2)))
+
+                return _Enc()
+
+        class _FakeWhisper:
+            hf_tokenizer = _FakeTok()
+
+            def __init__(self) -> None:
+                self.max_length = max_length
+                self.last_kwargs: dict[str, object] = {}
+
+            def transcribe(
+                self, samples: object, **kwargs: object
+            ) -> tuple[object, object]:
+                self.last_kwargs = dict(kwargs)
+                hotwords = kwargs.get("hotwords")
+                hw_len = (
+                    min(
+                        max_length // 2 - 1,
+                        len(self.hf_tokenizer.encode(" " + str(hotwords).strip()).ids),
+                    )
+                    if hotwords
+                    else 0
+                )
+                prompt_len = (1 + hw_len if hotwords else 0) + 3
+                max_new = kwargs.get("max_new_tokens")
+                if isinstance(max_new, int) and prompt_len + max_new > self.max_length:
+                    raise ValueError(
+                        f"prompt {prompt_len} + max_new_tokens {max_new} > {self.max_length}"
+                    )
+                info = type("_Info", (), {"language": kwargs.get("language") or "en"})()
+                return segments_fn(samples, kwargs), info  # type: ignore[operator]
+
+        inst = object.__new__(eng_mod._FasterWhisperEngine)
+        inst._np = _FakeNp()
+        inst._language = None
+        inst._model = _FakeWhisper()
+        inst._timestamp_begin = timestamp_begin
+        inst.info = EngineInfo(
+            name="faster-whisper:stub",
+            word_times=True,
+            phrases=True,
+            languages=eng_mod.WHISPER_LANGUAGES,
+        )
+        return inst
+
+    def test_30s_and_20s_full_phrases_stay_within_whisper_448_limit(self) -> None:
+        @dataclass
+        class _Seg:
+            text: str
+            tokens: list[int]
+            words: list[object]
+
+        engine = self._make_stub_whisper(
+            lambda _s, _k: [_Seg(" hello", [50363, 100, 50413], [])]
+        )
+        phrases = tuple(f"Kowalczyk{i:02d}xy" for i in range(60))
+        for seconds, words in ((30.0, ()), (20.0, phrases), (30.0, phrases)):
+            res = engine.run(
+                RecognitionRequest(
+                    pcm=_pcm_seconds(seconds),
+                    start_sample=0,
+                    final=True,
+                    language="en",
+                    phrases=words,
+                )
+            )
+            self.assertEqual(res.text, "hello")
+
+    def test_cancel_checked_between_transcribe_and_first_segment(self) -> None:
+        iterated = False
+
+        def _gen(_s: object, _k: object) -> object:
+            nonlocal iterated
+            iterated = True
+            yield type(
+                "_Seg", (), {"text": "never", "tokens": [50363, 10, 50400], "words": []}
+            )()
+
+        engine = self._make_stub_whisper(_gen)
+        calls = 0
+
+        def cancelled() -> bool:
+            nonlocal calls
+            calls += 1
+            # First call (pre-transcribe) False; second call (post-transcribe) True.
+            return calls >= 2
+
+        res = engine.run(
+            RecognitionRequest(
+                pcm=_pcm_seconds(1.0), start_sample=0, final=True, cancelled=cancelled
+            )
+        )
+        self.assertEqual(res.text, "")
+        self.assertFalse(iterated)
+
+    def test_cut_segment_at_token_limit_raises_output_limit(self) -> None:
+        @dataclass
+        class _Seg:
+            text: str
+            tokens: list[int]
+            words: list[object]
+
+        # Segment starting with timestamp_begin (50363) without closing timestamp indicates truncation.
+        engine = self._make_stub_whisper(
+            lambda _s, _k: [_Seg(" cut text", [50363, 100, 200, 300], [])]
+        )
+        with self.assertRaises(EngineError) as ctx:
+            engine.run(
+                RecognitionRequest(pcm=_pcm_seconds(2.0), start_sample=0, final=True)
+            )
+        self.assertEqual(ctx.exception.code, "engine-failed")
+        self.assertEqual(ctx.exception.detail, "output-limit")
+
+        # Reaching max_tokens directly also raises output-limit.
+        engine2 = self._make_stub_whisper(
+            lambda _s, k: [_Seg(" loop", [1] * int(k["max_new_tokens"]), [])]
+        )
+        with self.assertRaises(EngineError) as ctx2:
+            engine2.run(
+                RecognitionRequest(pcm=_pcm_seconds(1.0), start_sample=0, final=True)
+            )
+        self.assertEqual(ctx2.exception.detail, "output-limit")
 
 
 @unittest.skipUnless(
