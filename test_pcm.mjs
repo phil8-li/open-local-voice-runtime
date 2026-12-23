@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { setFlagsFromString } from "node:v8"
@@ -155,6 +156,72 @@ test("audio after a jump keeps its place on the timeline", () => {
       }
     }
   }
+})
+
+test("positions stay exact far above 2 ** 53 / rate", () => {
+  // The filter repeats after `down` frames and `up` samples. So a jump by whole periods more gives the same samples, later.
+  const pick = lehmer(17)
+  const input = noise(3000)
+  for (const sampleRate of [...RATES, 47999]) {
+    let [divisor, rest] = [sampleRate, 16000]
+    while (rest) [divisor, rest] = [rest, divisor % rest]
+    const [up, down] = [16000 / divisor, sampleRate / divisor]
+    const after = (jump) => {
+      const pcm = createPcmNormalizer({ sampleRate, startSample: 5 })
+      pcm.push(input.subarray(0, 100), 700)
+      const chunks = pcm.push(input.subarray(100, 1500), 700 + jump).slice(-1)
+      chunks.push(...pcm.push(input.subarray(1400, 3000), 700 + jump + 1300), ...pcm.flush()) // 100 frames again.
+      return { start: chunks[0].startSample, digest: digest(tiled(chunks, chunks[0].startSample)) }
+    }
+    const most = Math.floor(Number.MAX_SAFE_INTEGER / Math.max(up, down)) - 10000
+    for (const periods of [1, 2 ** 20 + pick(1000), Math.floor(most / 1000), most]) {
+      const near = 100 + down + pick(2 * down)
+      const [low, high] = [after(near), after(near + periods * down)]
+      assert.equal(low.start, 5 + Math.ceil(near * up / down))
+      assert.equal(high.start, low.start + periods * up, `${sampleRate} Hz, ${periods} periods`)
+      assert.equal(high.digest, low.digest, `${sampleRate} Hz, ${periods} periods`)
+    }
+  }
+})
+
+test("a position above the largest safe integer throws and does not move the stream", () => {
+  // In a process of its own: a counter that cannot grow would loop for ever.
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict"
+    import { createPcmNormalizer } from "./dist/pcm.js"
+    const most = Number.MAX_SAFE_INTEGER
+    for (const sampleRate of [8000, 11025, 16000, 44100, 192000]) {
+      const pcm = createPcmNormalizer({ sampleRate })
+      const frames = new Int16Array(40)
+      pcm.push(frames, 0)
+      const { nextSample } = pcm
+      for (const frame of [most, most - 39, ...(sampleRate < 16000 ? [Math.ceil(most * sampleRate / 16000)] : [])]) {
+        assert.throws(() => pcm.push(frames, frame), RangeError)
+        assert.equal(pcm.nextSample, nextSample)
+      }
+      pcm.push(frames, 40)
+      pcm.flush()
+      assert.equal(pcm.nextSample, Math.ceil(80 * 16000 / sampleRate))
+      const late = createPcmNormalizer({ sampleRate, startSample: most - 1 })
+      assert.throws(() => late.push(frames), RangeError)
+      assert.equal(late.nextSample, most - 1)
+    }
+    const pcm = createPcmNormalizer({ sampleRate: 8000 }) // The last samples that fit.
+    pcm.push(new Int16Array(10), 0)
+    const jump = Math.floor(most / 2) - 40
+    const chunks = [...pcm.push(new Int16Array(40).fill(9), jump), ...pcm.flush()]
+    assert.equal(chunks.at(-1).startSample + chunks.at(-1).samples.length, 2 * (jump + 40))
+  `], { cwd: import.meta.dirname, timeout: 30000, stdio: "pipe" })
+})
+
+test("a list with a hole and input that is no audio throw RangeError", () => {
+  const plane = Float32Array.of(0.1, 0.2)
+  const pcm = createPcmNormalizer({ sampleRate: 16000, channels: 2 })
+  for (const input of [[, plane], [plane, , ], [plane, null], new Array(2), null, undefined, 7, "ab", {}, { length: 2 }]) {
+    assert.throws(() => pcm.push(input), RangeError)
+    assert.throws(() => pcm.push(input, 0), RangeError)
+  }
+  assert.equal(pcm.push([plane, plane], 90)[0].startSample, 0) // Nothing above set the origin.
 })
 
 test("repeated frames are dropped once", () => {
