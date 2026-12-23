@@ -1391,12 +1391,13 @@ def _is_cjk(char: str) -> bool:
 
 def _join_transcript(parts: Iterable[str]) -> str:
     """Join finals. No space between two CJK characters; one space at every other border."""
-    text = ""
+    pieces: list[str] = []
     for part in parts:
-        if part and text and not (_is_cjk(text[-1]) and _is_cjk(part[0])):
-            text += " "
-        text += part
-    return text
+        if part:
+            if pieces and not (_is_cjk(pieces[-1][-1]) and _is_cjk(part[0])):
+                pieces.append(" ")
+            pieces.append(part)
+    return "".join(pieces)
 
 
 def _word_key(text: str) -> str:
@@ -1805,7 +1806,8 @@ def transcribe_long_audio(path: str | Path, recognizer: SegmentRecognizer | None
 
 def _without_folders(text: str) -> str:
     """Keep file names, not the folders before them: error lines end up in logs."""
-    return re.sub(r"(?:[A-Za-z]:|~)?[\\/](?:[^\\/:*?\"'<>|\n]+[\\/])+", "", text)
+    folder = r"(?:[^\\/:*?\"'<>|\n]|(?<=\w)'(?=\w))+[\\/]"
+    return re.sub(rf"(?:[A-Za-z]:|~)?[\\/](?:{folder})+", "", text)
 
 
 class _CommandError(Exception):
