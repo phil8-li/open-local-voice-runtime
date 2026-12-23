@@ -587,7 +587,10 @@ class EngineSelectionTableTests(unittest.TestCase):
                     ram_mb=16384,
                     kwargs={"language": "zh"},
                 ),
-                ("ERROR", 'pip install "open-local-voice-runtime[whisper]"'),
+                (
+                    "ERROR",
+                    eng_mod.INSTALL_WHISPER,
+                ),
             ),
             # 11. Linux 16 GB, only pocketsphinx + phrases=True -> error with whisper install hint
             (
@@ -599,7 +602,10 @@ class EngineSelectionTableTests(unittest.TestCase):
                     ram_mb=16384,
                     kwargs={"phrases": True},
                 ),
-                ("ERROR", 'pip install "open-local-voice-runtime[whisper]"'),
+                (
+                    "ERROR",
+                    eng_mod.INSTALL_WHISPER,
+                ),
             ),
             # 12. Apple Silicon 16 GB, nothing installed -> error with mlx install hint
             (
@@ -607,7 +613,10 @@ class EngineSelectionTableTests(unittest.TestCase):
                 dict(
                     apple_silicon=True, modules=set(), cached_repos=set(), ram_mb=16384
                 ),
-                ("ERROR", 'pip install "open-local-voice-runtime[mlx]"'),
+                (
+                    "ERROR",
+                    eng_mod.INSTALL_MLX,
+                ),
             ),
         ]
 
@@ -683,6 +692,35 @@ class EngineSelectionTableTests(unittest.TestCase):
         )
         for status in statuses:
             self.assertIsInstance(status, EngineStatus)
+
+    def test_no_bare_pypi_pip_install_in_shipped_files(self) -> None:
+        """Package is not registered on PyPI: shipped files must use direct git+https URLs."""
+        import re
+
+        bare_re = re.compile(
+            r"""pip\s+install\s+(?:-[^\s]+\s+)*["']?open-local-voice-runtime(?:\[[^\]]+\])?(?!\s*@\s*git\+)(?:["']|\s|$)"""
+        )
+        repo_root = Path(__file__).resolve().parent
+        skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "dist"}
+        offenders: list[str] = []
+        for path in repo_root.rglob("*"):
+            if any(part in skip_dirs for part in path.parts):
+                continue
+            if path.suffix not in (".py", ".md") or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if bare_re.search(line):
+                    offenders.append(f"{path.relative_to(repo_root)}:{lineno}")
+        self.assertIn(
+            "@ git+https://github.com/phil8-li/open-local-voice-runtime",
+            eng_mod.INSTALL_MLX,
+        )
+        self.assertIn(
+            "@ git+https://github.com/phil8-li/open-local-voice-runtime",
+            eng_mod.INSTALL_WHISPER,
+        )
+        self.assertEqual(offenders, [], f"Bare PyPI pip install found: {offenders}")
 
 
 @unittest.skipUnless(

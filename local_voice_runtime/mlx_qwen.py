@@ -26,6 +26,8 @@ from .contracts import (
 MAX_PHRASES = 64
 MAX_PHRASE_CHARS = 1024
 
+INSTALL_MLX = 'pip install "open-local-voice-runtime[mlx] @ git+https://github.com/phil8-li/open-local-voice-runtime"'
+
 QWEN_LANGUAGES: tuple[str, ...] = (
     "ar",
     "cs",
@@ -188,7 +190,7 @@ def _resolve_snapshot(model: str | Path) -> Path:
         raise EngineError(
             "engine-unavailable",
             "huggingface-hub-missing",
-            hint='pip install "open-local-voice-runtime[mlx]"',
+            hint=INSTALL_MLX,
         ) from None
     try:
         resolved = snapshot_download(repo_id, local_files_only=True)
@@ -218,7 +220,7 @@ def _load_mlx_model(snapshot_path: Path) -> tuple[Any, Any, Any]:
         raise EngineError(
             "engine-unavailable",
             "mlx-audio-missing",
-            hint='pip install "open-local-voice-runtime[mlx]"',
+            hint=INSTALL_MLX,
         ) from None
     loaded = load_model(str(snapshot_path))
     return loaded, mx, np
@@ -268,7 +270,7 @@ class QwenMlxEngine:
             raise EngineError(
                 "engine-unavailable",
                 "incompatible-mlx-model",
-                hint='pip install "open-local-voice-runtime[mlx]"',
+                hint=INSTALL_MLX,
             )
 
         self.info = EngineInfo(

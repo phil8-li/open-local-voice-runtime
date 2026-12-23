@@ -28,14 +28,20 @@ from .contracts import (
     RecognitionRequest,
     SAMPLE_RATE,
 )
-from .mlx_qwen import QWEN_LANGUAGES, QwenMlxEngine, _normalize_iso, validate_phrases
+from .mlx_qwen import (
+    INSTALL_MLX,
+    QWEN_LANGUAGES,
+    QwenMlxEngine,
+    _normalize_iso,
+    validate_phrases,
+)
 
 # Measured peak process/accelerator memory in MiB for each supported model.
 # Used by select_engine and probe_engines against the host memory budget
 # (default: 25% of physical RAM).
 MODEL_MEMORY_MB: dict[str, int] = {
-    "mlx-community/Qwen3-ASR-1.7B-8bit": 3608,
-    "mlx-community/Qwen3-ASR-0.6B-8bit": 1988,
+    "mlx-community/Qwen3-ASR-1.7B-8bit": 3628,
+    "mlx-community/Qwen3-ASR-0.6B-8bit": 2039,
     "large-v3": 3100,
     "large-v2": 3100,
     "large-v1": 3100,
@@ -88,8 +94,7 @@ WHISPER_ENGLISH_ORDER: tuple[str, ...] = (
     "tiny.en",
 )
 
-INSTALL_MLX = 'pip install "open-local-voice-runtime[mlx]"'
-INSTALL_WHISPER = 'pip install "open-local-voice-runtime[whisper]"'
+INSTALL_WHISPER = 'pip install "open-local-voice-runtime[whisper] @ git+https://github.com/phil8-li/open-local-voice-runtime"'
 INSTALL_POCKETSPHINX = 'pip install "pocketsphinx>=5.0.4,<6"'
 DOWNLOAD_QWEN_SMALL = "hf download mlx-community/Qwen3-ASR-0.6B-8bit"
 DOWNLOAD_WHISPER_SMALL = "hf download Systran/faster-whisper-small"
