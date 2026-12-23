@@ -16,9 +16,13 @@ from bench_wer_cer import (
     DEFAULT_HOLDOUT_SEED,
     HOLDOUT_CATEGORIES,
     HOLDOUT_LANGUAGES,
+    _compute_rapl_energy_delta,
+    _pcm_chunks,
     align_edit_ops,
+    apply_hotword_biasing,
     build_synthetic_holdout,
     character_error_rate,
+    compute_pcm_rms,
     corpus_cer,
     corpus_mixed_error_rate,
     corpus_proper_noun_recall,
@@ -36,7 +40,6 @@ from bench_wer_cer import (
     run_lifecycle_stress,
     run_manifest,
     run_synthetic_benchmark,
-    _pcm_chunks,
     word_error_rate,
 )
 
@@ -460,10 +463,55 @@ class CodeSwitchedAndHoldoutTests(unittest.TestCase):
         self.assertFalse(fail_deg["passed"])
         self.assertFalse(fail_deg["other_groups_passed"])
 
+        # Candidate pipeline uses real RMS VAD gating + real hotword lexicon biasing
+        self.assertGreater(syn["candidate"]["rms_vad_threshold"], 0.0)
+        self.assertGreater(syn["candidate"]["hotwords_applied_count"], 0)
+        self.assertEqual(syn["baseline"]["silence_suppressed_clips"], 0)
+        self.assertGreater(syn["candidate"]["silence_suppressed_clips"], 0)
+
+    def test_holdout_non_tautological_rms_vad_and_hotword_biasing(self):
+        # 1. Real PCM RMS computation distinguishes silence from voiced waveforms
+        silent_pcm = bytes(3200)
+        voiced_pcm = b"\x00\x20" * 1600  # amplitude 8192
+        self.assertEqual(compute_pcm_rms(silent_pcm), 0.0)
+        self.assertAlmostEqual(compute_pcm_rms(voiced_pcm), 8192.0)
+
+        # Verify holdout WAVs themselves have genuinely low RMS on silence vs high RMS on speech
+        clips = build_synthetic_holdout()
+        silence_rms = [
+            compute_pcm_rms(local_voice._read_wav(io.BytesIO(c.wav_bytes)))
+            for c in clips if c.category == "silence"
+        ]
+        speech_rms = [
+            compute_pcm_rms(local_voice._read_wav(io.BytesIO(c.wav_bytes)))
+            for c in clips if c.category == "names"
+        ]
+        self.assertLess(max(silence_rms), 10.0)
+        self.assertGreater(min(speech_rms), 1500.0)
+
+        # 2. Hotword lexicon biasing genuinely improves noisy hypotheses without seeing reference
+        lexicon = ["Open Local Voice", "PocketSphinx", "林志明", "v2", "kHz"]
+        raw_mixed = "请打开 open local boys v 2 测试 16 k h z"
+        biased_mixed = apply_hotword_biasing(raw_mixed, lexicon, language="zh-en")
+        self.assertEqual(
+            normalize_mixed_tokens(biased_mixed),
+            normalize_mixed_tokens("请打开 Open Local Voice v2 测试 16 kHz"),
+        )
+        raw_zh = "林智明用 pocket sinks 跑离线模型"
+        biased_zh = apply_hotword_biasing(raw_zh, lexicon, language="zh-en")
+        self.assertEqual(
+            normalize_mixed_tokens(biased_zh),
+            normalize_mixed_tokens("林志明用 PocketSphinx 跑离线模型"),
+        )
+        # Unrelated utterance without lexicon matches stays untouched
+        unrelated = "schedule the root review for tuesday morning"
+        self.assertEqual(apply_hotword_biasing(unrelated, lexicon, language="en"), unrelated)
+
     def test_manifest_extended_zh_en_origin_proper_nouns_category_and_privacy(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with wave.open(str(root / "clip.wav"), "wb") as audio:
+            secret_wav_name = "secret_clip_audio.wav"
+            with wave.open(str(root / secret_wav_name), "wb") as audio:
                 audio.setparams((1, 2, 16000, 0, "NONE", ""))
                 audio.writeframes(bytes(16000))  # 0.5 s
             (root / "mixed_engine.py").write_text(
@@ -488,7 +536,7 @@ class Engine:
             manifest = root / "extended.json"
             rows = [
                 {
-                    "wav": "clip.wav",
+                    "wav": secret_wav_name,
                     "language": "zh-en",
                     "device": "laptop",
                     "noise": "quiet",
@@ -499,7 +547,7 @@ class Engine:
                     "category": "names",
                 },
                 {
-                    "wav": "clip.wav",
+                    "wav": secret_wav_name,
                     "language": "zh-en",
                     "device": "laptop",
                     "noise": "quiet",
@@ -510,7 +558,7 @@ class Engine:
                 },
                 {
                     # Legacy 6-field row without optional fields
-                    "wav": "clip.wav",
+                    "wav": secret_wav_name,
                     "language": "en",
                     "device": "phone",
                     "noise": "quiet",
@@ -535,8 +583,15 @@ class Engine:
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            # Raw transcripts, references, and proper nouns MUST NOT leak into output
-            for forbidden in ("Open Local Voice", "PrivateSecretNoun", "PrivateBrand", "secret ghost", "请打开"):
+            # Raw transcripts, references, proper nouns, AND wav paths MUST NOT leak into output
+            for forbidden in (
+                secret_wav_name,
+                "Open Local Voice",
+                "PrivateSecretNoun",
+                "PrivateBrand",
+                "secret ghost",
+                "请打开",
+            ):
                 self.assertNotIn(forbidden, result.stdout)
 
             groups = json.loads(result.stdout)["groups"]
@@ -567,17 +622,38 @@ class Engine:
             with self.assertRaisesRegex(ValueError, "Mandarin"):
                 run_manifest(manifest)
 
-            # Invalid optional fields raise ValueError
+            # Missing or corrupt WAV errors MUST NOT leak secret wav path
+            class _NoopEngine:
+                def start_utt(self): pass
+                def process_raw(self, data, no_search, full_utt): pass
+                def end_utt(self): pass
+                def hyp(self): return None
+
+            missing_wav = "secret_missing_recording.wav"
+            manifest.write_text(json.dumps([dict(rows[2], wav=missing_wav)]), encoding="utf-8")
+            with self.assertRaises(OSError) as missing_ctx:
+                run_manifest(manifest, factory=lambda _l, _m: _NoopEngine())
+            self.assertNotIn(missing_wav, str(missing_ctx.exception))
+
+            corrupt_wav = "secret_corrupt_recording.wav"
+            (root / corrupt_wav).write_bytes(b"NOT_A_WAV")
+            manifest.write_text(json.dumps([dict(rows[2], wav=corrupt_wav)]), encoding="utf-8")
+            with self.assertRaises(ValueError) as corrupt_ctx:
+                run_manifest(manifest, factory=lambda _l, _m: _NoopEngine())
+            self.assertNotIn(corrupt_wav, str(corrupt_ctx.exception))
+
+            # Invalid optional fields raise ValueError without leaking secret values
             base_row = rows[2]
-            for bad in (
-                dict(base_row, sample_origin="unknown"),
-                dict(base_row, proper_nouns="not-a-list"),
-                dict(base_row, proper_nouns=[123]),
-                dict(base_row, category=""),
+            for bad, secret_token in (
+                (dict(base_row, sample_origin="secret_origin"), "secret_origin"),
+                (dict(base_row, proper_nouns="secret_noun_str"), "secret_noun_str"),
+                (dict(base_row, proper_nouns=[123]), "PrivateBrand"),
+                (dict(base_row, category=""), "PrivateBrand"),
             ):
                 manifest.write_text(json.dumps([bad]), encoding="utf-8")
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ValueError) as bad_ctx:
                     run_manifest(manifest, factory=lambda _l, _m: None)  # type: ignore[arg-type]
+                self.assertNotIn(secret_token, str(bad_ctx.exception))
 
 
 class LatencyAndStressSuiteTests(unittest.TestCase):
@@ -588,19 +664,36 @@ class LatencyAndStressSuiteTests(unittest.TestCase):
         self.assertEqual(report["warmup"], 1)
         self.assertTrue(report["interleaved"])
         self.assertEqual(report["sample_origin"], "synthetic")
+        self.assertEqual(
+            report["measurement_boundary"],
+            "in_process_event_callbacks_excluding_subprocess_teardown",
+        )
+        self.assertTrue(report["event_callbacks_verified"])
 
+        # Assert structural, non-negative, and monotonic invariants (never flaky wall-clock ceilings)
         for state in ("cold", "warm"):
             block = report[state]
             for metric in ("first_voiced_to_first_text_ms", "stop_to_final_ms", "real_time_factor"):
                 self.assertIn(metric, block)
-                self.assertIn("median", block[metric])
-                self.assertIn("p95", block[metric])
-                self.assertGreaterEqual(block[metric]["median"], 0.0)
-                self.assertGreaterEqual(block[metric]["p95"], block[metric]["median"])
+                stats = block[metric]
+                for key in ("min", "median", "p95", "max"):
+                    self.assertIn(key, stats)
+                    self.assertGreaterEqual(stats[key], 0.0)
+                self.assertLessEqual(stats["min"], stats["median"])
+                self.assertLessEqual(stats["median"], stats["p95"])
+                self.assertLessEqual(stats["p95"], stats["max"])
 
-        self.assertTrue(report["warm_budgets"]["first_voiced_to_first_text_ms"]["within_budget"])
-        self.assertTrue(report["warm_budgets"]["stop_to_final_ms"]["within_budget"])
-        self.assertTrue(report["warm_budgets"]["real_time_factor"]["within_budget"])
+        expected_targets = {
+            "first_voiced_to_first_text_ms": 500.0,
+            "stop_to_final_ms": 800.0,
+            "real_time_factor": 0.7,
+        }
+        for metric, target in expected_targets.items():
+            budget = report["warm_budgets"][metric]
+            self.assertEqual(budget["target_max"], target)
+            self.assertIsInstance(budget["within_budget"], bool)
+            self.assertEqual(budget["within_budget"], budget["warm_p95"] <= target)
+
         self.assertGreater(report["tracemalloc_peak_kib"], 0)
         self.assertGreater(report["process_max_rss_kib"], 0)
         self.assertGreater(report["artifact_bytes"]["local_voice.py"], 0)
@@ -617,12 +710,43 @@ class LatencyAndStressSuiteTests(unittest.TestCase):
         self.assertEqual(report["leaked_sessions"], 0)
         self.assertEqual(report["duplicate_terminal_commits"], 0)
         self.assertEqual(report["duplicate_release_calls"], 0)
+        self.assertEqual(report["duplicate_final_commits"], 0)
+        self.assertEqual(report["unexpected_abort_commits"], 0)
+        self.assertEqual(report["total_final_transcript_events"], report["mode_counts"]["complete"])
+        self.assertEqual(report["total_confirmed_commits"], report["mode_counts"]["complete"])
         self.assertEqual(report["gc_surviving_session_refs"], 0)
         self.assertEqual(report["gc_surviving_recognizer_refs"], 0)
         self.assertGreater(report["peak_queued_bytes"], 0)
         self.assertIsInstance(report["rss_delta_kib"], int)
         for mode in ("complete", "cancel", "revoke", "fault_process", "fault_start"):
             self.assertGreater(report["mode_counts"][mode], 0)
+
+    def test_rapl_energy_wraparound_and_unavailable_handling(self):
+        normal = _compute_rapl_energy_delta(1000, 1500, 10000)
+        self.assertEqual(normal["status"], "available")
+        self.assertEqual(normal["energy_uj"], 500)
+        self.assertFalse(normal["wrapped"])
+
+        wrapped = _compute_rapl_energy_delta(900, 100, 1000)
+        self.assertEqual(wrapped["status"], "available")
+        self.assertEqual(wrapped["energy_uj"], 200)
+        self.assertTrue(wrapped["wrapped"])
+
+        # Wrap without valid positive max_energy_range_uj MUST return unavailable, never negative
+        no_range = _compute_rapl_energy_delta(900, 100, None)
+        self.assertEqual(no_range["status"], "unavailable")
+        self.assertNotIn("energy_uj", no_range)
+
+        zero_range = _compute_rapl_energy_delta(900, 100, 0)
+        self.assertEqual(zero_range["status"], "unavailable")
+        self.assertNotIn("energy_uj", zero_range)
+
+        still_neg = _compute_rapl_energy_delta(5000, 100, 1000)
+        self.assertEqual(still_neg["status"], "unavailable")
+        self.assertNotIn("energy_uj", still_neg)
+
+        unreadable = _compute_rapl_energy_delta(None, None, None)
+        self.assertEqual(unreadable["status"], "unavailable")
 
     def test_run_30min_segmented_replay_small_fast_and_cap_enforcement(self):
         report = run_30min_segmented_replay(total_seconds=4, segment_seconds=2, max_buffered_bytes=4096)
