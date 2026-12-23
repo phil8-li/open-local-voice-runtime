@@ -55,6 +55,12 @@ assert counts["samples"] == result.input_range.end_sample
 - `feed(pcm)` returns **bytes consumed**, not a Boolean. Check state even after a full write. On a short return stop sending and keep the unconsumed suffix. A `TimeoutError` or `ConnectionError` pauses; use `resume()` to retry the buffered window, then resend only that suffix. A host can `interrupt("disconnected")` and hold capture upstream. Never discard samples during an outage. For a permanent failure, or a closed file helper, replay the source in a new session from `retry_from_sample`; retain the earlier prefix separately and rebase new offsets. `cancel()` discards active work and `close()` drops retained text; use a fresh session and engine after an account change. Callers own their recognizer and any copies returned to them.
 - A `SegmentRecognizer` implements `recognize(pcm, *, initial_prompt)` returning `TimedWord(start_sample, end_sample, text, event_id=None)` relative to its window. Include spaces in word text as appropriate. An occurrence ID must be stable across overlapping requests and unique per occurrence. Words ending in committed context are ignored; repeat words with different times are preserved. `FasterWhisperRecognizer(use_prompt=True)` opts in to text feedback; it is off by default because a mistaken prompt may repeat across windows. Timestamp errors at a seam can still change recognized words. A gap-free ledger proves transport, **not** lexical accuracy.
 
+### Measured boundaries, not a duration guarantee
+
+Tested on a shared Linux x86-64 AMD EPYC 7B13 host (64 logical CPUs, 32 cores, about 118 GiB RAM). A no-model sink covered up to **120 minutes** (115,200,000 samples), including the last sample, with incremental Python peak allocations of 2.98 MB at five minutes and 3.01 MB at two hours. The indexed Node session committed 7,200 one-second finals. Those are **transport** checks.
+
+On 300 isolated synthetic utterances, 100 per language class, faster-whisper 1.2.1 multilingual `base` CPU INT8 produced 4.46% English WER, 36.69% Mandarin CER and 47.09% mixed MER. PocketSphinx 5.1.1 produced 58.24% English WER. These are raw recognizer outputs on synthetic voices, not human dictation or microphone results. Names, numbers and final phrases still require review. See the [long recording measurements and limitations](docs/HANDOFF.md#long-recordings) and [reproduction commands](docs/TESTING.md#long-audio).
+
 ## Python API
 
 ### Whole WAV and raw PCM chunks
