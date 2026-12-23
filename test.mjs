@@ -1854,6 +1854,22 @@ test("valid optional fields arrive, bad ones never cost a final", () => {
   assert.equal(s.push(longSegment(1, { words: longest })).commits[0].words.length, 2048)
 })
 
+test("words come from the first 2,048 own elements only", () => {
+  const word = { text: "a", startSample: 0, endSample: 1 }
+  const endless = Object.assign([word], { *[Symbol.iterator]() { for (let i = 0; i < 5000; i++) yield word } })
+  assert.deepEqual(longSession(1).push(longSegment(0, { words: endless })).commits, [longSegment(0, { words: [word] })])
+
+  let reads = 0
+  const growing = new Proxy([word], { get: (target, key) => key === "length" && reads++ ? 1e9 : target[key] })
+  assert.deepEqual(longSession(1).push(longSegment(0, { words: growing })).commits, [longSegment(0, { words: [word] })])
+
+  let ran = false
+  const getter = Object.defineProperty([word], "0", { get() { ran = true; return word } })
+  assert.deepEqual(longSession(1).push(longSegment(0, { words: getter })).commits, [longSegment(0)])
+  assert.equal(ran, false)
+  assert.deepEqual(longSession(1).push(longSegment(0, { words: [, word] })).commits, [longSegment(0)])
+})
+
 test("a host restores a session from the commits it stored", () => {
   const live = longSession(4)
   live.push(longSegment(0, { kind: "speech", language: "en" }))
@@ -2017,6 +2033,15 @@ test("negative zero becomes zero, as in the Python parser", () => {
     const [commit] = longSession(1).push(event).commits
     for (const key of ["segmentIndex", "revision", "startSample"]) assert.ok(Object.is(commit[key], 0), key)
   }
+  const s = createLongAudioSession({ recordingId: "long" })
+  for (const event of [{ type: "input", endSample: -0 }, { type: "end", state: "completed", endSample: -0 }]) {
+    assert.equal(s.push({ recordingId: "long", ...event }).status, "accepted")
+    const { inputRange, elapsedMs, pendingTail } = s.state()
+    for (const value of [inputRange.endSample, elapsedMs, pendingTail.endSample]) assert.ok(Object.is(value, 0), event.type)
+  }
+  const [{ levelDbfs, words }] = longSession(1).push(longSegment(0, { levelDbfs: -0,
+    words: [{ text: "a", startSample: -0, endSample: -0 }] })).commits
+  for (const value of [levelDbfs, words[0].startSample, words[0].endSample]) assert.ok(Object.is(value, 0))
 })
 
 test("a descriptor cannot claim more for the default PocketSphinx than Python allows", () => {

@@ -705,15 +705,18 @@ export function joinTranscript(parts: Iterable<string>): string {
 }
 
 function longAudioWords(raw: unknown): LongAudioWord[] | null {
-  if (!Array.isArray(raw) || !raw.length || raw.length > VOICE_STREAM_MAX_TIMESTAMP_WORDS) return null
+  if (!Array.isArray(raw)) return null
+  const { length } = raw
+  if (!length || length > VOICE_STREAM_MAX_TIMESTAMP_WORDS) return null
   const words: LongAudioWord[] = []
-  for (const item of raw) {
+  for (let i = 0; i < length; i++) {
+    const item = field(raw, String(i))
     const text = safeField(item, "text")
     const startSample = safeField(item, "startSample")
     const endSample = safeField(item, "endSample")
     if (typeof text !== "string" || !text || !fits(text, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
         !isOffset(startSample) || !isOffset(endSample) || endSample < startSample) return null
-    words.push({ text, startSample, endSample })
+    words.push({ text, startSample: startSample + 0, endSample: endSample + 0 })
   }
   return words
 }
@@ -734,7 +737,7 @@ function addExtras(raw: object, segment: LongAudioSegment): void {
   }
   if (typeof stableText === "string" && segment.text.startsWith(stableText)) segment.stableText = stableText
   if (typeof language === "string" && language && fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH)) segment.language = language
-  if (typeof levelDbfs === "number" && Number.isFinite(levelDbfs)) segment.levelDbfs = levelDbfs
+  if (typeof levelDbfs === "number" && Number.isFinite(levelDbfs)) segment.levelDbfs = levelDbfs + 0
   for (const key of ["forced", "revised"] as const) {
     const value = safeField(raw, key)
     if (typeof value === "boolean") segment[key] = value
@@ -765,11 +768,11 @@ function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
     }
     const endSample = field(raw, "endSample")
     if (!isOffset(endSample)) return null
-    if (type === "input") return { type, recordingId, endSample }
+    if (type === "input") return { type, recordingId, endSample: endSample + 0 }
     if (type === "end") {
       const state = field(raw, "state")
       return state === "completed" || state === "cancelled" || state === "failed"
-        ? { type, recordingId, state, endSample } : null
+        ? { type, recordingId, state, endSample: endSample + 0 } : null
     }
     if (type !== "transcript" && type !== "gap") return null
     const startSample = field(raw, "startSample")
