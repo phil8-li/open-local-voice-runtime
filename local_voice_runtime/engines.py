@@ -210,6 +210,7 @@ class _FasterWhisperEngine:
             / 32768.0
         )
         lang_arg = _whisper_language_code(request.language) or self._language
+        max_tokens = max(32, int(32 + 14 * (len(samples) / SAMPLE_RATE)))
         segments, seg_info = self._model.transcribe(
             samples,
             language=lang_arg,
@@ -221,6 +222,7 @@ class _FasterWhisperEngine:
             condition_on_previous_text=False,
             beam_size=1,
             temperature=0.0,
+            max_new_tokens=max_tokens,
         )
         words: list[TimedWord] = []
         parts: list[str] = []
