@@ -22,6 +22,7 @@ _FRAME_BYTES = _FRAME_SAMPLES * 2
 _CONTEXT_SAMPLES = 64
 _FULL_SCALE_SQ = 32768.0 * 32768.0
 _SILENCE_DBFS = -120.0
+_STARTUP_FLOOR_CAP_DBFS = -50.0
 _LOGISTIC_SCALE_DB = 3.0
 _WINDOW_SECONDS = 3.0
 
@@ -87,8 +88,12 @@ class EnergyVad:
 
     Tracks the minimum smoothed frame level over about 3 seconds (clamped at
     floor_dbfs) and maps level above floor + margin_db to a probability in
-    (0, 1), returning 0.5 at floor + margin_db. Steady fan or music noise can
-    still fool an energy-only detector; prefer SileroVad when available.
+    (0, 1), returning 0.5 at floor + margin_db. Until a full 3-second window
+    has been observed, the noise floor is capped at -50 dBFS (or floor_dbfs
+    if higher) so recordings that begin with speech are not dropped as
+    silence; this prefers extra audio over lost speech during startup. Steady
+    fan or music noise can still fool an energy-only detector; prefer
+    SileroVad when available.
     """
 
     frame_samples: int = _FRAME_SAMPLES
@@ -116,7 +121,10 @@ class EnergyVad:
             alpha = 0.5 if clamped < self._smoothed else 0.15
             self._smoothed = (1.0 - alpha) * self._smoothed + alpha * clamped
         self._window.append(self._smoothed)
-        noise_floor = max(self._floor_dbfs, min(self._window))
+        raw_floor = min(self._window)
+        if len(self._window) < self._window_frames:
+            raw_floor = min(raw_floor, _STARTUP_FLOOR_CAP_DBFS)
+        noise_floor = max(self._floor_dbfs, raw_floor)
         delta = level - (noise_floor + self._margin_db)
         scaled = max(-60.0, min(60.0, delta / _LOGISTIC_SCALE_DB))
         return 1.0 / (1.0 + math.exp(-scaled))
@@ -180,7 +188,7 @@ def select_vad(name: Literal["auto", "silero", "energy"] = "auto") -> Vad:
     if name == "auto":
         try:
             return SileroVad()
-        except (ImportError, OSError, RuntimeError):
+        except Exception:
             return EnergyVad()
     raise ValueError("Expected vad name to be auto, silero, or energy")
 

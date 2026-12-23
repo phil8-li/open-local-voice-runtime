@@ -131,6 +131,19 @@ class EnergyVadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vad.probability(b"\x00" * 100)
 
+    def test_recording_beginning_with_speech_is_not_dropped(self) -> None:
+        """Speech at sample 0 with no silent lead-in must trigger onset immediately."""
+        vad = EnergyVad()
+        steady_vowel = _frames(_tone_pcm(3.0, amp=6000.0, freq=200.0))
+        probs = [vad.probability(frame) for frame in steady_vowel]
+        self.assertGreater(probs[0], 0.9)
+        self.assertGreater(probs[1], 0.9)
+        # During the 3 s startup window (93 frames before window fills), speech stays active.
+        self.assertGreater(sum(p > 0.5 for p in probs[:93]), 90)
+        # After 3 s of steady signal, the noise floor adapts to it.
+        extra_probs = [vad.probability(frame) for frame in steady_vowel[:4]]
+        self.assertLess(extra_probs[-1], 0.35)
+
 
 class SelectVadTests(unittest.TestCase):
     def test_auto_falls_back_to_energy_without_onnxruntime(self) -> None:
@@ -142,6 +155,17 @@ class SelectVadTests(unittest.TestCase):
             return real_import(name, *args, **kwargs)
 
         with mock.patch("builtins.__import__", side_effect=blocked_import):
+            vad = select_vad("auto")
+            self.assertIsInstance(vad, EnergyVad)
+
+    def test_auto_falls_back_to_energy_on_onnx_exception(self) -> None:
+        class _FakeInvalidProtobuf(Exception):
+            pass
+
+        with mock.patch(
+            "local_voice_runtime.vad.SileroVad",
+            side_effect=_FakeInvalidProtobuf("corrupt model"),
+        ):
             vad = select_vad("auto")
             self.assertIsInstance(vad, EnergyVad)
 
