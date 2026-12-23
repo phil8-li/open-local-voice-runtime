@@ -1,9 +1,20 @@
 export type VoiceErrorCode = "permission-denied" | "unsupported" | "no-speech" | "network" | "aborted" | "unknown";
+export type VoiceWordTimestamp = {
+    word: string;
+    startMs: number;
+    endMs: number;
+};
+export type VoiceTranscriptTimestamps = {
+    startMs: number;
+    endMs: number;
+    words?: VoiceWordTimestamp[];
+};
 export type VoiceTranscript = {
     text: string;
     isFinal: boolean;
     detectedLanguage?: string;
     recordingId?: string;
+    timestamps?: VoiceTranscriptTimestamps;
 };
 export type VoiceStreamEvent = {
     type: "ready";
@@ -23,6 +34,7 @@ export type VoiceStreamEvent = {
     isFinal: boolean;
     detectedLanguage?: string;
     recordingId?: string;
+    timestamps?: VoiceTranscriptTimestamps;
 };
 export type VoiceTranscriptEvent = Extract<VoiceStreamEvent, {
     type: "transcript";
@@ -91,6 +103,7 @@ export declare const VOICE_STREAM_MAX_TEXT_BYTES = 32768;
 export declare const VOICE_STREAM_MAX_SEGMENT_ID_LENGTH = 128;
 export declare const VOICE_STREAM_MAX_RECORDING_ID_LENGTH = 128;
 export declare const VOICE_STREAM_MAX_LANGUAGE_LENGTH = 64;
+export declare const VOICE_STREAM_MAX_TIMESTAMP_WORDS = 2048;
 export declare const DEFAULT_MAX_SEGMENTS = 4096;
 export declare const DEFAULT_MAX_BUFFERED_EVENTS = 256;
 export declare function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null;
@@ -210,4 +223,66 @@ export type LongAudioSessionOptions = {
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export declare function createLongAudioSession({ recordingId, maxSegments, collectText, }: LongAudioSessionOptions): LongAudioSession;
+export type VoiceCapabilityStatus = "available" | "unavailable";
+export type VoiceCapabilityDetail = {
+    readonly status: VoiceCapabilityStatus;
+    readonly reason?: string;
+};
+export type VoiceProviderCapabilities = {
+    readonly provider: string;
+    readonly languages: Readonly<Record<string, VoiceCapabilityDetail>>;
+    readonly hotwords: VoiceCapabilityDetail;
+    readonly timestamps: VoiceCapabilityDetail;
+};
+type VoiceProviderCapabilityInput = boolean | VoiceCapabilityDetail;
+type VoiceProviderCapabilitySource = {
+    provider?: string;
+    name?: string;
+    languages?: readonly string[] | Readonly<Record<string, VoiceProviderCapabilityInput>>;
+    hotwords?: VoiceProviderCapabilityInput;
+    timestamps?: VoiceProviderCapabilityInput;
+};
+export type VoiceProviderDescriptor = VoiceProviderCapabilitySource & {
+    capabilities?: (() => unknown) | VoiceProviderCapabilitySource;
+};
+export declare const DEFAULT_CAPABILITY_LANGUAGES: readonly ["en", "en-US", "zh", "zh-CN", "zh-en"];
+export declare const DEFAULT_POCKETSPHINX_CAPABILITIES: VoiceProviderCapabilities;
+export declare function probeVoiceProviderCapabilities(provider?: VoiceProviderDescriptor | string | null, options?: readonly string[] | {
+    readonly languages?: readonly string[];
+}): VoiceProviderCapabilities;
+export type VoiceConfirmedSegment = {
+    segmentId: string;
+    revision: number;
+    text: string;
+    detectedLanguage?: string;
+    recordingId?: string;
+    timestamps?: VoiceTranscriptTimestamps;
+};
+export type VoiceStreamReplayOptions = {
+    recordingId?: string;
+    maxSegments?: number;
+    abortAfterEventIndex?: number;
+};
+export type VoiceStreamReplayResult = {
+    recordingId?: string;
+    status: VoiceSessionStatus;
+    acceptedEvents: number;
+    interimHistory: VoiceTranscriptEvent[];
+    confirmedSegments: VoiceConfirmedSegment[];
+    confirmedText: string;
+    rejectedCounts: VoiceSessionStats["rejections"];
+};
+export type HeadlessTranscriptConsumer = {
+    push(rawOrEvent: unknown): VoiceSessionPushResult;
+    stop(): VoiceSessionTerminalEvent;
+    abort(reason?: string): VoiceSessionTerminalEvent;
+    revoke(reason?: string): VoiceSessionTerminalEvent;
+    interimText(): string;
+    confirmedText(): string;
+    confirmedSegments(): VoiceConfirmedSegment[];
+    state(): VoiceSessionState;
+    stats(): VoiceSessionStats;
+};
+export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionOptions): HeadlessTranscriptConsumer;
+export declare function replayVoiceStreamEvents(events: Iterable<unknown>, options?: VoiceStreamReplayOptions): VoiceStreamReplayResult;
 export {};

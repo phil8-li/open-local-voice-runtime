@@ -5,11 +5,17 @@ import {
   DEFAULT_MAX_SEGMENTS,
   VOICE_STREAM_MAX_TEXT_BYTES,
   VOICE_STREAM_MAX_WIRE_BYTES,
+  VOICE_STREAM_MAX_TIMESTAMP_WORDS,
+  DEFAULT_CAPABILITY_LANGUAGES,
+  DEFAULT_POCKETSPHINX_CAPABILITIES,
   parseVoiceStreamEvent,
   createVoiceStreamTranscriptReducer,
   createVoiceSession,
   createRecordingRouter,
   createLongAudioSession,
+  probeVoiceProviderCapabilities,
+  replayVoiceStreamEvents,
+  createHeadlessTranscriptConsumer,
 } from "./dist/index.js"
 
 const encoder = new TextEncoder()
@@ -687,7 +693,7 @@ const revisionEvent = (revision, extra = {}) => ({
 test("snapshots own data fields only and rechecks revocation after descriptor traps", () => {
   let calls = 0
   const session = createVoiceSession()
-  for (const key of ["type", "text", "isFinal", "revision", "recordingId", "segmentId", "detectedLanguage"]) {
+  for (const key of ["type", "text", "isFinal", "revision", "recordingId", "segmentId", "detectedLanguage", "timestamps"]) {
     const event = Object.defineProperty(revisionEvent(0), key, {
       get() { calls++; session.revoke(); throw Error("must not run") },
     })
@@ -709,7 +715,7 @@ test("snapshots own data fields only and rechecks revocation after descriptor tr
     },
   })
   assert.equal(session.push(proxy).reason, "terminal")
-  assert.equal(seen.size, 7)
+  assert.equal(seen.size, 8)
   assert.deepEqual(session.drainEvents(), [])
   assert.equal(session.stats().acceptedEvents, 0)
 })
@@ -945,4 +951,768 @@ test("long session rejects malformed events, recording mismatches and post-cance
   assert.equal(s.state().finalText, "")
   assert.equal(s.state().partialText, "")
   assert.equal(s.push(longSegment(1)).reason, "terminal")
+})
+
+// --- Code-switched utterance lifecycle & headless consumer ---
+
+test("Chinese-English code-switched utterance commits corrected final once and blocks overwrites", () => {
+  const consumer = createHeadlessTranscriptConsumer({ recordingId: "rec-zh-en-1" })
+
+  assert.equal(consumer.push({ type: "ready", recordingId: "rec-zh-en-1" }).status, "accepted")
+  assert.equal(consumer.interimText(), "")
+  assert.equal(consumer.confirmedText(), "")
+  assert.deepEqual(consumer.confirmedSegments(), [])
+
+  // Interim revisions culminating in a proper-noun correction
+  assert.equal(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-1",
+      revision: 1,
+      text: "请打开 open voice",
+      isFinal: false,
+      detectedLanguage: "zh-en",
+    }).status,
+    "accepted",
+  )
+  assert.equal(consumer.interimText(), "请打开 open voice")
+  assert.equal(consumer.confirmedText(), "")
+
+  assert.equal(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-1",
+      revision: 3,
+      text: "请打开 Open Local Voice v2",
+      isFinal: false,
+      detectedLanguage: "zh-en",
+    }).status,
+    "accepted",
+  )
+  assert.equal(consumer.interimText(), "请打开 Open Local Voice v2")
+
+  // Out-of-order and equal revisions are rejected without regressing interim text
+  assert.deepEqual(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-1",
+      revision: 2,
+      text: "stale lower revision",
+      isFinal: false,
+    }),
+    { status: "ignored", reason: "stale-or-duplicate" },
+  )
+  assert.deepEqual(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-1",
+      revision: 3,
+      text: "duplicate equal revision",
+      isFinal: false,
+    }),
+    { status: "ignored", reason: "stale-or-duplicate" },
+  )
+  assert.equal(consumer.interimText(), "请打开 Open Local Voice v2")
+
+  // Stale recordingId and untagged events are rejected
+  assert.deepEqual(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-stale",
+      segmentId: "seg-1",
+      revision: 4,
+      text: "stale recording text",
+      isFinal: true,
+    }),
+    { status: "ignored", reason: "recording-mismatch" },
+  )
+  assert.deepEqual(
+    consumer.push({
+      type: "transcript",
+      segmentId: "seg-1",
+      revision: 4,
+      text: "untagged text",
+      isFinal: true,
+    }),
+    { status: "ignored", reason: "recording-mismatch" },
+  )
+
+  // Corrected final for seg-1 + second segment seg-2
+  assert.equal(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-1",
+      revision: 4,
+      text: "请打开 Open Local Voice v2",
+      isFinal: true,
+      detectedLanguage: "zh-en",
+      timestamps: {
+        startMs: 0,
+        endMs: 1200,
+        words: [
+          { word: "请打开", startMs: 0, endMs: 400 },
+          { word: "Open", startMs: 410, endMs: 650 },
+          { word: "Local", startMs: 660, endMs: 900 },
+          { word: "Voice", startMs: 910, endMs: 1100 },
+          { word: "v2", startMs: 1110, endMs: 1200 },
+        ],
+      },
+    }).status,
+    "accepted",
+  )
+
+  // Duplicate final on seg-1 is ignored
+  assert.deepEqual(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-1",
+      revision: 5,
+      text: "OVERWRITE ATTEMPT",
+      isFinal: true,
+    }),
+    { status: "ignored", reason: "stale-or-duplicate" },
+  )
+
+  // Second segment final
+  assert.equal(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-2",
+      revision: 1,
+      text: "测试 16 kHz",
+      isFinal: true,
+      detectedLanguage: "zh-en",
+    }).status,
+    "accepted",
+  )
+
+  // Before stop(), finals are buffered and not yet committed
+  assert.equal(consumer.confirmedText(), "")
+  assert.deepEqual(consumer.confirmedSegments(), [])
+
+  // stop() commits confirmed segments ONCE and clears interim
+  const ended = consumer.stop()
+  assert.deepEqual(ended, { status: "end", recordingId: "rec-zh-en-1" })
+  assert.equal(consumer.interimText(), "")
+  assert.equal(consumer.confirmedText(), "请打开 Open Local Voice v2 测试 16 kHz")
+  const segments = consumer.confirmedSegments()
+  assert.equal(segments.length, 2)
+  assert.deepEqual(segments[0], {
+    segmentId: "seg-1",
+    revision: 4,
+    text: "请打开 Open Local Voice v2",
+    detectedLanguage: "zh-en",
+    recordingId: "rec-zh-en-1",
+    timestamps: {
+      startMs: 0,
+      endMs: 1200,
+      words: [
+        { word: "请打开", startMs: 0, endMs: 400 },
+        { word: "Open", startMs: 410, endMs: 650 },
+        { word: "Local", startMs: 660, endMs: 900 },
+        { word: "Voice", startMs: 910, endMs: 1100 },
+        { word: "v2", startMs: 1110, endMs: 1200 },
+      ],
+    },
+  })
+  assert.deepEqual(segments[1], {
+    segmentId: "seg-2",
+    revision: 1,
+    text: "测试 16 kHz",
+    detectedLanguage: "zh-en",
+    recordingId: "rec-zh-en-1",
+  })
+  assert.equal("timestamps" in segments[1], false)
+
+  // Mutating returned confirmedSegments cannot mutate consumer internal state
+  segments[0].text = "MUTATED"
+  segments[0].timestamps.words[0].word = "MUTATED"
+  assert.equal(consumer.confirmedSegments()[0].text, "请打开 Open Local Voice v2")
+  assert.equal(consumer.confirmedSegments()[0].timestamps.words[0].word, "请打开")
+
+  // Idempotent stop(), late abort(), and late final never duplicate or erase confirmed text
+  assert.deepEqual(consumer.stop(), ended)
+  assert.deepEqual(consumer.abort("late-abort"), ended)
+  assert.deepEqual(
+    consumer.push({
+      type: "transcript",
+      recordingId: "rec-zh-en-1",
+      segmentId: "seg-3",
+      revision: 0,
+      text: "late after stop",
+      isFinal: true,
+    }),
+    { status: "ignored", reason: "terminal" },
+  )
+  assert.equal(consumer.confirmedText(), "请打开 Open Local Voice v2 测试 16 kHz")
+  assert.equal(consumer.confirmedSegments().length, 2)
+  assert.equal(consumer.state().status, "end")
+  assert.equal(consumer.stats().rejections["stale-or-duplicate"], 3)
+  assert.equal(consumer.stats().rejections["recording-mismatch"], 2)
+  assert.equal(consumer.stats().rejections.terminal, 1)
+})
+
+// --- Cancel-vs-final race & abort/revoke/error semantics ---
+
+test("abort, revoke, and abort-errors discard buffered finals and reject racing finals", () => {
+  // 1. abort() before late final
+  const order = []
+  let textDuringTerminal = "unset"
+  const c1 = createHeadlessTranscriptConsumer({
+    recordingId: "rec-abort-1",
+    onReleaseDevice: (e) => order.push(["release", e.status]),
+    onTerminal: (e) => {
+      order.push(["terminal", e.status])
+      textDuringTerminal = c1.confirmedText()
+    },
+  })
+  c1.push({ type: "ready", recordingId: "rec-abort-1" })
+  c1.push({
+    type: "transcript",
+    recordingId: "rec-abort-1",
+    segmentId: "s1",
+    revision: 0,
+    text: "interim before abort",
+    isFinal: false,
+  })
+  assert.equal(c1.interimText(), "interim before abort")
+  const cancelled = c1.abort()
+  assert.deepEqual(cancelled, { status: "cancelled", reason: "aborted", recordingId: "rec-abort-1" })
+  assert.deepEqual(order, [["release", "cancelled"], ["terminal", "cancelled"]])
+  assert.equal(textDuringTerminal, "")
+  assert.equal(c1.interimText(), "")
+  assert.equal(c1.confirmedText(), "")
+  assert.deepEqual(c1.confirmedSegments(), [])
+  assert.deepEqual(
+    c1.push({
+      type: "transcript",
+      recordingId: "rec-abort-1",
+      segmentId: "s1",
+      revision: 1,
+      text: "late racing final",
+      isFinal: true,
+    }),
+    { status: "ignored", reason: "terminal" },
+  )
+  assert.deepEqual(c1.stop(), cancelled)
+  assert.equal(c1.confirmedText(), "")
+  assert.deepEqual(c1.confirmedSegments(), [])
+
+  // 2. abort() AFTER a racing final already arrived (before stop/end)
+  const c2 = createHeadlessTranscriptConsumer({ recordingId: "rec-abort-2" })
+  c2.push({ type: "ready", recordingId: "rec-abort-2" })
+  c2.push({
+    type: "transcript",
+    recordingId: "rec-abort-2",
+    segmentId: "s1",
+    revision: 0,
+    text: "racing final text",
+    isFinal: true,
+  })
+  assert.deepEqual(c2.abort("user-cancelled"), {
+    status: "cancelled",
+    reason: "user-cancelled",
+    recordingId: "rec-abort-2",
+  })
+  assert.equal(c2.interimText(), "")
+  assert.equal(c2.confirmedText(), "")
+  assert.deepEqual(c2.confirmedSegments(), [])
+  assert.deepEqual(c2.push({ type: "end", recordingId: "rec-abort-2" }), {
+    status: "ignored",
+    reason: "terminal",
+  })
+  assert.equal(c2.confirmedText(), "")
+
+  // 3. revoke() after racing final discards uncommitted text
+  const c3 = createHeadlessTranscriptConsumer({ recordingId: "rec-revoke" })
+  c3.push({ type: "ready", recordingId: "rec-revoke" })
+  c3.push({
+    type: "transcript",
+    recordingId: "rec-revoke",
+    segmentId: "s1",
+    revision: 0,
+    text: "buffered final before revoke",
+    isFinal: true,
+  })
+  assert.deepEqual(c3.revoke(), {
+    status: "revoked",
+    reason: "permission-revoked",
+    recordingId: "rec-revoke",
+  })
+  assert.equal(c3.confirmedText(), "")
+  assert.deepEqual(c3.confirmedSegments(), [])
+  assert.equal(c3.interimText(), "")
+
+  // 4. error("aborted") and error("permission-denied") discard buffered finals
+  for (const code of ["aborted", "permission-denied"]) {
+    const cErr = createHeadlessTranscriptConsumer({ recordingId: `rec-${code}` })
+    cErr.push({ type: "ready", recordingId: `rec-${code}` })
+    cErr.push({
+      type: "transcript",
+      recordingId: `rec-${code}`,
+      segmentId: "s1",
+      revision: 0,
+      text: "buffered before error",
+      isFinal: true,
+    })
+    assert.equal(cErr.push({ type: "error", code, recordingId: `rec-${code}` }).status, "accepted")
+    assert.equal(cErr.state().status, "error")
+    assert.equal(cErr.confirmedText(), "")
+    assert.deepEqual(cErr.confirmedSegments(), [])
+    assert.equal(cErr.interimText(), "")
+    assert.deepEqual(
+      cErr.push({
+        type: "transcript",
+        recordingId: `rec-${code}`,
+        segmentId: "s2",
+        revision: 0,
+        text: "late after error",
+        isFinal: true,
+      }),
+      { status: "ignored", reason: "terminal" },
+    )
+  }
+
+  // 5. consumer exposes confirmed text inside onTerminal even on end
+  let committedOnTerminal = ""
+  const cEnd = createHeadlessTranscriptConsumer({
+    onTerminal: () => {
+      committedOnTerminal = cEnd.confirmedText()
+    },
+  })
+  cEnd.push({ type: "transcript", segmentId: "s1", revision: 0, text: "ready on end", isFinal: true })
+  cEnd.stop()
+  assert.equal(committedOnTerminal, "ready on end")
+})
+
+// --- Optional timestamps validation, security, and deep-copy snapshots ---
+
+test("optional timestamps are preserved when valid, omitted when absent, and strictly validated", () => {
+  assert.equal(VOICE_STREAM_MAX_TIMESTAMP_WORDS, 2048)
+
+  // Omitted when absent (no timestamps: undefined key)
+  const noTs = parseVoiceStreamEvent(
+    JSON.stringify({ type: "transcript", segmentId: "s1", revision: 0, text: "plain", isFinal: true }),
+  )
+  assert.equal("timestamps" in noTs, false)
+  const reduce = createVoiceStreamTranscriptReducer()
+  const reducedNoTs = reduce(noTs)
+  assert.equal("timestamps" in reducedNoTs, false)
+
+  // Valid timestamps without words (no words: undefined key)
+  const segOnlyRaw = JSON.stringify({
+    type: "transcript",
+    segmentId: "s2",
+    revision: 0,
+    text: "hello",
+    isFinal: false,
+    timestamps: { startMs: 0, endMs: 350, extra: "drop" },
+  })
+  const segOnly = parseVoiceStreamEvent(segOnlyRaw)
+  assert.deepEqual(segOnly.timestamps, { startMs: 0, endMs: 350 })
+  assert.equal("words" in segOnly.timestamps, false)
+  assert.equal("extra" in segOnly.timestamps, false)
+
+  // Valid timestamps with words and exact 256 UTF-8 byte word limit
+  const ok256Word = "你".repeat(85) + "a" // 255 + 1 = 256 UTF-8 bytes
+  assert.equal(encoder.encode(ok256Word).byteLength, 256)
+  const withWords = parseVoiceStreamEvent(
+    JSON.stringify({
+      type: "transcript",
+      segmentId: "s3",
+      revision: 0,
+      text: "hello",
+      isFinal: true,
+      timestamps: {
+        startMs: 100,
+        endMs: 100,
+        words: [{ word: ok256Word, startMs: 100, endMs: 100, extraWord: "drop" }],
+      },
+    }),
+  )
+  assert.deepEqual(withWords.timestamps, {
+    startMs: 100,
+    endMs: 100,
+    words: [{ word: ok256Word, startMs: 100, endMs: 100 }],
+  })
+  assert.equal("extraWord" in withWords.timestamps.words[0], false)
+
+  // Exact 2048 words passes; 2049 words fails
+  const maxWords = Array.from({ length: VOICE_STREAM_MAX_TIMESTAMP_WORDS }, (_, i) => ({
+    word: "a",
+    startMs: i,
+    endMs: i,
+  }))
+  const session = createVoiceSession()
+  assert.equal(
+    session.push(revisionEvent(0, { timestamps: { startMs: 0, endMs: 2048, words: maxWords } })).status,
+    "accepted",
+  )
+  assert.deepEqual(
+    session.push(
+      revisionEvent(1, {
+        timestamps: { startMs: 0, endMs: 2049, words: [...maxWords, { word: "b", startMs: 2048, endMs: 2049 }] },
+      }),
+    ),
+    { status: "ignored", reason: "invalid" },
+  )
+
+  // Reject malformed timestamps
+  const over256Word = "你".repeat(85) + "ab" // 257 UTF-8 bytes
+  assert.equal(encoder.encode(over256Word).byteLength, 257)
+  const sparseWords = new Array(2)
+  sparseWords[1] = { word: "ok", startMs: 0, endMs: 1 }
+
+  for (const badTs of [
+    null,
+    42,
+    "0-10",
+    [],
+    {},
+    { startMs: -1, endMs: 10 },
+    { startMs: 0, endMs: -1 },
+    { startMs: 10, endMs: 9 },
+    { startMs: 1.5, endMs: 10 },
+    { startMs: 0, endMs: 10.5 },
+    { startMs: NaN, endMs: 10 },
+    { startMs: 0, endMs: Infinity },
+    { startMs: 0, endMs: Number.MAX_SAFE_INTEGER + 1 },
+    { startMs: "0", endMs: 10 },
+    { startMs: 0, endMs: 10, words: null },
+    { startMs: 0, endMs: 10, words: {} },
+    { startMs: 0, endMs: 10, words: "hello" },
+    { startMs: 0, endMs: 10, words: sparseWords },
+    { startMs: 0, endMs: 10, words: [null] },
+    { startMs: 0, endMs: 10, words: [[]] },
+    { startMs: 0, endMs: 10, words: [{ word: "", startMs: 0, endMs: 1 }] },
+    { startMs: 0, endMs: 10, words: [{ word: 123, startMs: 0, endMs: 1 }] },
+    { startMs: 0, endMs: 10, words: [{ word: over256Word, startMs: 0, endMs: 1 }] },
+    { startMs: 0, endMs: 10, words: [{ word: "a", startMs: -1, endMs: 1 }] },
+    { startMs: 0, endMs: 10, words: [{ word: "a", startMs: 5, endMs: 4 }] },
+    { startMs: 0, endMs: 10, words: [{ word: "a", startMs: 0.5, endMs: 1 }] },
+    { startMs: 0, endMs: 10, words: [{ word: "a", startMs: 0, endMs: Number.MAX_SAFE_INTEGER + 1 }] },
+  ]) {
+    assert.equal(session.push(revisionEvent(10, { timestamps: badTs })).reason, "invalid")
+    assert.equal(reduce(revisionEvent(10, { timestamps: badTs })), null)
+  }
+
+  // Own data properties only: no getters/accessors or prototype-inherited fields inside timestamps
+  let getterCalls = 0
+  const boomGetter = {
+    get() {
+      getterCalls++
+      throw new Error("must not run")
+    },
+  }
+  const tsWithStartGetter = Object.defineProperty({ endMs: 10 }, "startMs", boomGetter)
+  const tsWithEndGetter = Object.defineProperty({ startMs: 0 }, "endMs", boomGetter)
+  const tsWithWordsGetter = Object.defineProperty({ startMs: 0, endMs: 10 }, "words", boomGetter)
+  const wordsArrayGetter = []
+  Object.defineProperty(wordsArrayGetter, "0", boomGetter)
+  wordsArrayGetter.length = 1
+  const wordItemGetter = Object.defineProperty({ startMs: 0, endMs: 1 }, "word", boomGetter)
+  const protoTs = Object.create({ startMs: 0, endMs: 10 })
+  const protoWord = Object.create({ word: "proto", startMs: 0, endMs: 1 })
+
+  for (const hostileTs of [
+    tsWithStartGetter,
+    tsWithEndGetter,
+    tsWithWordsGetter,
+    { startMs: 0, endMs: 10, words: wordsArrayGetter },
+    { startMs: 0, endMs: 10, words: [wordItemGetter] },
+    protoTs,
+    { startMs: 0, endMs: 10, words: [protoWord] },
+  ]) {
+    assert.equal(session.push(revisionEvent(20, { timestamps: hostileTs })).reason, "invalid")
+  }
+  assert.equal(getterCalls, 0)
+
+  // Deep-copy / defensive snapshots across push, state, drain, and drainEvents
+  const sCopy = createVoiceSession()
+  const inputTs = { startMs: 10, endMs: 50, words: [{ word: "orig", startMs: 10, endMs: 50 }] }
+  const pushed = sCopy.push(revisionEvent(0, { timestamps: inputTs }))
+  assert.equal(pushed.status, "accepted")
+  inputTs.startMs = 999
+  inputTs.words[0].word = "mutated-input"
+  pushed.event.timestamps.words[0].word = "mutated-event"
+  pushed.transcript.timestamps.words[0].word = "mutated-transcript"
+
+  const snap = sCopy.state()
+  assert.deepEqual(snap.transcripts[0].timestamps, {
+    startMs: 10,
+    endMs: 50,
+    words: [{ word: "orig", startMs: 10, endMs: 50 }],
+  })
+  snap.transcripts[0].timestamps.startMs = 777
+  snap.transcripts[0].timestamps.words[0].word = "mutated-state"
+
+  const drainedEvents = sCopy.drainEvents()
+  assert.deepEqual(drainedEvents[0].timestamps, {
+    startMs: 10,
+    endMs: 50,
+    words: [{ word: "orig", startMs: 10, endMs: 50 }],
+  })
+
+  const sDrain = createVoiceSession()
+  sDrain.push(revisionEvent(0, { timestamps: { startMs: 5, endMs: 25, words: [{ word: "w", startMs: 5, endMs: 25 }] } }))
+  const stateBefore = sDrain.state()
+  const drained = sDrain.drain()
+  drained[0].timestamps.words[0].word = "changed"
+  assert.equal(stateBefore.transcripts[0].timestamps.words[0].word, "w")
+})
+
+// --- Provider capability probing ---
+
+test("provider capability probing enforces explicit unavailability and guards default PocketSphinx", () => {
+  assert.deepEqual(DEFAULT_CAPABILITY_LANGUAGES, ["en", "en-US", "zh", "zh-CN", "zh-en"])
+  assert.equal(Object.isFrozen(DEFAULT_CAPABILITY_LANGUAGES), true)
+  assert.equal(Object.isFrozen(DEFAULT_POCKETSPHINX_CAPABILITIES), true)
+  assert.equal(Object.isFrozen(DEFAULT_POCKETSPHINX_CAPABILITIES.languages), true)
+
+  // Default PocketSphinx via constant, undefined, null, string, and descriptor
+  for (const probed of [
+    DEFAULT_POCKETSPHINX_CAPABILITIES,
+    probeVoiceProviderCapabilities(),
+    probeVoiceProviderCapabilities(undefined),
+    probeVoiceProviderCapabilities(null),
+    probeVoiceProviderCapabilities("pocketsphinx-en-us"),
+    probeVoiceProviderCapabilities({ provider: "pocketsphinx-en-us" }),
+  ]) {
+    assert.equal(probed.provider, "pocketsphinx-en-us")
+    assert.deepEqual(probed.languages.en, { status: "available" })
+    assert.deepEqual(probed.languages["en-US"], { status: "available" })
+    for (const lang of ["zh", "zh-CN", "zh-en"]) {
+      assert.equal(probed.languages[lang].status, "unavailable")
+      assert.ok(typeof probed.languages[lang].reason === "string" && probed.languages[lang].reason.length > 0)
+    }
+    assert.equal(probed.hotwords.status, "unavailable")
+    assert.ok(probed.hotwords.reason.length > 0)
+    assert.equal(probed.timestamps.status, "unavailable")
+    assert.ok(probed.timestamps.reason.length > 0)
+  }
+
+  // Guard against false Chinese claims in a default PocketSphinx descriptor
+  for (const falseClaim of [
+    { provider: "pocketsphinx-en-us", languages: ["en", "en-US", "zh", "zh-CN", "zh-en"] },
+    {
+      provider: "pocketsphinx-en-us",
+      languages: {
+        en: { status: "available" },
+        zh: { status: "available" },
+        "zh-CN": true,
+        "zh-en": { status: "available" },
+      },
+    },
+    {
+      provider: "pocketsphinx",
+      capabilities: () => ({
+        provider: "pocketsphinx-en-us",
+        languages: { zh: { status: "available" }, "zh-en": { status: "available" } },
+      }),
+    },
+  ]) {
+    const guarded = probeVoiceProviderCapabilities(falseClaim)
+    assert.equal(guarded.languages.en.status, "available")
+    assert.equal(guarded.languages["en-US"].status, "available")
+    for (const lang of ["zh", "zh-CN", "zh-en"]) {
+      assert.equal(guarded.languages[lang].status, "unavailable")
+      assert.ok(guarded.languages[lang].reason.length > 0)
+    }
+  }
+
+  // Legacy / minimal provider with no declared capabilities explicitly returns unavailable for everything
+  let getterRan = 0
+  const hostileLegacy = Object.defineProperty(
+    Object.create({ languages: ["en", "zh"], hotwords: true, timestamps: true }),
+    "hotwords",
+    {
+      get() {
+        getterRan++
+        return true
+      },
+    },
+  )
+  for (const legacy of [
+    {},
+    { provider: "legacy-decoder" },
+    { provider: "throwing-provider", capabilities: () => { throw new Error("boom") } },
+    hostileLegacy,
+  ]) {
+    const caps = probeVoiceProviderCapabilities(legacy)
+    for (const lang of DEFAULT_CAPABILITY_LANGUAGES) {
+      assert.equal(caps.languages[lang].status, "unavailable")
+      assert.ok(caps.languages[lang].reason.length > 0)
+    }
+    assert.equal(caps.hotwords.status, "unavailable")
+    assert.ok(caps.hotwords.reason.length > 0)
+    assert.equal(caps.timestamps.status, "unavailable")
+    assert.ok(caps.timestamps.reason.length > 0)
+  }
+  assert.equal(getterRan, 0)
+
+  // Bilingual provider declaring en, zh, zh-en, hotwords, timestamps fills unmentioned languages with unavailable
+  const bilingual = probeVoiceProviderCapabilities({
+    provider: "local-bilingual-asr",
+    languages: ["en", "zh", "zh-en"],
+    hotwords: true,
+    timestamps: { status: "available" },
+  })
+  assert.equal(bilingual.provider, "local-bilingual-asr")
+  assert.deepEqual(bilingual.languages.en, { status: "available" })
+  assert.deepEqual(bilingual.languages.zh, { status: "available" })
+  assert.deepEqual(bilingual.languages["zh-en"], { status: "available" })
+  assert.equal(bilingual.languages["en-US"].status, "unavailable")
+  assert.ok(bilingual.languages["en-US"].reason.length > 0)
+  assert.equal(bilingual.languages["zh-CN"].status, "unavailable")
+  assert.ok(bilingual.languages["zh-CN"].reason.length > 0)
+  assert.deepEqual(bilingual.hotwords, { status: "available" })
+  assert.deepEqual(bilingual.timestamps, { status: "available" })
+
+  // Custom requested language list
+  const customLangs = probeVoiceProviderCapabilities(
+    {
+      provider: "custom-asr",
+      capabilities: () => ({
+        languages: { en: { status: "available" }, ja: { status: "available" } },
+        hotwords: { status: "unavailable" },
+        timestamps: false,
+      }),
+    },
+    ["en", "ja", "zh-en"],
+  )
+  assert.deepEqual(customLangs.languages.en, { status: "available" })
+  assert.deepEqual(customLangs.languages.ja, { status: "available" })
+  assert.equal(customLangs.languages["zh-en"].status, "unavailable")
+  assert.ok(customLangs.languages["zh-en"].reason.length > 0)
+  assert.equal(customLangs.hotwords.status, "unavailable")
+  assert.ok(customLangs.hotwords.reason.length > 0)
+  assert.equal(customLangs.timestamps.status, "unavailable")
+  assert.ok(customLangs.timestamps.reason.length > 0)
+})
+
+// --- Unified event replay parity contract ---
+
+test("replayVoiceStreamEvents enforces exact parity contract for stop, abort, errors, and long streams", () => {
+  // 1. Normal stop (end) commits deduplicated finals once and preserves interimHistory
+  const ts = { startMs: 0, endMs: 850, words: [{ word: "你好", startMs: 0, endMs: 300 }, { word: "OpenVoice", startMs: 310, endMs: 850 }] }
+  const normalEvents = [
+    JSON.stringify({ type: "ready", recordingId: "rec-1" }),
+    JSON.stringify({ type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 0, text: "你好 open", isFinal: false, detectedLanguage: "zh-en" }),
+    JSON.stringify({ type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 1, text: "你好 OpenVoice", isFinal: false, detectedLanguage: "zh-en" }),
+    // Stale lower revision
+    { type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 0, text: "stale", isFinal: false },
+    // Mismatched recordingId
+    { type: "transcript", recordingId: "rec-other", segmentId: "s1", revision: 2, text: "other", isFinal: true },
+    // Invalid wire JSON
+    "{bad-json",
+    // Final for s1
+    { type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 2, text: "你好 OpenVoice", isFinal: true, detectedLanguage: "zh-en", timestamps: ts },
+    // Duplicate final for s1
+    { type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 3, text: "DUPLICATE", isFinal: true },
+    // Final for s2
+    { type: "transcript", recordingId: "rec-1", segmentId: "s2", revision: 0, text: "done", isFinal: true },
+    { type: "end", recordingId: "rec-1" },
+    // Late final after end
+    { type: "transcript", recordingId: "rec-1", segmentId: "s3", revision: 0, text: "late", isFinal: true },
+  ]
+
+  const res = replayVoiceStreamEvents(normalEvents, { recordingId: "rec-1" })
+  assert.deepEqual(res, {
+    recordingId: "rec-1",
+    status: "end",
+    acceptedEvents: 6,
+    interimHistory: [
+      { type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 0, text: "你好 open", isFinal: false, detectedLanguage: "zh-en" },
+      { type: "transcript", recordingId: "rec-1", segmentId: "s1", revision: 1, text: "你好 OpenVoice", isFinal: false, detectedLanguage: "zh-en" },
+    ],
+    confirmedSegments: [
+      { segmentId: "s1", revision: 2, text: "你好 OpenVoice", detectedLanguage: "zh-en", recordingId: "rec-1", timestamps: ts },
+      { segmentId: "s2", revision: 0, text: "done", recordingId: "rec-1" },
+    ],
+    confirmedText: "你好 OpenVoice done",
+    rejectedCounts: {
+      invalid: 1,
+      terminal: 1,
+      "recording-mismatch": 1,
+      "stale-or-duplicate": 2,
+      "segment-limit": 0,
+      backpressure: 0,
+    },
+  })
+
+  // 2. Omitted recordingId is NOT present as a key on result
+  const untaggedRes = replayVoiceStreamEvents([
+    { type: "ready" },
+    { type: "transcript", segmentId: "s1", revision: 0, text: "ok", isFinal: true },
+    { type: "end" },
+  ])
+  assert.equal("recordingId" in untaggedRes, false)
+  assert.equal(untaggedRes.status, "end")
+  assert.equal(untaggedRes.confirmedText, "ok")
+
+  // 3. abortAfterEventIndex (0-based inclusive) cancels, discards buffered finals, and rejects late finals as terminal
+  const abortedMid = replayVoiceStreamEvents(
+    [
+      { type: "ready" }, // 0
+      { type: "transcript", segmentId: "s1", revision: 0, text: "draft", isFinal: false }, // 1
+      { type: "transcript", segmentId: "s1", revision: 1, text: "racing final", isFinal: true }, // 2 -> abort right after
+      { type: "transcript", segmentId: "s2", revision: 0, text: "late final", isFinal: true }, // 3 -> terminal
+      { type: "end" }, // 4 -> terminal
+    ],
+    { abortAfterEventIndex: 2 },
+  )
+  assert.equal(abortedMid.status, "cancelled")
+  assert.equal(abortedMid.acceptedEvents, 3)
+  assert.equal(abortedMid.interimHistory.length, 1)
+  assert.deepEqual(abortedMid.confirmedSegments, [])
+  assert.equal(abortedMid.confirmedText, "")
+  assert.equal(abortedMid.rejectedCounts.terminal, 2)
+
+  // 4. error("aborted") and error("permission-denied") discard buffered finals and reject late finals
+  for (const code of ["aborted", "permission-denied", "network"]) {
+    const errRes = replayVoiceStreamEvents([
+      { type: "ready" },
+      { type: "transcript", segmentId: "s1", revision: 0, text: "draft", isFinal: false },
+      { type: "transcript", segmentId: "s1", revision: 1, text: "buffered final", isFinal: true },
+      { type: "error", code },
+      { type: "transcript", segmentId: "s2", revision: 0, text: "late final", isFinal: true },
+    ])
+    assert.equal(errRes.status, "error")
+    assert.deepEqual(errRes.confirmedSegments, [])
+    assert.equal(errRes.confirmedText, "")
+    assert.equal(errRes.rejectedCounts.terminal, 1)
+  }
+
+  // 5. Non-terminal stream (no end event) does not commit confirmedSegments
+  const openRes = replayVoiceStreamEvents([
+    { type: "ready" },
+    { type: "transcript", segmentId: "s1", revision: 0, text: "unended final", isFinal: true },
+  ])
+  assert.equal(openRes.status, "ready")
+  assert.deepEqual(openRes.confirmedSegments, [])
+  assert.equal(openRes.confirmedText, "")
+
+  // 6. Long replay (> 256 events) drains per transcript and never hits backpressure
+  const longStream = [{ type: "ready" }]
+  for (let i = 0; i < 300; i++) {
+    longStream.push({ type: "transcript", segmentId: "s1", revision: i, text: `rev-${i}`, isFinal: i === 299 })
+  }
+  longStream.push({ type: "end" })
+  const longRes = replayVoiceStreamEvents(longStream)
+  assert.equal(longRes.status, "end")
+  assert.equal(longRes.interimHistory.length, 299)
+  assert.equal(longRes.confirmedSegments.length, 1)
+  assert.equal(longRes.confirmedText, "rev-299")
+  assert.equal(longRes.rejectedCounts.backpressure, 0)
+
+  // 7. Invalid abortAfterEventIndex throws RangeError
+  assert.throws(() => replayVoiceStreamEvents([], { abortAfterEventIndex: -1 }), RangeError)
+  assert.throws(() => replayVoiceStreamEvents([], { abortAfterEventIndex: 1.5 }), RangeError)
 })

@@ -1,6 +1,6 @@
 # Verification
 
-Run from the repository root with Node 24 and Python 3.10+ (in a virtual environment when installing Python packages). See [setup instructions](../README.md) for prerequisites.
+Run from the repository root with Node 24 and Python 3.10+ (in a virtual environment when installing Python packages). See [setup instructions](../README.md) for prerequisites and [QUALITY_REPORT.md](QUALITY_REPORT.md) for recorded baseline vs candidate measurements.
 
 ## TypeScript & Node 24
 
@@ -9,6 +9,9 @@ npm ci
 npm run typecheck
 npm test
 npm pack --dry-run
+node examples/replay_parity.mjs --demo
+node examples/headless_stream.mjs --demo --json
+node examples/fault_scenarios.mjs --scenario all --json
 ```
 
 Confirm rebuilt `dist/` matches the checked-in output:
@@ -17,12 +20,18 @@ Confirm rebuilt `dist/` matches the checked-in output:
 test -z "$(git status --porcelain -- dist)"
 ```
 
-## Python
+## Python & Cross-Runtime Parity
 
 ```sh
 python3 -m unittest -v
 python3 bench_wer_cer.py
 python3 local_voice.py --help
+python3 local_voice.py --capabilities
+python3 -O examples/replay_parity.py --json
+python3 examples/cli_transcribe.py --demo --json
+python3 examples/cli_transcribe.py --demo --abort --json
+python3 examples/headless_stream.py --demo --json
+python3 examples/fault_scenarios.py --scenario all --json
 ```
 
 When `pip` and `pocketsphinx` are available in a virtual environment:
@@ -30,6 +39,7 @@ When `pip` and `pocketsphinx` are available in a virtual environment:
 ```sh
 python3 -m pip install .
 local-voice --help
+local-voice --capabilities
 ```
 
 ## Long audio
@@ -72,65 +82,59 @@ WER uses lowercase word tokens and preserves contractions. CER drops punctuation
 
 Run each benchmark command separately for process peak RSS. The scoring client retains per-utterance text; it is not the bounded transport itself. `rtf` includes model construction and streaming I/O but excludes scoring and the isolated tail control. `--fast` narrows PocketSphinx search (no flat or best-path pass, max 500 HMMs and 5 words/frame); do not compare that profile to the baseline as a pure runtime improvement. The paced benchmark uses monotonic deadlines and reads genuine frames from a WAV, not an OS microphone. One long stream supplies one start and stop observation. The independent short sessions provide start/stop percentiles; do not infer tail percentiles from one run.
 
-## Acceptance scenario
+## Acceptance scenarios
 
-A speaker cancels dictation and starts again. A late final from the first recording must never affect the second draft.
+1. **Code-switched interim correction & single final:** In a Chinese-English code-switched utterance over 16 kHz mono PCM with odd-byte half-sample splits, interim revisions update text, a proper noun is corrected, and `stop()` / `end` commits confirmed text **once** identically in Python and TypeScript. Old `recordingId`, duplicate finals, and open-segment out-of-order revisions never overwrite confirmed text.
+2. **Abort & cancel-vs-final race:** `abort()` / `cancel()` / `revoke()` discards uncommitted text, releases the device once, and rejects racing or late finals — committing **zero** text.
+3. **Capability probing:** `probe_capabilities` and `probeVoiceProviderCapabilities` probe languages (`en`, `en-US`, `zh`, `zh-CN`, `zh-en`), `hotwords`, and `timestamps`, explicitly returning `unavailable` with reasons for unsupported items. Default PocketSphinx US English never advertises Chinese support.
+4. **Fault & recovery scenarios:** Verify stream disconnect (odd-byte truncation & mid-stream exception), no audio device (`unsupported`), and permission denied (`permission-denied` / `revoke()`).
 
-Verify:
-- Python whole WAV (`transcribe`) and raw PCM chunks (`decode`, `DecodeSession`) separately for silence, odd sample counts (including 16-bit samples split across chunks), wrong sample rates/channels/bit depths, truncated headers/data, backpressure, cancellation, revocation, and engine failures.
-- TypeScript `parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, and `createVoiceSession` for UTF-8 byte limits, invalid shapes, duplicate finals, stale revisions, segment overflow, recording isolation, backpressure, single device release, and single terminal notification.
+## Distribution check (clean directory)
 
-## Distribution check
+### npm tarball + copied examples
 
-### npm tarball (clean directory)
-
-Run `npm pack --dry-run`, inspect the file list, then pack and install the tarball in a clean `/tmp` directory outside this checkout and verify `parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, and `createVoiceSession` through `@phil8-li/open-local-voice-runtime`:
+Run `npm pack --dry-run`, inspect the file list, then pack and install the tarball in a clean `/tmp` directory outside this checkout and verify both legacy and new exports (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`, `createRecordingRouter`, `probeVoiceProviderCapabilities`, `replayVoiceStreamEvents`, `createHeadlessTranscriptConsumer`), strict TypeScript compilation (`tsc --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess`), and copied `examples/*.mjs`:
 
 ```sh
 TMPDIR="$(mktemp -d)"
-TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
+npm pack --pack-destination "$TMPDIR"
+cp -R examples "$TMPDIR/examples"
 (
   cd "$TMPDIR"
   npm init -y >/dev/null
-  npm install "./$TARBALL"
-  node --input-type=module -e '
-    import assert from "node:assert/strict";
-    import {
-      parseVoiceStreamEvent,
-      createVoiceStreamTranscriptReducer,
-      createVoiceSession,
-    } from "@phil8-li/open-local-voice-runtime";
-    const reduce = createVoiceStreamTranscriptReducer();
-    const ev = parseVoiceStreamEvent(JSON.stringify({ type: "transcript", segmentId: "s1", revision: 0, text: "hello", isFinal: true }));
-    assert.equal(reduce(ev)?.text, "hello");
-    const session = createVoiceSession({ recordingId: "r1" });
-    assert.equal(session.push({ type: "transcript", recordingId: "r1", segmentId: "s1", revision: 0, text: "ok", isFinal: true }).status, "accepted");
-    assert.equal(session.cancel("done").status, "cancelled");
-  '
+  npm install ./phil8-li-open-local-voice-runtime-0.1.0.tgz
+  node examples/replay_parity.mjs --demo
+  node examples/headless_stream.mjs --demo --json
+  node examples/fault_scenarios.mjs --scenario all --json
 )
 rm -rf "$TMPDIR"
 ```
 
-### Python wheel / standalone module (clean directory)
+### Python wheel / standalone module
 
-In an environment with `pip` and `venv`, install into a fresh virtual environment in `mktemp -d`, `cd` to that directory, run `local-voice --help`, and import `transcribe`, `decode`, `DecodeSession`, and `InvalidAudioError`. Record any skipped packaging or model-inference checks separately from passing checks in [HANDOFF.md](HANDOFF.md).
+In an environment with `pip` and `venv`, install a built wheel into a fresh virtual environment in `mktemp -d`, `cd` to that directory, run `local-voice --help`, `local-voice --capabilities`, import `transcribe`, `decode`, `DecodeSession`, `probe_capabilities`, `replay_voice_stream_events`, and `InvalidAudioError`, and execute copied `examples/*.py`. In offline environments without `pip`, copy `local_voice.py` into a clean temp directory and verify via `PYTHONPATH` and `python3 -m local_voice`. Record skipped dependency checks separately in [HANDOFF.md](HANDOFF.md).
 
-## Stress and comparative measurements
+## Stress, holdout, and comparative measurements (separate from CI)
 
-The standard suite includes 106,496 revisions across 4,096 segments, 65,536 single drains, 10,000 seeded lifecycle cases per runtime, a 10 MiB odd-chunk stream with a digest oracle, and exact S/D/I comparisons to the full-matrix recurrence. To extend it:
+Fast regressions run in `npm test` and `python3 -m unittest -v` (<5 s). Run long stress, holdout, and comparative benchmarks explicitly:
 
 ```sh
 npm run build
+# Baseline comparison (default pinned baseline f3bc3ce, or pass a trusted checkout path)
 node --expose-gc bench_stream.mjs --scale
 python3 bench_wer_cer.py --stress --json --trials 5
+
+# 150-clip synthetic holdout (50 EN / 50 ZH / 50 ZH-EN; sample_origin="synthetic")
+python3 bench_wer_cer.py --holdout --json
+
+# Cold vs warm interleaved latency (N=20), 1,000 start/stop cycles, and 30-min segmented replay
+python3 bench_wer_cer.py --stress-suite --json
+node --expose-gc bench_stream.mjs --stress-suite
+
+# Extended 100k-session / 1 GiB odd-chunk Python stress
 VOICE_STRESS_SESSIONS=100000 VOICE_STRESS_PAIRS=1677722 \
   python3 -m unittest test_voice.StreamingTests
 ```
 
-Both benchmarks default to the pinned baseline `f3bc3ce7e507650ae07c416dfa2cddaecc220c82` in local Git history. In shallow clones or archives, supply a **trusted** matching baseline checkout explicitly: `node --expose-gc bench_stream.mjs /path/to/baseline --scale` and `python3 bench_wer_cer.py --stress --baseline /path/to/baseline --json`. Both load and execute code from that checkout; no network access or sibling directories are required. Use the same machine and runtime versions for both measurements. For longer runs use `TRIALS=20` for Node and `--trials 20` for Python.
-
-- Node: three smaller warmups and five timed trials by default. Compare median/p95 FIFO drains and median admission time separately. Every 64-byte text is checked in order. Only compare heap deltas with `--expose-gc`; the separate heap trial excludes prebuilt input strings. `--scale` adds warmed 1/2/4/8-million revision replays with retries and duplicate finals. Check the peak count, growth and ratios rather than enforcing wall-clock thresholds on shared CI.
-- Python: compare the original tuple DP and exact widening bands on 4,096 distinct tokens with eight substitutions. Verify 9,600,000 PCM bytes via length **and** digest; drain every 40 × 32-byte chunks. Only the new session enables 640-byte batching. Report decoder calls separately from time: a counter is not an acoustic model. Default three trials; small-sample p95 is effectively the maximum. The synthetic 1/10/60-second fixtures profile traced allocations separately from timed runs. Confirm English D=1/N=9 and Chinese S=1/N=10. The extended odd-chunk test checks a full GiB with under 2 MiB of incremental traced Python allocations, excluding the recognizer's own model memory.
-- See the [manifest example](../README.md#evaluate-licensed-local-recordings) for licensed local input. The CLI test uses a temporary deterministic factory, not live inference. Never commit real audio, references or hypotheses.
-
-For the installed npm consumer, also exercise `createRecordingRouter().register(id)`, `drainEvents()` and `stats()`; compile an `.mts` consumer with `tsc --strict --module nodenext --target es2022` against the installed declarations. CI installs a built Python wheel **with dependencies** in a fresh environment and invokes `local-voice` on synthetic silence. This does not establish a known-answer speech result.
+- Keep **synthetic pipeline measurements** strictly distinct from **real acoustic ASR accuracy**.
+- For licensed local audio fixtures (`en`, `zh`, or `zh-en`), run `python3 bench_wer_cer.py --manifest fixtures.json --recognizer your_module:factory --json`. The manifest runner emits grouped aggregates only (zero raw audio paths, references, hypotheses, or proper nouns in stdout or error messages). Never commit real audio or private transcripts.

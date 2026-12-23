@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // Run `npm run build && node examples/long.mjs`. No device, model or network.
 import assert from "node:assert/strict"
 import { createLongAudioSession } from "@phil8-li/open-local-voice-runtime"

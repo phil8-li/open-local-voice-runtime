@@ -4,11 +4,12 @@
 
 Start in `local_voice.py` and `src/index.ts`.
 
-The offline Python decoder (`transcribe`, `decode`, `DecodeSession`) and the TypeScript event parser/session runtime (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`) are independent and share no runtime coupling:
+The offline Python decoder (`transcribe`, `decode`, `DecodeSession`, `probe_capabilities`, `parse_voice_stream_event`, `VoiceStreamTranscriptReducer`, `replay_voice_stream_events`) and the TypeScript event parser/session runtime (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`, `createRecordingRouter`, `probeVoiceProviderCapabilities`, `replayVoiceStreamEvents`, `createHeadlessTranscriptConsumer`) are independent, carry zero runtime coupling, and implement an identical JSON wire event contract (`ready`, `transcript`, `end`, `error`):
 
-- **Python (`local_voice.py`)**: validates mono 16 kHz 16-bit WAV files and raw PCM streams, carries split 16-bit samples across chunk boundaries, normalizes WAV errors to `InvalidAudioError(ValueError)`, and provides `DecodeSession` for bounded streaming with backpressure, single `end_utt()`, single device release, and single terminal outcome notification.
-- **TypeScript (`src/index.ts`)**: validates UTF-8 wire events (`parseVoiceStreamEvent`), merges ordered revisions with permanent final locks and optional `recordingId` filtering (`createVoiceStreamTranscriptReducer`), and manages recording-isolated, backpressure-aware sessions (`createVoiceSession`) with single device-release and terminal notifications. Cross-recording isolation on a shared transport requires configuring a unique `recordingId` per recording (unconfigured reducers/sessions preserve legacy single-stream behavior).
-- **Evaluation harness (`bench_wer_cer.py`)**: zero-dependency English WER / Chinese CER / mixed MER edit-distance metrics and synthetic runtime throughput/RSS benchmark. `bench_long_audio.py` and `bench_realtime.py` perform separate, opt-in acoustic tests.
+- **Python (`local_voice.py`)**: validates mono 16 kHz 16-bit WAV files and raw PCM streams, carries split 16-bit samples across chunk boundaries, normalizes WAV errors to `InvalidAudioError(ValueError)`, provides `DecodeSession` for bounded streaming with optional revisioned `on_event` callbacks (`stop()` commits once, `abort()`/`cancel()`/`revoke()` commit zero) and opt-in `partial()` queries, exposes static optional capability probing (`probe_capabilities`, `apply_hotwords`) with strict PocketSphinx non-Chinese guardrails, mirrors the TypeScript wire parser/reducer/replay semantics, and adds opt-in progressive WAV reading (`iter_wav_pcm`), `AudioSegmenter`, `LongAudioSession`, `transcribe_long_audio`, `PocketSphinxRecognizer`, and cache-only `FasterWhisperRecognizer`.
+- **TypeScript (`src/index.ts`)**: validates UTF-8 wire events including optional `timestamps` (`parseVoiceStreamEvent`), merges ordered revisions with permanent final locks and optional `recordingId` filtering (`createVoiceStreamTranscriptReducer`), manages recording-isolated, backpressure-aware sessions (`createVoiceSession`, `createRecordingRouter`) with single device-release and terminal notifications, probes provider capabilities (`probeVoiceProviderCapabilities`), provides stateless-editor-free replay & headless consumption (`replayVoiceStreamEvents`, `createHeadlessTranscriptConsumer`), and exports bounded indexed long-audio sessions (`createLongAudioSession`).
+- **Standalone examples (`examples/`)**: terminal-only CLI transcription (`cli_transcribe.py`), headless stream consumers (`headless_stream.{py,mjs}`), minimal indexed long-audio ESM consumer (`long.mjs`), unified cross-runtime PCM-to-event parity verification (`replay_parity.{py,mjs}`), and runnable fault/recovery scenarios (`fault_scenarios.{py,mjs}`).
+- **Evaluation & stress harness (`bench_wer_cer.py`, `bench_stream.mjs`, `bench_long_audio.py`, `bench_realtime.py`, `bench_corpus.py`)**: zero-dependency English WER, Mandarin CER, code-switched `zh-en` / `mixed` MER, proper-noun recall, false-insertion / silence-hallucination metrics, 150-clip deterministic synthetic holdout pipeline evaluation, cold-vs-warm interleaved latency, 1,000-cycle lifecycle stress, 30-minute segmented replay, privacy-preserving `--manifest` (and `--long`) evaluation for external licensed corpora, plus separate opt-in acoustic benchmarks (`bench_long_audio.py`, `bench_realtime.py`).
 
 ## Long audio: agreement without a shared transport
 
@@ -18,7 +19,7 @@ A host bridge sends a TypeScript `input` end offset followed by indexed `transcr
 
 ## Consumer boundary
 
-The host requests permission, provides devices, controls transport, and approves transcript insertion. No implicit network fallback or transcript logging.
+The host requests permission, provides devices, controls transport, and approves transcript insertion. This runtime introduces no second editor state, performs no network calls, and writes no audio or transcript logs.
 
 ## Composition
 

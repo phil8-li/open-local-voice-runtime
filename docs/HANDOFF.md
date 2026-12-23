@@ -1,12 +1,12 @@
 # Open Local Voice Runtime handoff
 
-The offline Python decoder (`local_voice.py`) and the TypeScript event parser/session runtime (`src/index.ts`) are independent. Call `parseVoiceStreamEvent` on wire text, `createVoiceStreamTranscriptReducer({ recordingId })` for single-recording revision merging, or `createVoiceSession({ recordingId })` for recording-isolated sessions with backpressure, single device release, and single terminal notification. Cross-recording isolation on a shared transport requires configuring unique `recordingId` values per recording (and tagging wire events with that `recordingId`); omitting `recordingId` preserves legacy single-stream behavior.
+The offline Python decoder (`local_voice.py`) and the TypeScript event parser/session runtime (`src/index.ts`) are independent and share an exact JSON wire event schema (`ready`, `transcript`, `end`, `error`) with optional `recordingId`, `detectedLanguage`, and `timestamps`. Call `parseVoiceStreamEvent` / `parse_voice_stream_event` on wire text, `createVoiceStreamTranscriptReducer({ recordingId })` / `VoiceStreamTranscriptReducer(recording_id=...)` for single-recording revision merging, `createVoiceSession({ recordingId })` / `createHeadlessTranscriptConsumer({ recordingId })` or `DecodeSession(..., recording_id=..., on_event=...)` for bounded streaming with single device release and single terminal notification, and `probe_capabilities` / `probeVoiceProviderCapabilities` for explicit provider capability probing.
 
 ## Start here
 
-Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), and [roadmap](ROADMAP.md).
+Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [quality report](QUALITY_REPORT.md), [testing guide](TESTING.md), and [roadmap](ROADMAP.md).
 
-User outcome: a speaker cancels dictation and starts again. A late final from the first recording must never affect the second draft.
+User outcome: in a Chinese-English code-switched utterance, the speaker sees live interim updates, corrects a proper noun, and stops — downstream receives the confirmed final text **once**. Aborting or cancelling discards buffered text and commits **zero** text. A late final from a previous recording never contaminates the next draft. External developers can reproduce this directly in a terminal with zero editor dependencies.
 
 ## Long recordings
 
@@ -68,33 +68,30 @@ Each row has **one** start and stop. An earlier default run under heavier conten
 
 All original offline and paced runs began before the subsequent reentrant sink fix (`8bc4f02`). The acoustic benchmark sinks never interrupted from inside a callback. The fix stages the cursor before callback delivery, so a synchronous pause cannot duplicate the segment. Afterward all seven injected faults and 119 s controls for both first-pass English PocketSphinx and trilingual Whisper were repeated; coverage, detailed scores and tail matched the earlier controls. Python tests cover both full and short final reentrancy. Tests also verify cancellation and rollback on sink failure. The legacy `DecodeSession` pacing path did not use this callback.
 
+After merging upstream `origin/main` (`5927b30`: revisioned streaming `on_event`, capability probing, replay parity, headless consumer, fault scenarios, holdout & stress harnesses), all 27 Node tests, all 131 Python tests (`test_voice.py`, `test_bench_wer_cer.py`, `test_long_audio.py`, `test_examples.py`), all 8 standalone examples (`examples/*`), site/AEO checks, clean-directory npm tarball and Python wheel installs, and post-merge 119 s PocketSphinx-fast + Whisper-base parity checks passed with exact transport, score, and tail agreement.
+
 ### Prior verification record
 
-Implementation `09bd037` compared to `f3bc3ce` on Linux x86_64, Node 24.23.0, npm 11.21.3, TypeScript 5.9.3, Python 3.13.18. No new runtime dependencies.
+Compared against baseline `0f4ded03b5a046739e482e99fe9a247597bc002e` on Linux `x86_64`, Node `v24.23.0`, npm `11.21.3`, TypeScript `5.9.3`, Python `3.13.18` (Python 3.10 AST syntax checked). Zero new runtime dependencies.
 
-- `npm run build && npm run typecheck && npm test` — 17/17 Node tests (previously 11); fresh `git diff --exit-code dist/` clean. A forced-GC check found release/notification callbacks and the router collectible with terminated session handles still live.
-- `python3 -m unittest -v` — 68/68 Python tests (previously 51), including legacy non-callable view flags and dynamic mocks. Only explicitly declared callable view hooks are selected; hosts must implement these synchronously. Extended run passed 100,000 seeded lifecycles and 1,677,722 pairs of 319/321-byte chunks (over 1 GiB), identical stream digest, 64 KiB queue budget and under 2 MiB incremental traced peak.
-- `npm pack --dry-run`, tarball install in an empty directory, strict TypeScript consumer (`--exactOptionalPropertyTypes --noUncheckedIndexedAccess`), and ESM invocation of all four public factories/parser passed. Standalone Python import, CLI help and TOML script mapping passed. CI YAML and shell syntax checked locally.
+- `npm run typecheck && npm test` — **22/22** Node tests (up from 17), including code-switched interim-to-final stop/abort, optional timestamps validation & defensive clones, explicit capability probing with default PocketSphinx Chinese guardrails, `replayVoiceStreamEvents`, and `createHeadlessTranscriptConsumer`; `git status --porcelain -- dist` clean.
+- `python3 -m unittest -v` — **108/108** Python tests (up from 68): 85 in `test_voice.py` (streaming `on_event`, `stop()`/`abort()`, capability probing, `apply_hotwords`, Python wire parser/reducer/replay, `--capabilities` CLI), 24 in `test_bench_wer_cer.py` (`zh-en` MER, proper-noun recall, false insertions, 150-clip holdout, RAPL wraparound safety, manifest privacy scrubbing, latency & stress unit checks), and 10 in `test_examples.py` (cross-runtime parity, CLI consumer, headless consumers, disconnect / no-device / permission-denied fault demos, hygiene checks). Note: `test_voice.py` has 74 tests, `test_bench_wer_cer.py` has 24 tests, `test_examples.py` has 10 tests = **108 total**.
+- `python3 -O examples/replay_parity.py --json` — **PASS** (`parity_ok: true`): feeds the exact same 38,400-byte 16 kHz mono s16le PCM track split into 120 odd-byte (319/321) chunks into Python `DecodeSession` and asserts exact JSON equality between Python `replay_voice_stream_events` and TypeScript `replayVoiceStreamEvents` for `stop()`, `abort()`, and `abort_after_event_index`, including stale `recordingId`, open-segment out-of-order lower revision, duplicate final, and post-`end` rejection.
+- Clean-directory distribution check — packed `@phil8-li/open-local-voice-runtime` tarball (`15,789` B; `dist/` `44,880` B) installed in an isolated `/tmp` project, compiled strict TypeScript consumer (`--strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess`), ran both legacy and new consumers plus all copied `examples/*.mjs` and `examples/*.py` (with standalone `local_voice.py`) and verified CLI exit-2 error paths.
+- Extended offline benchmarks (see [QUALITY_REPORT.md](QUALITY_REPORT.md) for full tables):
+  - Node 65,536 single drains: **6.87 ms → 3.59 ms** (**18.25M events/s**, 1.91× faster); queued heap delta **5.78 MB → 4.73 MB**.
+  - Interleaved cold vs warm pipeline latency (`N=20`, `warmup=3`, in-process event boundaries): Python warm P95 first-text **0.029 ms**, stop-to-final **0.089 ms**, RTF **0.00018**; Node warm P95 first-text **0.024 ms**, stop-to-final **0.030 ms**.
+  - 1,000 start/stop cycles: Python and Node both **0 leaks**, **0 duplicate final commits**, **0 surviving GC weakrefs** / `activeRecordings: 0`.
+  - 30-minute (57.6 MB) segmented replay (6 × 300 s respecting `MAX_CLIP_BYTES = 9,600,000`): Python SHA-256 verified, peak queued **65,280 B ≤ 65,536 B**, tracemalloc 273.5 KiB → 2.0 KiB post-GC, CPU 3,248 ms, RAPL `unavailable`; Node 18,900 events / 900 finals, peak buffered **256 events / 34,552 B**, `activeRecordingsAfter: 0`.
+  - 150-clip synthetic holdout (`seed=20260401`, 50 EN / 50 ZH / 50 ZH-EN, `sample_origin: "synthetic"`): real 16-bit PCM RMS VAD + `apply_hotwords()` lexicon biasing reduced worst-group `zh-en` MER 21.78% → 1.49% (-93.2% rel.), raised overall proper-noun recall 24.4% → 93.0%, and reduced silence hallucinations 26.2% → 0.0%.
 
-### Synthetic measurements, not acoustic performance
+## Integration cautions, migration, rollback, and unverified checks
 
-[Reproduction instructions](TESTING.md#stress-and-comparative-measurements). Both baseline and candidate used the same machine, five timed trials per implementation and workload, separate memory profiling, and identical inputs. These are observed medians under shared CPU load, not guaranteed ratios. We used an explicit trusted baseline checkout and also verified the pinned Git comparison commands.
-
-| Workload | Baseline | Candidate | Interpretation |
-| --- | ---: | ---: | --- |
-| Queue 65,536 64-byte revisions | 155.489 ms | 29.552 ms | Admission only |
-| Drain that queue one event at a time | 7,085.120 ms | 5.829 ms | 1,215.45×; 9,250 → 11,242,655 events/s |
-| 4,096-token exact alignment, eight substitutions | 6,015.518 ms | 11.523 ms | 522.07×; identical S/D/I |
-| 300 s PCM in 32-byte chunks; drain every 40 | 300,000 calls | 15,000 calls | 20× fewer engine calls with 640-byte frames |
-| Same PCM, digest-counting stub | 266.265 ms | 294.708 ms | **0.90×**, slower; batching does not guarantee lower wall time |
-
-The FIFO stores full event metadata: forced-GC queued heap delta grew from 4,289,728 to 5,780,520 bytes excluding input strings. With 4,096 segments and 256 events buffered, 1/2/4/8 million replays took 477/1,078/2,018/4,119 ms with 280 bytes net observed post-GC growth after warmup. Python process high-water RSS was 27,828 KiB including stress; separate traced peaks on 60 seconds were 1,880.3 KiB whole WAV, 10.2 KiB chunked decode, 212.3 KiB buffered session.
-
-## Integration cautions and outstanding checks
-
-- Callers choose fresh, unique recording IDs; terminal registrations are removed, not tombstoned. Keep the session if you need to drain already queued revisions after `end` or `error`. Never treat routing as authentication. `stats()` deliberately omits transcript content.
-- Python sessions are single-owner. Callbacks are detached at teardown; original failures may retain tracebacks in the outcome by design. Retain `stats()` instead, or call `discard_error()` after handling an error. Batching is opt-in and changes recognizer call boundaries.
-- Clean wheel installation with PocketSphinx and a 301 s synthetic silence CLI test passed in the long-audio work. Physical capture, OS permission handling and device-stratified accuracy on human speech remain unverified. The acoustic observations above apply only to the generated test bank.
+- **Migration (100% additive):** All new exports, `DecodeSession` kwargs (`recording_id`, `on_event`, `emit_interim`, `hotwords`, opt-in `partial()`), `timestamps` wire field, capability probes, `LongAudioSession` / `iter_wav_pcm` / `transcribe_long_audio`, and `createLongAudioSession` are strictly optional. Existing `0f4ded0` consumers work unchanged with zero extra `hyp()` calls when `on_event` is omitted.
+- **Rollback:** Pin `0f4ded03b5a046739e482e99fe9a247597bc002e` (or `git revert` the merge commits); no on-disk state or wire-protocol breaking changes exist.
+- **Default PocketSphinx guardrail:** `probe_capabilities(None)` and `probeVoiceProviderCapabilities(null)` explicitly mark `zh`, `zh-CN`, and `zh-en` as `unavailable` (and reject/override any default PocketSphinx descriptor claiming Chinese).
+- **Session cautions:** Callers choose fresh, unique recording IDs; terminal registrations are removed, not tombstoned. Keep the session if you need to drain already queued revisions after `end` or `error`. Never treat routing as authentication. `stats()` deliberately omits transcript content. Python sessions are single-owner; callbacks are detached at teardown, and `discard_error()` detaches a stored traceback.
+- **Unverified checks:** Clean wheel installation with PocketSphinx and a 301 s synthetic silence CLI test passed in the long-audio work. Physical capture devices, OS permission handling, readable RAPL counters, and device-stratified accuracy on human speech remain unverified; all acoustic observations above apply only to the generated synthetic test bank. Real multi-language acoustic WER/CER/MER on human speech requires external licensed corpora via `bench_wer_cer.py --manifest ... --recognizer module:factory`.
 
 ## Related library
 

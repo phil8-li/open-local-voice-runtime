@@ -11,11 +11,13 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 import wave
 
+import local_voice as voice
 from local_voice import (
     BackpressureError,
     DecodeSession,
@@ -373,6 +375,14 @@ class Tests(unittest.TestCase):
             env=env,
             check=False,
         )
+
+    def test_cli_capabilities_without_decoder(self):
+        (self.folder / "pocketsphinx.py").write_text("raise AssertionError('unexpected import')\n")
+        proc = self._run_cli(["--capabilities"], extra_pythonpath=self.folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), voice.default_pocketsphinx_capabilities().to_dict())
+        self.assertEqual(self._run_cli([]).returncode, 2)
+        self.assertEqual(self._run_cli(["--capabilities", str(self.wav)]).returncode, 2)
 
     def test_cli_help(self):
         proc = self._run_cli(["--help"])
@@ -1127,7 +1137,7 @@ class StreamingTests(unittest.TestCase):
             engine = Fake(fail_process=RuntimeError("secret") if fail else None, hyp_text="secret")
             callback = Callback()
             refs = [weakref.ref(engine), weakref.ref(callback)]
-            session = DecodeSession(engine, on_terminal=callback, on_release=callback,
+            session = DecodeSession(engine, on_terminal=callback, on_release=callback, on_event=callback,
                                     max_buffered_bytes=4, on_high_water=callback, on_low_water=callback)
             session.feed(b"ab")
             try:
@@ -1211,6 +1221,327 @@ class StreamingTests(unittest.TestCase):
             self.assertEqual(session.outcome.bytes_processed, 0 if process_fault else 2 if mode else 4)
             self.assertEqual(session.outcome.status, "error" if process_fault or (release_fault and not mode)
                              else ("completed", "cancelled", "revoked")[mode])
+
+
+class Bilingual(Fake):
+    def capabilities(self):
+        yes = voice.CapabilityDetail("available")
+        return voice.ProviderCapabilities("bilingual", {key: yes for key in ("en", "zh", "zh-en")}, yes, yes)
+
+    def set_hotwords(self, words):
+        if self.start_calls:
+            raise RuntimeError("too late")
+        self.words = list(words)
+
+    def partial_hyp(self):
+        return SimpleNamespace(hypstr="请打开 Open Voice" if len(self.data) < 640 else "请打开 Open Local Voice")
+
+    def hyp_timestamps(self):
+        return {"startMs": 0, "endMs": len(self.data) // 32}
+
+
+class CapabilityTests(unittest.TestCase):
+    def test_default_never_advertises_chinese(self):
+        class Decoder(Bilingual):
+            __module__ = "pocketsphinx._pocketsphinx"
+
+        class Overclaim(Bilingual):
+            def capabilities(self):
+                return {**super().capabilities().to_dict(), "provider": "pocketsphinx-en-us"}
+
+        for recognizer in (None, Decoder(), Overclaim()):
+            caps = voice.probe_capabilities(recognizer)
+            self.assertEqual(caps.provider, "pocketsphinx-en-us")
+            for lang in ("en", "en-US"):
+                self.assertTrue(caps.supports_language(lang))
+            for lang in ("zh", "zh-CN", "zh-en"):
+                self.assertEqual(caps.languages[lang].status, "unavailable")
+                self.assertTrue(caps.languages[lang].reason)
+            self.assertFalse(caps.supports_hotwords())
+            self.assertFalse(caps.supports_timestamps())
+
+    def test_legacy_and_dynamic_methods_do_not_opt_in(self):
+        touched = []
+
+        class Dynamic(Fake):
+            def __getattr__(self, name):
+                touched.append(name)
+                raise AttributeError(name)
+
+        class Properties(Fake):
+            @property
+            def capabilities(self):
+                touched.append("property")
+                raise ValueError("unrelated")
+
+            set_hotwords = hyp_timestamps = partial_hyp = capabilities
+
+        mock = Mock()
+        mock.hyp.return_value = SimpleNamespace(hypstr="hello")
+        for engine in (Fake(), mock, Dynamic(), Properties()):
+            caps = voice.probe_capabilities(engine)
+            self.assertEqual(tuple(caps.languages), ("en", "en-US", "zh", "zh-CN", "zh-en"))
+            for detail in (*caps.languages.values(), caps.hotwords, caps.timestamps,
+                           voice.apply_hotwords(engine, ["name"])):
+                self.assertEqual(detail.status, "unavailable")
+                self.assertTrue(detail.reason)
+            session = DecodeSession(engine, hotwords=["name"], on_event=lambda event: None)
+            session.feed(b"ab")
+            self.assertEqual(session.finish(), "hello")
+        self.assertEqual(touched, [])
+        for name in ("capabilities", "set_hotwords", "partial_hyp", "hyp_timestamps"):
+            getattr(mock, name).assert_not_called()
+
+    def test_capability_reasons_and_unsupported_hotwords(self):
+        engine = Fake()
+        engine.set_hotwords = Mock()
+        self.assertEqual(voice.apply_hotwords(engine, ["bias"]).status, "available")
+        engine.capabilities = lambda: {
+            "languages": {"en": {"status": "available", "reason": "model installed"}},
+            "hotwords": {"status": "unavailable", "reason": "no biasing"},
+            "timestamps": {"status": "unavailable", "reason": ""},
+        }
+        caps = voice.probe_capabilities(engine)
+        self.assertEqual(caps.languages["en"].reason, "model installed")
+        self.assertTrue(caps.timestamps.reason)
+        self.assertEqual(voice.apply_hotwords(engine, ["other"]).reason, "no biasing")
+        engine.set_hotwords.assert_called_once_with(["bias"])
+
+    def test_explicit_capabilities_and_optional_hooks(self):
+        engine = Bilingual()
+        caps = voice.probe_capabilities(engine, languages=["zh-en", "fr"])
+        self.assertTrue(caps.supports_language("zh-en"))
+        self.assertFalse(caps.supports_language("fr"))
+        self.assertTrue(caps.languages["fr"].reason)
+        self.assertTrue(caps.supports_hotwords())
+        self.assertTrue(caps.supports_timestamps())
+        self.assertEqual(caps.to_dict()["hotwords"], {"status": "available"})
+        engine.capabilities = lambda: caps.to_dict()
+        self.assertTrue(voice.probe_capabilities(engine).supports_language("zh-en"))
+        self.assertEqual(voice.apply_hotwords(engine, ["name"]).status, "available")
+        self.assertEqual(engine.words, ["name"])
+        engine.set_hotwords = Mock(side_effect=RuntimeError("unsupported"))
+        self.assertEqual(voice.apply_hotwords(engine, ["name"]).status, "unavailable")
+        engine.capabilities = Mock(side_effect=RuntimeError("broken"))
+        self.assertFalse(voice.probe_capabilities(engine).supports_hotwords())
+
+
+class VoiceEventTests(unittest.TestCase):
+    def test_code_switch_split_samples_revision_and_stop(self):
+        engine = Bilingual(hyp_text="请打开 Open Local Voice v2")
+        events = []
+        session = DecodeSession(engine, recording_id="r", segment_id="s", detected_language="zh-en",
+                                on_event=events.append, hotwords=["Open Local Voice"])
+        self.assertEqual(engine.words, ["Open Local Voice"])
+        self.assertEqual(events, [{"type": "ready", "recordingId": "r"}])
+        audio = bytes(range(256)) * 3
+        for chunk in (audio[:1], audio[1:319], audio[319:321], audio[321:640]):
+            session.feed(chunk)
+            session.drain()
+        self.assertEqual([e["text"] for e in events[1:]], ["请打开 Open Voice", "请打开 Open Local Voice"])
+        session.feed(audio[640:])
+        outcome = session.stop()
+        self.assertEqual((outcome.status, outcome.text), ("completed", engine.hyp_text))
+        self.assertEqual(session.finish(), outcome.text)
+        self.assertEqual(session.stop(), outcome)
+        self.assertEqual(engine.data, audio)
+        self.assertEqual(engine.end_calls, 1)
+        self.assertEqual([(e["revision"], e["isFinal"]) for e in events[1:-1]], [(1, False), (2, False), (3, True)])
+        final = events[-2]
+        self.assertEqual(final, {"type": "transcript", "segmentId": "s", "recordingId": "r", "revision": 3,
+                                 "detectedLanguage": "zh-en", "isFinal": True, "text": engine.hyp_text,
+                                 "timestamps": {"startMs": 0, "endMs": 24}})
+        self.assertEqual(events[-1], {"type": "end", "recordingId": "r"})
+        replay = voice.replay_voice_stream_events([
+            *events[:3], dict(final, revision=1), dict(final, recordingId="old"), final,
+            dict(final, text="duplicate", revision=4), events[-1], final,
+        ], recording_id="r")
+        self.assertEqual(replay["confirmedText"], engine.hyp_text)
+        self.assertEqual(replay["acceptedEvents"], 5)
+        self.assertEqual(replay["rejectedCounts"], {"stale-or-duplicate": 2, "terminal": 1, "invalid": 0,
+                                                    "recording-mismatch": 1, "segment-limit": 0, "backpressure": 0})
+
+    def test_no_extra_hypothesis_calls_when_disabled(self):
+        for opts in ({}, {"emit_interim": False, "on_event": Mock()}):
+            engine = Fake()
+            engine.hyp = Mock(wraps=engine.hyp)
+            session = DecodeSession(engine, **opts)
+            session.feed(b"ab")
+            session.drain()
+            engine.hyp.assert_not_called()
+            self.assertEqual(session.finish(), "hello")
+            engine.hyp.assert_called_once_with()
+
+    def test_empty_final_closes_interim_only(self):
+        for interim in (True, False):
+            events = []
+            engine = Fake()
+            session = DecodeSession(engine, on_event=events.append, emit_interim=interim)
+            session.feed(b"ab")
+            session.drain()
+            engine.hyp_text = ""
+            session.stop()
+            if interim:
+                self.assertEqual(events[-2], {"type": "transcript", "segmentId": "seg-0", "revision": 2,
+                                               "text": "", "isFinal": True})
+            else:
+                self.assertEqual(events, [{"type": "ready"}, {"type": "end"}])
+
+    def test_reentrant_cancellation_on_interim(self):
+        for action, code in (("abort", "aborted"), ("cancel", "aborted"), ("revoke", "permission-denied")):
+            events = []
+            release = Mock()
+
+            def accept(event):
+                events.append(event)
+                if event["type"] == "transcript":
+                    getattr(session, action)()
+
+            session = DecodeSession(Fake(), on_event=accept, on_release=release)
+            session.feed(b"ab")
+            self.assertEqual(session.finish(), "")
+            self.assertFalse(session.feed(b"cd"))
+            self.assertEqual(session.stop().status, "revoked" if action == "revoke" else "cancelled")
+            self.assertEqual(events[-1], {"type": "error", "code": code})
+            self.assertFalse(any(e.get("isFinal") for e in events))
+            release.assert_called_once_with()
+
+    def test_abort_during_inflight_final(self):
+        for action in ("abort", "cancel", "revoke"):
+            entered, resume = Event(), Event()
+            events = []
+            engine = Fake()
+
+            def final():
+                entered.set()
+                if not resume.wait(3):
+                    raise RuntimeError("no cancellation")
+                return SimpleNamespace(hypstr="late final")
+
+            engine.hyp = final
+            session = DecodeSession(engine, on_event=events.append, emit_interim=False)
+            session.feed(b"ab")
+            worker = Thread(target=session.stop)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                getattr(session, action)()
+            finally:
+                resume.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(session.outcome.text, "")
+            self.assertEqual(session.outcome.status, "revoked" if action == "revoke" else "cancelled")
+            self.assertEqual([e["type"] for e in events], ["ready", "error"])
+            self.assertEqual(engine.end_calls, 1)
+
+    def test_final_callback_can_abort_before_commit(self):
+        events = []
+
+        def accept(event):
+            events.append(event)
+            if event.get("isFinal"):
+                session.abort()
+
+        session = DecodeSession(Fake(), on_event=accept)
+        session.feed(b"ab")
+        outcome = session.stop()
+        self.assertEqual((outcome.status, outcome.reason, outcome.text), ("cancelled", "aborted", ""))
+        self.assertEqual(events[-1], {"type": "error", "code": "aborted"})
+        self.assertEqual(voice.replay_voice_stream_events(events)["confirmedSegments"], [])
+
+    def test_invalid_timestamps_do_not_hide_a_valid_transcript(self):
+        events = []
+        engine = Fake()
+        engine.hyp_timestamps = Mock(side_effect=[{"startMs": -1, "endMs": 5}, RuntimeError("metadata")])
+        session = DecodeSession(engine, on_event=events.append)
+        session.feed(b"ab")
+        self.assertEqual(session.finish(), "hello")
+        self.assertEqual(len(events), 4)
+        self.assertTrue(all("timestamps" not in event for event in events))
+
+    def test_failure_drops_final_and_reports_unknown(self):
+        for engine, audio in ((Fake(), b"a"), (Fake(fail_hyp=RuntimeError("decoder")), b"ab")):
+            events = []
+            session = DecodeSession(engine, on_event=events.append)
+            session.feed(audio)
+            with self.assertRaises((InvalidAudioError, RuntimeError)):
+                session.stop()
+            self.assertEqual(events, [{"type": "ready"}, {"type": "error", "code": "unknown"}])
+
+
+class WireTests(unittest.TestCase):
+    def setUp(self):
+        self.event = {"type": "transcript", "segmentId": "s", "revision": 1, "text": "中文", "isFinal": False}
+        self.word = {"word": "中", "startMs": 2, "endMs": 3}
+        self.times = {"startMs": 0, "endMs": 3, "words": [self.word]}
+
+    def test_wire_and_utf8_limits(self):
+        raw = json.dumps(self.event, ensure_ascii=False)
+        raw += " " * (65536 - len(raw.encode()))
+        self.assertEqual(voice.parse_voice_stream_event(raw), self.event)
+        for invalid in (raw + " ", self.event, "{", "null", '{"type":"ready","x":NaN}', "[" * 4000):
+            self.assertIsNone(voice.parse_voice_stream_event(invalid))
+        for key, limit in (("recordingId", 128), ("segmentId", 128), ("detectedLanguage", 64), ("text", 32768)):
+            value = "🚀" * (limit // 4)
+            expected = {**self.event, key: value}
+            self.assertEqual(voice.validate_voice_stream_event(dict(expected, junk=1)), expected)
+            self.assertIsNone(voice.validate_voice_stream_event({**self.event, key: value + "x"}))
+        for change in (dict(recordingId=""), dict(segmentId=""), dict(revision=True), dict(revision=2**53),
+                       dict(revision=-1), dict(revision=1.5), dict(isFinal=1), dict(detectedLanguage=None),
+                       dict(type="error", code="bogus")):
+            self.assertIsNone(voice.validate_voice_stream_event({**self.event, **change}))
+
+    def test_timestamp_snapshot_and_validation(self):
+        raw = dict(self.event, timestamps=dict(self.times, junk=1, words=[dict(self.word, extra=True)]))
+        result = voice.validate_voice_stream_event(raw)
+        raw["timestamps"]["words"][0]["word"] = "changed"
+        self.assertEqual(result, dict(self.event, timestamps=self.times))
+        valid = dict(self.event, timestamps=dict(self.times, words=[self.word] * 2048))
+        self.assertEqual(voice.validate_voice_stream_event(valid), valid)
+        bad_words = [[dict(self.word, word="")], [dict(self.word, word="🚀" * 65)],
+                     [dict(self.word, startMs=4)], [self.word] * 2049]
+        for times in (None, {}, {"startMs": 1, "endMs": 0}, dict(self.times, startMs=False),
+                      dict(self.times, endMs=2**53), dict(self.times, words=None),
+                      *(dict(self.times, words=words) for words in bad_words)):
+            self.assertIsNone(voice.validate_voice_stream_event(dict(self.event, timestamps=times)))
+
+    def test_reducer_limits_and_final_lock(self):
+        for limit in (True, 0, -1, 2**53):
+            with self.assertRaises(ValueError):
+                voice.VoiceStreamTranscriptReducer(max_segments=limit)
+        reduce = voice.VoiceStreamTranscriptReducer(recording_id="r", max_segments=1, on_overflow="throw")
+        self.assertIsNone(reduce(self.event))
+        event = dict(self.event, recordingId="r", timestamps=self.times)
+        self.assertEqual(reduce(event), {"text": "中文", "isFinal": False, "recordingId": "r", "timestamps": self.times})
+        self.assertIsNone(reduce(dict(event, revision=0)))
+        self.assertTrue(reduce(dict(event, revision=2, isFinal=True))["isFinal"])
+        self.assertIsNone(reduce(dict(event, revision=3)))
+        with self.assertRaisesRegex(ValueError, "Too many"):
+            reduce(dict(event, segmentId="more"))
+
+    def test_replay_commits_only_at_end(self):
+        final = dict(self.event, revision=2, isFinal=True)
+        other = dict(final, segmentId="t", text="English")
+        events = [{"type": "ready"}, json.dumps(self.event), final, other]
+        self.assertEqual(voice.replay_voice_stream_events(events)["confirmedText"], "")
+        result = voice.replay_voice_stream_events([*events, {"type": "end"}])
+        self.assertEqual(result["confirmedText"], "中文 English")
+        self.assertEqual(result["interimHistory"], [self.event])
+        self.assertEqual(result["acceptedEvents"], 5)
+        self.assertEqual(result["status"], "end")
+        self.assertEqual(result["confirmedSegments"][0], {"segmentId": "s", "revision": 2, "text": "中文"})
+        self.assertNotIn("recordingId", result)
+        for error in ("aborted", "permission-denied", "unknown"):
+            result = voice.replay_voice_stream_events([*events, {"type": "error", "code": error}, final])
+            self.assertEqual(result["confirmedSegments"], [])
+            self.assertEqual(result["confirmedText"], "")
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["rejectedCounts"]["terminal"], 1)
+        result = voice.replay_voice_stream_events([*events, {"type": "end"}], abort_after_event_index=2)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["confirmedSegments"], [])
+        self.assertEqual(result["rejectedCounts"]["terminal"], 2)
 
 
 if __name__ == "__main__":

@@ -6,11 +6,24 @@ export type VoiceErrorCode =
   | "aborted"
   | "unknown"
 
+export type VoiceWordTimestamp = {
+  word: string
+  startMs: number
+  endMs: number
+}
+
+export type VoiceTranscriptTimestamps = {
+  startMs: number
+  endMs: number
+  words?: VoiceWordTimestamp[]
+}
+
 export type VoiceTranscript = {
   text: string
   isFinal: boolean
   detectedLanguage?: string
   recordingId?: string
+  timestamps?: VoiceTranscriptTimestamps
 }
 
 export type VoiceStreamEvent =
@@ -25,6 +38,7 @@ export type VoiceStreamEvent =
       isFinal: boolean
       detectedLanguage?: string
       recordingId?: string
+      timestamps?: VoiceTranscriptTimestamps
     }
 
 export type VoiceTranscriptEvent = Extract<VoiceStreamEvent, { type: "transcript" }>
@@ -88,8 +102,11 @@ export const VOICE_STREAM_MAX_TEXT_BYTES = 32_768
 export const VOICE_STREAM_MAX_SEGMENT_ID_LENGTH = 128
 export const VOICE_STREAM_MAX_RECORDING_ID_LENGTH = 128
 export const VOICE_STREAM_MAX_LANGUAGE_LENGTH = 64
+export const VOICE_STREAM_MAX_TIMESTAMP_WORDS = 2048
 export const DEFAULT_MAX_SEGMENTS = 4096
 export const DEFAULT_MAX_BUFFERED_EVENTS = 256
+
+const VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES = 256
 
 const VOICE_ERROR_CODES: readonly VoiceErrorCode[] = [
   "permission-denied",
@@ -130,17 +147,61 @@ function field(raw: object, key: string): unknown {
   return descriptor.value
 }
 
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function validateTimestamps(raw: unknown): VoiceTranscriptTimestamps | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const startMs = field(raw, "startMs")
+  const endMs = field(raw, "endMs")
+  const rawWords = field(raw, "words")
+  if (!isNonNegativeSafeInteger(startMs) || !isNonNegativeSafeInteger(endMs) || endMs < startMs) return null
+  const normalizedStart = startMs + 0
+  const normalizedEnd = endMs + 0
+  if (rawWords === undefined) return { startMs: normalizedStart, endMs: normalizedEnd }
+  if (!Array.isArray(rawWords) || rawWords.length > VOICE_STREAM_MAX_TIMESTAMP_WORDS) return null
+  const words = new Array<VoiceWordTimestamp>(rawWords.length)
+  for (let i = 0; i < rawWords.length; i++) {
+    const item = field(rawWords, String(i))
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null
+    const word = field(item, "word")
+    const wStart = field(item, "startMs")
+    const wEnd = field(item, "endMs")
+    if (
+      typeof word !== "string" || !word || !fits(word, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
+      !isNonNegativeSafeInteger(wStart) || !isNonNegativeSafeInteger(wEnd) || wEnd < wStart
+    ) return null
+    words[i] = { word, startMs: wStart + 0, endMs: wEnd + 0 }
+  }
+  return { startMs: normalizedStart, endMs: normalizedEnd, words }
+}
+
+function cloneTimestamps(timestamps: VoiceTranscriptTimestamps): VoiceTranscriptTimestamps {
+  if (timestamps.words === undefined) {
+    return { startMs: timestamps.startMs, endMs: timestamps.endMs }
+  }
+  const words = new Array<VoiceWordTimestamp>(timestamps.words.length)
+  for (let i = 0; i < timestamps.words.length; i++) {
+    const item = timestamps.words[i]!
+    words[i] = { word: item.word, startMs: item.startMs, endMs: item.endMs }
+  }
+  return { startMs: timestamps.startMs, endMs: timestamps.endMs, words }
+}
+
 function validateVoiceStreamEventObject(raw: unknown): VoiceStreamEvent | null {
   try {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
     const type = field(raw, "type")
     const recordingId = field(raw, "recordingId")
     if (recordingId !== undefined && !isId(recordingId)) return null
-    const tag = recordingId !== undefined ? { recordingId } : {}
-    if (type === "ready" || type === "end") return { type, ...tag }
+    if (type === "ready" || type === "end") {
+      return recordingId !== undefined ? { type, recordingId } : { type }
+    }
     if (type === "error") {
       const code = field(raw, "code") as VoiceErrorCode
-      return VOICE_ERROR_CODES.includes(code) ? { type, code, ...tag } : null
+      if (!VOICE_ERROR_CODES.includes(code)) return null
+      return recordingId !== undefined ? { type, code, recordingId } : { type, code }
     }
     if (type !== "transcript") return null
     const segmentId = field(raw, "segmentId")
@@ -148,6 +209,7 @@ function validateVoiceStreamEventObject(raw: unknown): VoiceStreamEvent | null {
     const text = field(raw, "text")
     const isFinal = field(raw, "isFinal")
     const detectedLanguage = field(raw, "detectedLanguage")
+    const rawTimestamps = field(raw, "timestamps")
     if (
       typeof segmentId !== "string" || !segmentId || !fits(segmentId, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) ||
       typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
@@ -156,26 +218,79 @@ function validateVoiceStreamEventObject(raw: unknown): VoiceStreamEvent | null {
       (detectedLanguage !== undefined &&
         (typeof detectedLanguage !== "string" || !fits(detectedLanguage, VOICE_STREAM_MAX_LANGUAGE_LENGTH)))
     ) return null
-    return {
-      type, segmentId, revision, text, isFinal,
-      ...(detectedLanguage !== undefined ? { detectedLanguage } : {}), ...tag,
+    if (rawTimestamps === undefined) {
+      if (detectedLanguage === undefined && recordingId === undefined) {
+        return { type, segmentId, revision, text, isFinal }
+      }
+      const event: VoiceTranscriptEvent = { type, segmentId, revision, text, isFinal }
+      if (detectedLanguage !== undefined) event.detectedLanguage = detectedLanguage
+      if (recordingId !== undefined) event.recordingId = recordingId
+      return event
     }
+    const timestamps = validateTimestamps(rawTimestamps)
+    if (!timestamps) return null
+    const event: VoiceTranscriptEvent = { type, segmentId, revision, text, isFinal, timestamps }
+    if (detectedLanguage !== undefined) event.detectedLanguage = detectedLanguage
+    if (recordingId !== undefined) event.recordingId = recordingId
+    return event
   } catch {
     // Revoked proxies and descriptor traps can throw, even from Array.isArray.
     return null
   }
 }
 
+function cloneTranscriptEvent(event: VoiceTranscriptEvent): VoiceTranscriptEvent {
+  if (
+    event.detectedLanguage === undefined &&
+    event.recordingId === undefined &&
+    event.timestamps === undefined
+  ) {
+    return {
+      type: event.type,
+      segmentId: event.segmentId,
+      revision: event.revision,
+      text: event.text,
+      isFinal: event.isFinal,
+    }
+  }
+  const copy: VoiceTranscriptEvent = {
+    type: event.type,
+    segmentId: event.segmentId,
+    revision: event.revision,
+    text: event.text,
+    isFinal: event.isFinal,
+  }
+  if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
+    copy.detectedLanguage = event.detectedLanguage
+  }
+  if (event.recordingId !== undefined && Object.hasOwn(event, "recordingId")) {
+    copy.recordingId = event.recordingId
+  }
+  if (event.timestamps !== undefined && Object.hasOwn(event, "timestamps")) {
+    copy.timestamps = cloneTimestamps(event.timestamps)
+  }
+  return copy
+}
+
 function tagOf(event: VoiceStreamEvent): string | undefined {
-  return Object.hasOwn(event, "recordingId") ? event.recordingId : undefined
+  return event.recordingId !== undefined && Object.hasOwn(event, "recordingId") ? event.recordingId : undefined
 }
 
 function buildTranscript(event: VoiceTranscriptEvent): VoiceTranscript {
-  return {
-    text: event.text, isFinal: event.isFinal,
-    ...(Object.hasOwn(event, "detectedLanguage") ? { detectedLanguage: event.detectedLanguage } : {}),
-    ...(Object.hasOwn(event, "recordingId") ? { recordingId: event.recordingId } : {}),
+  const transcript: VoiceTranscript = {
+    text: event.text,
+    isFinal: event.isFinal,
   }
+  if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
+    transcript.detectedLanguage = event.detectedLanguage
+  }
+  if (event.recordingId !== undefined && Object.hasOwn(event, "recordingId")) {
+    transcript.recordingId = event.recordingId
+  }
+  if (event.timestamps !== undefined && Object.hasOwn(event, "timestamps")) {
+    transcript.timestamps = cloneTimestamps(event.timestamps)
+  }
+  return transcript
 }
 
 export function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null {
@@ -367,7 +482,7 @@ function makeSession(options: VoiceSessionOptions, unregister?: () => void): Buf
         queue.push(event)
         acceptedEvents++
         peakBufferedEvents = Math.max(peakBufferedEvents, queue.size)
-        return { status: "accepted", event: { ...event }, transcript: buildTranscript(event) }
+        return { status: "accepted", event: cloneTranscriptEvent(event), transcript: buildTranscript(event) }
       }
       acceptedEvents++
       const tag = id !== undefined ? { recordingId: id } : {}
@@ -420,18 +535,25 @@ export function createRecordingRouter(options: RecordingRouterOptions = {}) {
       if (!isId(recordingId)) throw new RangeError("Invalid recordingId")
       if (sessions.has(recordingId)) throw new Error("Recording already active")
       if (sessions.size >= maxRecordings) throw new RangeError("Too many active recordings")
-      const session = makeSession({
-        recordingId, maxSegments: segments ?? maxSegments, maxBufferedEvents: capacity ?? maxBufferedEvents,
-        onReleaseDevice: onReleaseDevice && ((event) => {
-          try {
-            onReleaseDevice(event)
-          } catch (error) {
-            releaseFailures++
-            throw error
-          }
-        }),
-        onTerminal,
-      }, () => {
+      const sessionOptions: VoiceSessionOptions = {
+        recordingId,
+        maxSegments: segments ?? maxSegments,
+        maxBufferedEvents: capacity ?? maxBufferedEvents,
+        ...(onReleaseDevice !== undefined
+          ? {
+              onReleaseDevice: (event: VoiceSessionTerminalEvent) => {
+                try {
+                  onReleaseDevice(event)
+                } catch (error) {
+                  releaseFailures++
+                  throw error
+                }
+              },
+            }
+          : {}),
+        ...(onTerminal !== undefined ? { onTerminal } : {}),
+      }
+      const session = makeSession(sessionOptions, () => {
         sessions.delete(recordingId)
         terminated++
       })
@@ -670,5 +792,534 @@ export function createLongAudioSession({
       }
       return state()
     },
+  }
+}
+
+export type VoiceCapabilityStatus = "available" | "unavailable"
+
+export type VoiceCapabilityDetail = {
+  readonly status: VoiceCapabilityStatus
+  readonly reason?: string
+}
+
+export type VoiceProviderCapabilities = {
+  readonly provider: string
+  readonly languages: Readonly<Record<string, VoiceCapabilityDetail>>
+  readonly hotwords: VoiceCapabilityDetail
+  readonly timestamps: VoiceCapabilityDetail
+}
+
+type VoiceProviderCapabilityInput = boolean | VoiceCapabilityDetail
+
+type VoiceProviderCapabilitySource = {
+  provider?: string
+  name?: string
+  languages?: readonly string[] | Readonly<Record<string, VoiceProviderCapabilityInput>>
+  hotwords?: VoiceProviderCapabilityInput
+  timestamps?: VoiceProviderCapabilityInput
+}
+
+export type VoiceProviderDescriptor = VoiceProviderCapabilitySource & {
+  capabilities?: (() => unknown) | VoiceProviderCapabilitySource
+}
+
+export const DEFAULT_CAPABILITY_LANGUAGES = Object.freeze([
+  "en",
+  "en-US",
+  "zh",
+  "zh-CN",
+  "zh-en",
+] as const)
+
+export const DEFAULT_POCKETSPHINX_CAPABILITIES: VoiceProviderCapabilities = Object.freeze({
+  provider: "pocketsphinx-en-us",
+  languages: Object.freeze({
+    en: Object.freeze({ status: "available" as const }),
+    "en-US": Object.freeze({ status: "available" as const }),
+    zh: Object.freeze({
+      status: "unavailable" as const,
+      reason: "Default PocketSphinx en-US model does not support Mandarin (zh).",
+    }),
+    "zh-CN": Object.freeze({
+      status: "unavailable" as const,
+      reason: "Default PocketSphinx en-US model does not support Mandarin (zh-CN).",
+    }),
+    "zh-en": Object.freeze({
+      status: "unavailable" as const,
+      reason: "Default PocketSphinx en-US model does not support Chinese-English code-switching (zh-en).",
+    }),
+  }),
+  hotwords: Object.freeze({
+    status: "unavailable" as const,
+    reason: "Default PocketSphinx clip decoder does not support hotword biasing.",
+  }),
+  timestamps: Object.freeze({
+    status: "unavailable" as const,
+    reason: "Default PocketSphinx clip decoder does not emit segment or word timestamps.",
+  }),
+})
+
+function safeField(raw: unknown, key: string): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  try {
+    return field(raw, key)
+  } catch {
+    return undefined
+  }
+}
+
+function isDefaultPocketSphinxProvider(name: string): boolean {
+  const lower = name.trim().toLowerCase()
+  return lower === "pocketsphinx-en-us" || lower === "pocketsphinx"
+}
+
+function isChineseLanguageTag(language: string): boolean {
+  const lower = language.trim().toLowerCase()
+  return (
+    lower === "zh" ||
+    lower.startsWith("zh-") ||
+    lower.startsWith("zh_") ||
+    lower.includes("-zh") ||
+    lower.includes("_zh")
+  )
+}
+
+function cloneCapabilityDetail(detail: VoiceCapabilityDetail): VoiceCapabilityDetail {
+  return detail.reason !== undefined
+    ? { status: detail.status, reason: detail.reason }
+    : { status: detail.status }
+}
+
+function normalizeCapabilityDetail(raw: unknown, unavailableReason: string): VoiceCapabilityDetail {
+  if (raw === true) return { status: "available" }
+  if (raw === false) return { status: "unavailable", reason: unavailableReason }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const status = safeField(raw, "status")
+    const reason = safeField(raw, "reason")
+    const cleanReason = typeof reason === "string" && reason.trim().length > 0 ? reason.trim() : undefined
+    if (status === "available") {
+      return cleanReason !== undefined ? { status: "available", reason: cleanReason } : { status: "available" }
+    }
+    if (status === "unavailable") {
+      return { status: "unavailable", reason: cleanReason ?? unavailableReason }
+    }
+  }
+  return { status: "unavailable", reason: unavailableReason }
+}
+
+function defaultPocketSphinxLanguageDetail(language: string): VoiceCapabilityDetail {
+  if (language === "en" || language === "en-US") return { status: "available" }
+  if (language === "zh") return cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.languages["zh"]!)
+  if (language === "zh-CN") return cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.languages["zh-CN"]!)
+  if (language === "zh-en") return cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.languages["zh-en"]!)
+  return {
+    status: "unavailable",
+    reason: `Default PocketSphinx en-US model does not support ${language}.`,
+  }
+}
+
+function extractRequestedLanguages(
+  options?: readonly string[] | { readonly languages?: readonly string[] },
+): readonly string[] {
+  const list = Array.isArray(options)
+    ? options
+    : options && typeof options === "object" && "languages" in options && Array.isArray(options.languages)
+      ? options.languages
+      : DEFAULT_CAPABILITY_LANGUAGES
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const item of list) {
+    if (typeof item !== "string") continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    unique.push(trimmed)
+  }
+  return unique
+}
+
+function readDeclaredLanguages(rawLanguages: unknown, providerName: string): Map<string, VoiceCapabilityDetail> {
+  const declared = new Map<string, VoiceCapabilityDetail>()
+  if (Array.isArray(rawLanguages)) {
+    for (let i = 0; i < rawLanguages.length; i++) {
+      try {
+        const entry = field(rawLanguages, String(i))
+        if (typeof entry === "string" && entry.trim().length > 0) {
+          declared.set(entry.trim(), { status: "available" })
+        }
+      } catch {
+        // Ignore accessor/proxy traps on array elements.
+      }
+    }
+    return declared
+  }
+  if (rawLanguages && typeof rawLanguages === "object") {
+    try {
+      for (const key of Object.keys(rawLanguages)) {
+        const val = field(rawLanguages, key)
+        declared.set(
+          key,
+          normalizeCapabilityDetail(val, `Language '${key}' is unavailable for provider '${providerName}'.`),
+        )
+      }
+    } catch {
+      // Ignore accessor/proxy traps and fall back to explicit unavailable details.
+    }
+  }
+  return declared
+}
+
+function definePropertySafe<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+}
+
+export function probeVoiceProviderCapabilities(
+  provider?: VoiceProviderDescriptor | string | null,
+  options?: readonly string[] | { readonly languages?: readonly string[] },
+): VoiceProviderCapabilities {
+  const requestedLanguages = extractRequestedLanguages(options)
+
+  if (provider === null || provider === undefined) {
+    const languages: Record<string, VoiceCapabilityDetail> = {}
+    for (const lang of requestedLanguages) {
+      definePropertySafe(languages, lang, defaultPocketSphinxLanguageDetail(lang))
+    }
+    return {
+      provider: DEFAULT_POCKETSPHINX_CAPABILITIES.provider,
+      languages,
+      hotwords: cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords),
+      timestamps: cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps),
+    }
+  }
+
+  if (typeof provider === "string") {
+    const trimmed = provider.trim()
+    if (isDefaultPocketSphinxProvider(trimmed)) {
+      return probeVoiceProviderCapabilities(null, requestedLanguages)
+    }
+    const providerName = trimmed || "unknown"
+    const languages: Record<string, VoiceCapabilityDetail> = {}
+    for (const lang of requestedLanguages) {
+      definePropertySafe(languages, lang, {
+        status: "unavailable",
+        reason: `Provider '${providerName}' did not declare support for language '${lang}'.`,
+      })
+    }
+    return {
+      provider: providerName,
+      languages,
+      hotwords: { status: "unavailable", reason: `Provider '${providerName}' did not declare hotwords support.` },
+      timestamps: { status: "unavailable", reason: `Provider '${providerName}' did not declare timestamps support.` },
+    }
+  }
+
+  if (typeof provider !== "object" || Array.isArray(provider)) {
+    const languages: Record<string, VoiceCapabilityDetail> = {}
+    for (const lang of requestedLanguages) {
+      definePropertySafe(languages, lang, {
+        status: "unavailable",
+        reason: `Provider 'unknown' did not declare support for language '${lang}'.`,
+      })
+    }
+    return {
+      provider: "unknown",
+      languages,
+      hotwords: { status: "unavailable", reason: "Provider 'unknown' did not declare hotwords support." },
+      timestamps: { status: "unavailable", reason: "Provider 'unknown' did not declare timestamps support." },
+    }
+  }
+
+  const rawCapabilities = safeField(provider, "capabilities")
+  let capSource: unknown = provider
+  let capabilitiesFailed = false
+  if (typeof rawCapabilities === "function") {
+    try {
+      const result = rawCapabilities.call(provider)
+      if (result && typeof result === "object" && !Array.isArray(result)) {
+        capSource = result
+      } else {
+        capSource = {}
+      }
+    } catch {
+      capabilitiesFailed = true
+      capSource = {}
+    }
+  } else if (rawCapabilities && typeof rawCapabilities === "object" && !Array.isArray(rawCapabilities)) {
+    capSource = rawCapabilities
+  }
+
+  const candidateNames = [
+    safeField(capSource, "provider"),
+    safeField(provider, "provider"),
+    safeField(capSource, "name"),
+    safeField(provider, "name"),
+  ].filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+
+  const isPocketSphinx = candidateNames.some(isDefaultPocketSphinxProvider)
+  const providerName = isPocketSphinx
+    ? DEFAULT_POCKETSPHINX_CAPABILITIES.provider
+    : (candidateNames[0]?.trim() ?? "unknown")
+
+  const rawLanguages = capabilitiesFailed
+    ? undefined
+    : (safeField(capSource, "languages") ?? (capSource !== provider ? safeField(provider, "languages") : undefined))
+  const declaredLanguages = readDeclaredLanguages(rawLanguages, providerName)
+
+  const languages: Record<string, VoiceCapabilityDetail> = {}
+  for (const lang of requestedLanguages) {
+    if (isPocketSphinx) {
+      if (isChineseLanguageTag(lang)) {
+        definePropertySafe(languages, lang, defaultPocketSphinxLanguageDetail(lang))
+      } else if (lang === "en" || lang === "en-US") {
+        const declared = declaredLanguages.get(lang)
+        definePropertySafe(
+          languages,
+          lang,
+          declared && declared.status === "unavailable" ? declared : { status: "available" },
+        )
+      } else {
+        definePropertySafe(languages, lang, defaultPocketSphinxLanguageDetail(lang))
+      }
+    } else {
+      const declared = declaredLanguages.get(lang)
+      definePropertySafe(
+        languages,
+        lang,
+        declared ?? {
+          status: "unavailable",
+          reason: `Provider '${providerName}' did not declare support for language '${lang}'.`,
+        },
+      )
+    }
+  }
+
+  const rawHotwords = capabilitiesFailed
+    ? undefined
+    : (safeField(capSource, "hotwords") ?? (capSource !== provider ? safeField(provider, "hotwords") : undefined))
+  const rawTimestamps = capabilitiesFailed
+    ? undefined
+    : (safeField(capSource, "timestamps") ?? (capSource !== provider ? safeField(provider, "timestamps") : undefined))
+
+  const hotwords =
+    rawHotwords === undefined && isPocketSphinx
+      ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords)
+      : normalizeCapabilityDetail(
+          rawHotwords,
+          `Provider '${providerName}' did not declare hotwords support.`,
+        )
+  const timestamps =
+    rawTimestamps === undefined && isPocketSphinx
+      ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps)
+      : normalizeCapabilityDetail(
+          rawTimestamps,
+          `Provider '${providerName}' did not declare timestamps support.`,
+        )
+
+  return { provider: providerName, languages, hotwords, timestamps }
+}
+
+export type VoiceConfirmedSegment = {
+  segmentId: string
+  revision: number
+  text: string
+  detectedLanguage?: string
+  recordingId?: string
+  timestamps?: VoiceTranscriptTimestamps
+}
+
+export type VoiceStreamReplayOptions = {
+  recordingId?: string
+  maxSegments?: number
+  abortAfterEventIndex?: number
+}
+
+export type VoiceStreamReplayResult = {
+  recordingId?: string
+  status: VoiceSessionStatus
+  acceptedEvents: number
+  interimHistory: VoiceTranscriptEvent[]
+  confirmedSegments: VoiceConfirmedSegment[]
+  confirmedText: string
+  rejectedCounts: VoiceSessionStats["rejections"]
+}
+
+export type HeadlessTranscriptConsumer = {
+  push(rawOrEvent: unknown): VoiceSessionPushResult
+  stop(): VoiceSessionTerminalEvent
+  abort(reason?: string): VoiceSessionTerminalEvent
+  revoke(reason?: string): VoiceSessionTerminalEvent
+  interimText(): string
+  confirmedText(): string
+  confirmedSegments(): VoiceConfirmedSegment[]
+  state(): VoiceSessionState
+  stats(): VoiceSessionStats
+}
+
+function toConfirmedSegment(event: VoiceTranscriptEvent): VoiceConfirmedSegment {
+  const segment: VoiceConfirmedSegment = {
+    segmentId: event.segmentId,
+    revision: event.revision,
+    text: event.text,
+  }
+  if (event.detectedLanguage !== undefined && Object.hasOwn(event, "detectedLanguage")) {
+    segment.detectedLanguage = event.detectedLanguage
+  }
+  if (event.recordingId !== undefined && Object.hasOwn(event, "recordingId")) {
+    segment.recordingId = event.recordingId
+  }
+  if (event.timestamps !== undefined && Object.hasOwn(event, "timestamps")) {
+    segment.timestamps = cloneTimestamps(event.timestamps)
+  }
+  return segment
+}
+
+function cloneConfirmedSegment(segment: VoiceConfirmedSegment): VoiceConfirmedSegment {
+  const copy: VoiceConfirmedSegment = {
+    segmentId: segment.segmentId,
+    revision: segment.revision,
+    text: segment.text,
+  }
+  if (segment.detectedLanguage !== undefined) copy.detectedLanguage = segment.detectedLanguage
+  if (segment.recordingId !== undefined) copy.recordingId = segment.recordingId
+  if (segment.timestamps !== undefined) copy.timestamps = cloneTimestamps(segment.timestamps)
+  return copy
+}
+
+export function createHeadlessTranscriptConsumer(
+  options: VoiceSessionOptions = {},
+): HeadlessTranscriptConsumer {
+  const recordingId = options.recordingId
+  const userOnTerminal = options.onTerminal
+  const interimBySegment = new Map<string, string>()
+  const pendingFinals: VoiceConfirmedSegment[] = []
+  const confirmed: VoiceConfirmedSegment[] = []
+  let finalized = false
+
+  function finalize(terminalStatus: VoiceSessionTerminalStatus): void {
+    if (finalized) return
+    finalized = true
+    if (terminalStatus === "end") {
+      for (const segment of pendingFinals) confirmed.push(segment)
+    }
+    pendingFinals.length = 0
+    interimBySegment.clear()
+  }
+
+  const sessionOptions: VoiceSessionOptions = {
+    ...(options.recordingId !== undefined ? { recordingId: options.recordingId } : {}),
+    ...(options.maxSegments !== undefined ? { maxSegments: options.maxSegments } : {}),
+    ...(options.maxBufferedEvents !== undefined ? { maxBufferedEvents: options.maxBufferedEvents } : {}),
+    ...(options.onReleaseDevice !== undefined ? { onReleaseDevice: options.onReleaseDevice } : {}),
+    onTerminal: (event) => {
+      finalize(event.status)
+      userOnTerminal?.(event)
+    },
+  }
+
+  const session = createVoiceSession(sessionOptions)
+
+  return {
+    push(rawOrEvent: unknown): VoiceSessionPushResult {
+      const result = session.push(rawOrEvent)
+      if (result.status === "accepted" && result.event.type === "transcript") {
+        const drained = session.drainEvents()
+        for (const ev of drained) {
+          if (ev.isFinal) {
+            interimBySegment.delete(ev.segmentId)
+            pendingFinals.push(toConfirmedSegment(ev))
+          } else {
+            interimBySegment.set(ev.segmentId, ev.text)
+          }
+        }
+      }
+      return result
+    },
+    stop(): VoiceSessionTerminalEvent {
+      const existing = session.state().terminal
+      if (existing !== null) return existing
+      const endEvent: VoiceStreamEvent =
+        recordingId !== undefined ? { type: "end", recordingId } : { type: "end" }
+      session.push(endEvent)
+      return session.state().terminal!
+    },
+    abort(reason = "aborted"): VoiceSessionTerminalEvent {
+      return session.cancel(reason)
+    },
+    revoke(reason?: string): VoiceSessionTerminalEvent {
+      return session.revoke(reason)
+    },
+    interimText(): string {
+      if (interimBySegment.size === 0) return ""
+      return Array.from(interimBySegment.values()).join(" ")
+    },
+    confirmedText(): string {
+      if (confirmed.length === 0) return ""
+      return confirmed.map((segment) => segment.text).join(" ")
+    },
+    confirmedSegments(): VoiceConfirmedSegment[] {
+      return confirmed.map(cloneConfirmedSegment)
+    },
+    state: () => session.state(),
+    stats: () => session.stats(),
+  }
+}
+
+export function replayVoiceStreamEvents(
+  events: Iterable<unknown>,
+  options: VoiceStreamReplayOptions = {},
+): VoiceStreamReplayResult {
+  const { recordingId, maxSegments, abortAfterEventIndex } = options
+  if (abortAfterEventIndex !== undefined && (!Number.isSafeInteger(abortAfterEventIndex) || abortAfterEventIndex < 0)) {
+    throw new RangeError("abortAfterEventIndex must be a non-negative integer")
+  }
+  const sessionOptions: VoiceSessionOptions = {
+    ...(recordingId !== undefined ? { recordingId } : {}),
+    ...(maxSegments !== undefined ? { maxSegments } : {}),
+  }
+  const session = createVoiceSession(sessionOptions)
+  const interimHistory: VoiceTranscriptEvent[] = []
+  const pendingFinals: VoiceConfirmedSegment[] = []
+  const confirmedSegments: VoiceConfirmedSegment[] = []
+
+  let index = 0
+  for (const raw of events) {
+    const result = session.push(raw)
+    if (result.status === "accepted") {
+      if (result.event.type === "transcript") {
+        const drained = session.drainEvents()
+        for (const ev of drained) {
+          if (ev.isFinal) pendingFinals.push(toConfirmedSegment(ev))
+          else interimHistory.push(ev)
+        }
+      } else if (result.event.type === "end") {
+        for (const segment of pendingFinals) confirmedSegments.push(segment)
+        pendingFinals.length = 0
+      } else if (result.event.type === "error") {
+        pendingFinals.length = 0
+      }
+    }
+    if (abortAfterEventIndex !== undefined && index === abortAfterEventIndex) {
+      const terminal = session.cancel("aborted")
+      if (terminal.status === "cancelled") {
+        pendingFinals.length = 0
+      }
+    }
+    index++
+  }
+
+  const stats = session.stats()
+  return {
+    ...(recordingId !== undefined ? { recordingId } : {}),
+    status: stats.status,
+    acceptedEvents: stats.acceptedEvents,
+    interimHistory,
+    confirmedSegments,
+    confirmedText: confirmedSegments.map((segment) => segment.text).join(" "),
+    rejectedCounts: stats.rejections,
   }
 }
