@@ -43,6 +43,7 @@ from .contracts import (
 ONSET = 0.5  # Two frames above this start an utterance, or continue one after silence.
 RELEASE = 0.35  # A frame below this counts as silence.
 IDLE_COMMIT_SECONDS = 30  # Long silence is committed in pieces, so the stored cursor moves.
+FREE_SECONDS = 2.5  # Part of the buffer that waiting silence never fills, so the next chunk always finds room.
 MAX_FINALS = 4  # Finals of one session at the engine host. The others wait here, in order.
 MAX_ATTEMPTS = 2
 MAX_WAITING_GAPS = 1024
@@ -187,6 +188,8 @@ class LiveCore:
         self._endpoint = options.endpoint_ms * per_ms
         # With 0 the final starts at the endpoint: trailing never begins earlier.
         self._speculate = options.speculate_ms * per_ms or self._endpoint
+        self._hold = int((options.max_buffered_s - FREE_SECONDS) * SAMPLE_RATE)  # Always above the length limit.
+        self._idle = min(IDLE_COMMIT_SECONDS * SAMPLE_RATE, self._hold)
         self._frame = frame_samples
         self._now = self._floor = self.confirmed = start.confirmed_sample  # Floor: start of audio without a segment.
         self._assigned = self.commits = start.next_index
@@ -228,7 +231,7 @@ class LiveCore:
                 start = max(self._floor, self._above_from - self._pre_roll)
                 self._silence(start)
                 self._open = _Utterance(start, self._above_from, True, 0)
-            elif not self._above and now - self._floor >= IDLE_COMMIT_SECONDS * SAMPLE_RATE:
+            elif not self._above and now - self._floor >= self._idle:
                 self._silence(now - self._pre_roll)
         elif utterance.final is None:
             if probability < RELEASE:
@@ -248,7 +251,7 @@ class LiveCore:
             if self._above >= 2:
                 self._withdraw(utterance.final, actions)
                 utterance.final, utterance.silence = None, 0
-            elif utterance.silence >= self._endpoint:
+            elif utterance.silence >= self._endpoint or now - utterance.start >= self._hold:
                 self._close(actions)
         while (
             self._open is not None

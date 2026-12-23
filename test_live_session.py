@@ -265,6 +265,25 @@ class FeedTests(SessionCase):
         waiter.join(WAIT)
         self.assertEqual((results, session.finish(float("inf")).end_sample), ([True], 96_100))
 
+    def test_silence_never_fills_the_buffer(self):
+        for options in (LiveOptions(max_buffered_s=25), LiveOptions(max_utterance_s=1, max_buffered_s=6, endpoint_ms=10_000)):
+            session, events = self.session(options=options)
+            self.assertTrue(session.feed(tone(16_000, (0, 5)), timeout=WAIT))
+            for _ in range(20):
+                self.assertTrue(session.feed(silence(32_000), timeout=WAIT), session.stats())
+            self.assertEqual((session.finish().state, session.finish().text), ("completed", "5"))
+
+    def test_a_chunk_that_can_never_fit_does_not_wait_for_ever(self):
+        session, _ = self.session()
+        self.assertTrue(session.feed(silence(96_000)))
+        results = []
+        waiter = threading.Thread(target=lambda: results.append(session.feed(silence(96_000), timeout=None)))
+        waiter.start()
+        waiter.join(WAIT)
+        self.assertEqual(results, [False])
+        self.assertTrue(session.feed(silence(32_000), timeout=None))
+        self.assertEqual(session.finish().end_sample, 128_000)
+
     def test_a_known_position_never_shifts_the_audio_by_a_byte(self):
         def heard(*calls):
             host, gate, log = self.gated()

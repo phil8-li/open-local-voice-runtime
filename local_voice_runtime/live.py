@@ -217,8 +217,10 @@ class LiveSession:
         """Copy audio into the buffer and return. False: this chunk was not taken, so nothing changed.
 
         That happens when the buffer is full, the spool cannot write, or the session is over. `timeout` waits
-        for room; None waits until there is room, a problem or the end. `start_sample` is the position of
-        pcm[0] when the source knows it: a jump becomes a named gap, and audio that was already fed is dropped.
+        for room; None waits until there is room, a problem or the end. A chunk of up to 2 s always finds room
+        when the engine keeps up. A longer one may never fit beside the open utterance: then None answers
+        instead of waiting for ever. `start_sample` is the position of pcm[0] when the source knows it: a jump
+        becomes a named gap, and audio that was already fed is dropped.
         """
         self._not_on_pump("feed")
         try:
@@ -288,7 +290,7 @@ class LiveSession:
                     self._placing = True
                     return True
                 left = None if until is None else until - monotonic()
-                if (left is not None and left <= 0) or (left is None and self._stuck()):
+                if (left is not None and left <= 0) or (left is None and (self._stuck() or self._at_rest())):
                     self._placing = self._options.overflow == "gap"
                     return False if self._placing else None
                 self._change.wait(left)
@@ -427,6 +429,12 @@ class LiveSession:
         """Only the host can go on. While on_event has the problem, it can still call resume()."""
         return self._blocked and not self._asking
 
+    def _at_rest(self) -> bool:
+        """Everything is detected, decoded and stored. Without more audio nothing frees room."""
+        return self._idle and self._core is not None and not (
+            self._inbox or self._jobs or self._waiting or self._ready()
+        )
+
     def _mark(self, samples: int, reason: str) -> None:
         marks = self._marks
         last = marks[-1] if marks else None
@@ -480,6 +488,7 @@ class LiveSession:
             finished = False
             while not self._inbox and not self._ready():
                 self._idle = True
+                self._change.notify_all()  # A caller that waits for room must know when none will come.
                 notified = self._work.wait(QUEUE_RETRY_S if self._waiting and not self._blocked else None)
                 self._idle = False
                 if not notified:

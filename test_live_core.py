@@ -27,6 +27,8 @@ def expected_ranges(track, options, max_seconds=30, start=0):
     pre_roll = min(options.pre_roll_ms * MS, limit // 4)
     endpoint = options.endpoint_ms * MS
     speculate = options.speculate_ms * MS or endpoint
+    hold = int((options.max_buffered_s - 2.5) * SAMPLE_RATE)
+    idle = min(30 * SAMPLE_RATE, hold)
     out, position, blocks = [], start, [[]]
     for item in track:
         if len(item) == 2:
@@ -50,7 +52,7 @@ def expected_ranges(track, options, max_seconds=30, start=0):
             # Idle: the first pair of loud frames that ends at or after k.
             j = next((i for i in range(max(k, 1), n) if p[i] > 0.5 and p[i - 1] > 0.5), n)
             for i in range(k, j):
-                if p[i] <= 0.5 and t[i + 1] - floor >= 30 * SAMPLE_RATE:
+                if p[i] <= 0.5 and t[i + 1] - floor >= idle:
                     silence(floor, t[i + 1] - pre_roll)
                     floor = t[i + 1] - pre_roll
             if j == n:
@@ -93,7 +95,8 @@ def expected_ranges(track, options, max_seconds=30, start=0):
                     break
                 if voiced and quiet >= speculate:
                     again = next((i for i in range(k + 2, n) if p[i] > 0.5 and p[i - 1] > 0.5), n)
-                    over = next((i for i in range(k + 1, n) if t[i + 1] - t[k + 1] + quiet >= endpoint), n)
+                    over = next((i for i in range(k + 1, n)
+                                 if t[i + 1] - t[k + 1] + quiet >= endpoint or t[i + 1] - begin >= hold), n)
                     if again <= over and again < n:
                         k, quiet_from = again, None
                     else:
@@ -224,6 +227,8 @@ class Driver:
         if not probability < 0.35:
             self.heard.append((self.now - samples, self.now))
         self.run(self.core.on_frame(probability, peak, samples))
+        if not self.jobs and self.core.problem is None and not self.ended:  # Else the buffer fills for ever.
+            self.test.assertLessEqual(self.now - self.released, (self.options.max_buffered_s - 2.4) * SAMPLE_RATE)
 
     def loud(self, count):
         for _ in range(count):
@@ -309,9 +314,11 @@ class ModelTests(unittest.TestCase):
         for seed in seeds:
             rng = random.Random(seed)
             speculate = rng.choice((0, 64, 160))
+            limit = rng.choice((1, 1.5, 3))
             options = LiveOptions(
+                max_buffered_s=60 if max(endpoints) < 1000 else rng.choice((limit + 5, 60)),
                 partials=rng.random() < 0.8, pre_roll_ms=rng.choice((0, 100, 200)), speculate_ms=speculate,
-                endpoint_ms=speculate + rng.choice(endpoints), max_utterance_s=rng.choice((1, 1.5, 3)),
+                endpoint_ms=speculate + rng.choice(endpoints), max_utterance_s=limit,
                 first_partial_ms=rng.choice((0, 100, 320)), partial_interval_ms=rng.choice((0, 60, 240)),
                 stable_holdback=rng.randint(0, 3),
             )
@@ -517,6 +524,20 @@ class PolicyTests(unittest.TestCase):
         digital.quiet(5)
         digital.finish()
         self.assertEqual(digital.stored[0].level_dbfs, -96.3)
+
+    def test_silence_never_fills_a_small_buffer(self):
+        """The buffer must always free room without more audio: the driver checks it after each frame."""
+        for options in (dict(max_buffered_s=25), dict(max_buffered_s=6, max_utterance_s=1, endpoint_ms=10_000),
+                        dict(max_buffered_s=6, max_utterance_s=1, endpoint_ms=10_000, speculate_ms=0)):
+            driver = self.driver(partials=False, **options)
+            driver.quiet(1000)
+            driver.loud(20)
+            for _ in range(2000):
+                driver.quiet(1)
+                for job in list(driver.jobs):
+                    driver.answer(job)
+            driver.finish()
+            self.assertEqual(sum(c.kind == "speech" for c in driver.stored), 1)
 
     def test_failed_final_is_tried_twice_then_waits_for_the_host(self):
         for skip in (False, True):
