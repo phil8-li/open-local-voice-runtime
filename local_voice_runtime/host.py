@@ -138,7 +138,16 @@ class _ThreadWorker:
         self._thread.join(timeout)
 
 
+def _follow_parent() -> None:
+    """A killed host must not leave a model in memory, even when a call hangs."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        parent.join()
+        os._exit(1)
+
+
 def _child(connection: Any, factory: EngineFactory, warmup: bool) -> None:
+    threading.Thread(target=_follow_parent, daemon=True).start()
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C reaches the whole group; the parent decides.
     try:
         os.dup2(2, 1)  # A model that prints must not write into the output of the host.
@@ -267,6 +276,7 @@ class EngineHost:
     isolation="thread" has the lowest cost, but a hung call cannot be stopped: new work fails with
     "engine-stalled" until it returns. isolation="process" kills a hung or crashed child and starts a new
     one. It needs a factory that pickle accepts, and a guarded main module.
+    `timeout_s` is the limit of one request, not of the load.
     """
 
     def __init__(
@@ -403,8 +413,8 @@ class EngineHost:
     def close(self, timeout: float = 5) -> None:
         """End the worker. Every open job fails with "engine-unavailable".
 
-        A call that ignores its cancel flag for `timeout` seconds is killed in process mode. In thread mode
-        its daemon thread stays until the call returns.
+        A load or call that does not end in `timeout` seconds is killed in process mode. In thread mode its
+        daemon thread stays until the call returns.
         """
         with self._lock:
             if self._state != "closed":

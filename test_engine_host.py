@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from functools import partial
 import os
+from pathlib import Path
 from queue import Empty, SimpleQueue
 import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -368,16 +371,37 @@ class ProcessHostTests(HostCase):
         self.assertEqual(error.code, "engine-unavailable")
         self.assertIn("pickle", error.hint)
 
+    def test_a_killed_host_process_takes_a_hung_engine_with_it(self):
+        code = (
+            "import time, test_engine_host as t\n"
+            "if __name__ == '__main__':\n"
+            "    host = t.EngineHost(t.ScriptEngine, isolation='process')\n"
+            "    print(t.ask(host)[1].get(timeout=t.WAIT).text.split()[0], flush=True)\n"
+            "    t.ask(host, b'h'); time.sleep(60)\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder, "host.py")
+            script.write_text(code)
+            environment = {**os.environ, "PYTHONPATH": str(Path(__file__).parent)}
+            with subprocess.Popen([sys.executable, script], stdout=subprocess.PIPE, env=environment) as parent:
+                engine = int(parent.stdout.readline())
+                time.sleep(0.05)
+                parent.kill()
+            self.assert_gone(engine)
+
+    def assert_gone(self, pid):
+        with self.assertRaises(ProcessLookupError):
+            for _ in range(2000):
+                os.kill(pid, 0)
+                time.sleep(0.005)
+
     def test_close_kills_a_call_that_ignores_its_flag(self):
         host = self.process_host()
         pid = int(ask(host)[1].get(timeout=WAIT).text.split()[0])
         ask(host, b"h")
         until(lambda: host.stats()["queued"] == 0)
         host.close(0.1)
-        with self.assertRaises(ProcessLookupError):
-            for _ in range(2000):
-                os.kill(pid, 0)
-                time.sleep(0.005)
+        self.assert_gone(pid)
 
 
 if __name__ == "__main__":
