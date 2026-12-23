@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Unified cross-runtime event replay & parity verifier (Python <-> TypeScript).
 
-Generates (or reads) a deterministic 16 kHz mono 16-bit PCM audio track split across
-odd-byte half-sample boundaries (319 / 321 bytes), drives Python DecodeSession to
-produce NDJSON wire events for both `stop()` and `abort()` scenarios (with injected
-adversarial race/fault wire events), feeds the EXACT SAME NDJSON wire stream into:
+Generates (or reads via --pcm) a deterministic 16 kHz mono 16-bit PCM audio track split
+across odd-byte half-sample boundaries (default 319 / 321 bytes), drives Python
+DecodeSession to produce NDJSON wire events for both `stop()` and `abort()` scenarios
+(with injected adversarial race/fault wire events), feeds the EXACT SAME NDJSON wire
+stream into:
   1. Python `local_voice.replay_voice_stream_events(...)`
   2. TypeScript `replayVoiceStreamEvents(...)` via `node examples/replay_parity.mjs`
-and asserts exact deep equality between both runtimes.
+and verifies exact deep equality between both runtimes (including under `python3 -O`).
 """
 from __future__ import annotations
 
@@ -50,6 +51,14 @@ STALE_RECORDING_ID = "rec-stale-previous-0"
 DEFAULT_TRACK_DURATION_SECONDS = 1.2
 DEFAULT_TRACK_SAMPLES = int(SAMPLE_RATE * DEFAULT_TRACK_DURATION_SECONDS)
 DEFAULT_TRACK_BYTES = DEFAULT_TRACK_SAMPLES * SAMPLE_WIDTH
+# Minimum PCM length needed to demonstrate 3-phase odd-byte half-sample streaming (6 samples).
+MIN_TRACK_BYTES = 12
+
+
+def _require(condition: bool, message: str) -> None:
+    """Enforce runtime invariants even when Python runs with -O optimization."""
+    if not condition:
+        raise RuntimeError(message)
 
 
 def generate_deterministic_pcm(sample_count: int = DEFAULT_TRACK_SAMPLES) -> bytes:
@@ -80,21 +89,68 @@ def load_pcm_input(path: Path) -> bytes:
         pcm = path.read_bytes()
     if not pcm or len(pcm) % SAMPLE_WIDTH != 0:
         raise ValueError("PCM input must be non-empty with an even byte length")
+    if len(pcm) < MIN_TRACK_BYTES:
+        raise ValueError(
+            f"PCM input is too short ({len(pcm)} bytes); expected at least {MIN_TRACK_BYTES} bytes "
+            f"({MIN_TRACK_BYTES // SAMPLE_WIDTH} samples) for 3-phase odd-byte streaming"
+        )
     return pcm
 
 
-def split_odd_half_sample_chunks(pcm: bytes, pattern: Sequence[int] = (319, 321)) -> list[bytes]:
-    """Split PCM into odd-byte chunks so 16-bit samples straddle every boundary."""
+def choose_odd_chunk_pattern(total_bytes: int) -> tuple[int, int]:
+    """Use (319, 321) on standard tracks, or adapt to a smaller odd pair for short WAVs."""
+    if total_bytes >= 2560:
+        return (319, 321)
+    # Target ~8-10 chunks while preserving odd chunk sizes (base_even - 1, base_even + 1).
+    base_even = max(4, (total_bytes // 10) & ~1)
+    return (base_even - 1, base_even + 1)
+
+
+def split_odd_half_sample_chunks(
+    pcm: bytes, pattern: Sequence[int] | None = None
+) -> list[bytes]:
+    """Split PCM into odd-byte chunks so 16-bit samples straddle chunk boundaries."""
+    active_pattern = choose_odd_chunk_pattern(len(pcm)) if pattern is None else pattern
     chunks: list[bytes] = []
     offset = 0
     step_idx = 0
     total = len(pcm)
     while offset < total:
-        size = pattern[step_idx % len(pattern)]
+        size = active_pattern[step_idx % len(active_pattern)]
         chunks.append(pcm[offset : offset + size])
         offset += size
         step_idx += 1
     return chunks
+
+
+def _plan_chunk_batches(pcm: bytes) -> tuple[list[bytes], int, int, int, int]:
+    """Partition odd-byte chunks into 3 non-empty batches and compute exact even-byte thresholds."""
+    if len(pcm) < MIN_TRACK_BYTES or len(pcm) % SAMPLE_WIDTH != 0:
+        raise ValueError(
+            f"PCM input must be an even length of at least {MIN_TRACK_BYTES} bytes (got {len(pcm)})"
+        )
+    chunks = split_odd_half_sample_chunks(pcm)
+    _require(len(chunks) >= 3, f"Expected at least 3 chunks for 3-phase streaming, got {len(chunks)}")
+
+    split_1 = max(1, len(chunks) // 3)
+    # Keep split_1 odd when possible so phase 1 drains with an active 1-byte half-sample carry.
+    if split_1 % 2 == 0 and split_1 > 1:
+        split_1 -= 1
+    split_2 = max(split_1 + 1, (len(chunks) * 3) // 4)
+    if split_2 >= len(chunks):
+        split_2 = len(chunks) - 1
+    _require(0 < split_1 < split_2 < len(chunks), "Failed to plan 3 non-empty streaming batches")
+
+    batch1_raw = sum(len(c) for c in chunks[:split_1])
+    batch2_raw = sum(len(c) for c in chunks[:split_2])
+    # DecodeSession processes complete 16-bit samples (floor to even byte count) on each drain.
+    phase1_bytes = batch1_raw - (batch1_raw % SAMPLE_WIDTH)
+    phase2_bytes = batch2_raw - (batch2_raw % SAMPLE_WIDTH)
+    _require(
+        0 < phase1_bytes < phase2_bytes < len(pcm),
+        f"Invalid streaming phase thresholds ({phase1_bytes}, {phase2_bytes}, {len(pcm)})",
+    )
+    return chunks, split_1, split_2, phase1_bytes, phase2_bytes
 
 
 class SyntheticBilingualRecognizer:
@@ -107,10 +163,9 @@ class SyntheticBilingualRecognizer:
 
     provider = "synthetic-bilingual-zh-en"
 
-    def __init__(self, total_bytes: int) -> None:
-        self._total_bytes = max(SAMPLE_WIDTH, total_bytes)
-        self._phase1_bytes = max(SAMPLE_WIDTH, self._total_bytes // 6)
-        self._phase2_bytes = max(self._phase1_bytes + SAMPLE_WIDTH, (self._total_bytes * 2) // 3)
+    def __init__(self, phase1_bytes: int, phase2_bytes: int) -> None:
+        self._phase1_bytes = max(SAMPLE_WIDTH, phase1_bytes)
+        self._phase2_bytes = max(self._phase1_bytes + SAMPLE_WIDTH, phase2_bytes)
         self._hotwords: list[str] = []
         self._received = bytearray()
         self._ended = False
@@ -230,14 +285,9 @@ def _feed_and_drain(session: DecodeSession, chunks: Sequence[bytes]) -> None:
 
 def produce_stop_wire_stream(pcm: bytes, *, recording_id: str = STOP_RECORDING_ID) -> dict[str, Any]:
     """Run DecodeSession through split odd-byte PCM chunks -> stop(), plus adversarial wire events."""
-    chunks = split_odd_half_sample_chunks(pcm)
-    split_1 = max(1, len(chunks) // 3)
-    split_2 = max(split_1 + 1, (len(chunks) * 3) // 4)
-    # Keep split_1 odd-indexed so phase 1 drains with an active 1-byte half-sample carry!
-    if split_1 % 2 == 0 and split_1 > 1:
-        split_1 -= 1
+    chunks, split_1, split_2, phase1_bytes, phase2_bytes = _plan_chunk_batches(pcm)
 
-    recognizer = SyntheticBilingualRecognizer(len(pcm))
+    recognizer = SyntheticBilingualRecognizer(phase1_bytes, phase2_bytes)
     emitted: list[dict[str, object]] = []
     release_count = 0
 
@@ -260,18 +310,32 @@ def produce_stop_wire_stream(pcm: bytes, *, recording_id: str = STOP_RECORDING_I
     _feed_and_drain(session, chunks[split_2:])
     outcome = session.stop()
 
-    assert outcome.status == "completed", f"Unexpected stop outcome: {outcome}"
-    assert release_count == 1
-    assert recognizer.end_calls == 1
-    assert recognizer.odd_chunk_lengths_seen == 0
-    assert recognizer.received_bytes == pcm, "Half-sample carryover did not reconstruct exact PCM bytes"
+    _require(outcome.status == "completed", f"Unexpected stop outcome: {outcome}")
+    _require(release_count == 1, f"Expected 1 release callback, got {release_count}")
+    _require(recognizer.end_calls == 1, f"Expected 1 end_utt call, got {recognizer.end_calls}")
+    _require(recognizer.odd_chunk_lengths_seen == 0, "Recognizer received an odd-length PCM buffer")
+    _require(
+        recognizer.received_bytes == pcm,
+        "Half-sample carryover did not reconstruct exact PCM bytes",
+    )
 
-    # Inject adversarial race/fault wire events BEFORE `end` and one late event AFTER `end`.
-    assert emitted and emitted[-1]["type"] == "end"
-    end_event = emitted[-1]
-    pre_end_events = emitted[:-1]
+    # Emitted sequence is [ready, interim(rev 1), interim(rev 2), final(rev 3), end].
+    _require(
+        len(emitted) == 5
+        and emitted[0].get("type") == "ready"
+        and emitted[1].get("isFinal") is False
+        and emitted[2].get("isFinal") is False
+        and emitted[3].get("isFinal") is True
+        and emitted[4].get("type") == "end",
+        f"Unexpected DecodeSession event sequence: {emitted}",
+    )
 
-    adversarial_pre_end: list[dict[str, object]] = [
+    ready_ev, interim1_ev, interim2_ev, final_ev, end_ev = emitted
+
+    # Inject stale recordingId and out-of-order lower revision BEFORE final(rev 3) while the
+    # segment is still OPEN (exercising open-segment monotonic revision rejection), then inject
+    # a duplicate final right after final(rev 3) and a late transcript after end.
+    adversarial_while_open: list[dict[str, object]] = [
         {
             "type": "transcript",
             "recordingId": STALE_RECORDING_ID,
@@ -285,9 +349,11 @@ def produce_stop_wire_stream(pcm: bytes, *, recording_id: str = STOP_RECORDING_I
             "recordingId": recording_id,
             "segmentId": "seg-0",
             "revision": 1,
-            "text": "out-of-order lower revision",
+            "text": "out-of-order lower revision while segment open",
             "isFinal": False,
         },
+    ]
+    adversarial_after_final: list[dict[str, object]] = [
         {
             "type": "transcript",
             "recordingId": recording_id,
@@ -308,7 +374,16 @@ def produce_stop_wire_stream(pcm: bytes, *, recording_id: str = STOP_RECORDING_I
         },
     ]
 
-    wire_events = [*pre_end_events, *adversarial_pre_end, end_event, *adversarial_post_end]
+    wire_events = [
+        ready_ev,
+        interim1_ev,
+        interim2_ev,
+        *adversarial_while_open,
+        final_ev,
+        *adversarial_after_final,
+        end_ev,
+        *adversarial_post_end,
+    ]
     ndjson_lines = [json.dumps(ev, ensure_ascii=False) for ev in wire_events]
     return {
         "recording_id": recording_id,
@@ -323,13 +398,9 @@ def produce_stop_wire_stream(pcm: bytes, *, recording_id: str = STOP_RECORDING_I
 
 def produce_abort_wire_stream(pcm: bytes, *, recording_id: str = ABORT_RECORDING_ID) -> dict[str, Any]:
     """Run DecodeSession on the same PCM track, abort() before final, and inject a racing late final."""
-    chunks = split_odd_half_sample_chunks(pcm)
-    split_1 = max(1, len(chunks) // 3)
-    split_2 = max(split_1 + 1, (len(chunks) * 3) // 4)
-    if split_1 % 2 == 0 and split_1 > 1:
-        split_1 -= 1
+    chunks, split_1, split_2, phase1_bytes, phase2_bytes = _plan_chunk_batches(pcm)
 
-    recognizer = SyntheticBilingualRecognizer(len(pcm))
+    recognizer = SyntheticBilingualRecognizer(phase1_bytes, phase2_bytes)
     emitted: list[dict[str, object]] = []
     release_count = 0
 
@@ -351,11 +422,11 @@ def produce_abort_wire_stream(pcm: bytes, *, recording_id: str = ABORT_RECORDING
     _feed_and_drain(session, chunks[split_1:split_2])
     outcome = session.abort("user-aborted")
 
-    assert outcome.status == "cancelled", f"Unexpected abort outcome: {outcome}"
-    assert outcome.text == ""
-    assert release_count == 1
-    assert recognizer.end_calls == 1
-    assert recognizer.odd_chunk_lengths_seen == 0
+    _require(outcome.status == "cancelled", f"Unexpected abort outcome: {outcome}")
+    _require(outcome.text == "", f"Aborted session must return empty text, got {outcome.text!r}")
+    _require(release_count == 1, f"Expected 1 release callback, got {release_count}")
+    _require(recognizer.end_calls == 1, f"Expected 1 end_utt call, got {recognizer.end_calls}")
+    _require(recognizer.odd_chunk_lengths_seen == 0, "Recognizer received an odd-length PCM buffer")
 
     # Inject a racing late final and a racing end event after abort.
     racing_late_events: list[dict[str, object]] = [
@@ -417,10 +488,16 @@ def run_node_replay(
 def verify_cross_runtime_parity(
     pcm: bytes | None = None,
     *,
+    sample_origin: str | None = None,
     node_bin: str | None = None,
 ) -> dict[str, Any]:
     """Execute stop, abort, and consumer-cancel replays across Python and TypeScript and assert exact parity."""
-    track = generate_deterministic_pcm() if pcm is None else pcm
+    if pcm is None:
+        track = generate_deterministic_pcm()
+        audio_origin = sample_origin or "synthetic"
+    else:
+        track = pcm
+        audio_origin = sample_origin or "user_supplied"
 
     stop_trace = produce_stop_wire_stream(track)
     abort_trace = produce_abort_wire_stream(track)
@@ -443,7 +520,7 @@ def verify_cross_runtime_parity(
         node_bin=node_bin,
     )
 
-    # Also verify consumer-driven abort_after_event_index on the stop wire trace (cancel right after rev 2).
+    # Consumer-driven abort right after interim rev 2 (index 2), BEFORE rev 3 final arrives.
     py_cancel_mid = replay_voice_stream_events(
         stop_trace["ndjson_lines"],
         recording_id=stop_trace["recording_id"],
@@ -484,12 +561,13 @@ def verify_cross_runtime_parity(
             py_cancel_mid["status"] == "cancelled"
             and py_cancel_mid["confirmedText"] == ""
             and py_cancel_mid["confirmedSegments"] == []
-            and py_cancel_mid["rejectedCounts"]["terminal"] > 0
+            and py_cancel_mid["rejectedCounts"]["terminal"] == 6
         ),
     }
 
     return {
-        "sample_origin": "synthetic",
+        "sample_origin": audio_origin,
+        "recognizer_origin": "synthetic",
         "pcm": {
             "sample_rate_hz": SAMPLE_RATE,
             "channels": CHANNELS,
@@ -524,7 +602,11 @@ def verify_cross_runtime_parity(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pcm", type=Path, help="Optional 16 kHz mono 16-bit PCM or WAV file")
+    parser.add_argument(
+        "--pcm",
+        type=Path,
+        help=f"Optional 16 kHz mono 16-bit PCM or WAV file (min {MIN_TRACK_BYTES} bytes)",
+    )
     parser.add_argument("--node", dest="node_bin", help="Path to Node.js >=24 binary")
     parser.add_argument(
         "--emit-ndjson",
@@ -535,14 +617,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        pcm = load_pcm_input(args.pcm) if args.pcm is not None else generate_deterministic_pcm()
+        if args.pcm is not None:
+            pcm = load_pcm_input(args.pcm)
+            audio_origin = "user_supplied"
+        else:
+            pcm = generate_deterministic_pcm()
+            audio_origin = "synthetic"
+    except (ValueError, OSError, EOFError, wave.Error) as error:
+        if args.json:
+            print(json.dumps({"parity_ok": False, "error": str(error)}, ensure_ascii=False))
+        else:
+            print(f"error: {error}", file=sys.stderr)
+        return 2
+
+    try:
         if args.emit_ndjson is not None:
-            trace = produce_stop_wire_stream(pcm) if args.emit_ndjson == "stop" else produce_abort_wire_stream(pcm)
+            trace = (
+                produce_stop_wire_stream(pcm)
+                if args.emit_ndjson == "stop"
+                else produce_abort_wire_stream(pcm)
+            )
             for line in trace["ndjson_lines"]:
                 print(line)
             return 0
 
-        report = verify_cross_runtime_parity(pcm, node_bin=args.node_bin)
+        report = verify_cross_runtime_parity(
+            pcm, sample_origin=audio_origin, node_bin=args.node_bin
+        )
     except Exception as error:
         if args.json:
             print(json.dumps({"parity_ok": False, "error": str(error)}, ensure_ascii=False))
@@ -555,15 +656,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         pcm_info = report["pcm"]
         print(
-            f"PCM track: {pcm_info['total_bytes']} bytes (16 kHz mono s16le, "
-            f"{pcm_info['chunk_count']} chunks, {pcm_info['odd_byte_chunks']} odd-byte splits, "
-            f"sha256={pcm_info['sha256'][:12]}...)"
+            f"PCM track ({report['sample_origin']} audio, {report['recognizer_origin']} recognizer): "
+            f"{pcm_info['total_bytes']} bytes (16 kHz mono s16le, {pcm_info['chunk_count']} chunks, "
+            f"{pcm_info['odd_byte_chunks']} odd-byte splits, sha256={pcm_info['sha256'][:12]}...)"
         )
         stop_py = report["scenarios"]["stop"]["python"]
         abort_py = report["scenarios"]["abort"]["python"]
         print(f"Stop interims:  {[ev['text'] for ev in stop_py['interimHistory']]}")
         print(f"Stop confirmed: {stop_py['confirmedText']!r} (rejections={stop_py['rejectedCounts']})")
-        print(f"Abort confirmed: {abort_py['confirmedText']!r} (status={abort_py['status']}, rejections={abort_py['rejectedCounts']})")
+        print(
+            f"Abort confirmed: {abort_py['confirmedText']!r} "
+            f"(status={abort_py['status']}, rejections={abort_py['rejectedCounts']})"
+        )
         print(f"Cross-runtime parity (Python == TypeScript): {'PASS' if report['parity_ok'] else 'FAIL'}")
 
     return 0 if report["parity_ok"] else 1

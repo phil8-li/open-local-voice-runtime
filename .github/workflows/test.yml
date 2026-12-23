@@ -5,34 +5,69 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.12']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: python -m pip install .
       - run: python -m unittest -v
+      - run: python -O examples/replay_parity.py --json
       - run: python bench_wer_cer.py --json
       - run: local-voice --help
+      - run: local-voice --capabilities
       - name: Verify clean-directory Python wheel install
         run: |
           TMPDIR="$(mktemp -d)"
           python -m venv "$TMPDIR/venv"
           python -m pip wheel --no-deps --wheel-dir "$TMPDIR" .
           "$TMPDIR/venv/bin/python" -m pip install "$TMPDIR"/*.whl
+          mkdir -p "$TMPDIR/examples"
+          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             "$TMPDIR/venv/bin/local-voice" --help
+            "$TMPDIR/venv/bin/local-voice" --capabilities
             "$TMPDIR/venv/bin/python" - <<'PY'
           import json, subprocess, sys, wave
           from pathlib import Path
-          from local_voice import DecodeSession, InvalidAudioError, decode
+          from local_voice import (
+              DecodeSession,
+              InvalidAudioError,
+              VoiceStreamTranscriptReducer,
+              decode,
+              parse_voice_stream_event,
+              probe_capabilities,
+              replay_voice_stream_events,
+          )
+          caps = probe_capabilities(None)
+          assert caps.supports_language("en") and not caps.supports_language("zh")
+          replay = replay_voice_stream_events(
+              [
+                  json.dumps({"type": "ready", "recordingId": "r1"}),
+                  json.dumps({"type": "transcript", "recordingId": "r1", "segmentId": "s1", "revision": 1, "text": "hello", "isFinal": True}),
+                  json.dumps({"type": "end", "recordingId": "r1"}),
+              ],
+              recording_id="r1",
+          )
+          assert replay["confirmedText"] == "hello"
           with wave.open("silence.wav", "wb") as audio:
               audio.setparams((1, 2, 16000, 0, "NONE", ""))
               audio.writeframes(bytes(32000))
           cli = Path(sys.executable).with_name("local-voice")
           assert isinstance(json.loads(subprocess.check_output([cli, "silence.wav"]))["text"], str)
           PY
+            "$TMPDIR/venv/bin/python" examples/cli_transcribe.py --demo --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/cli_transcribe.py --capabilities --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/headless_stream.py --demo --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/fault_scenarios.py --scenario all --json >/dev/null
           )
           rm -rf "$TMPDIR"
 
@@ -46,11 +81,16 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node examples/replay_parity.mjs --demo
+      - run: node examples/headless_stream.mjs --demo
+      - run: node examples/fault_scenarios.mjs --scenario all
       - run: npm pack --dry-run
       - name: Verify clean-directory npm tarball install
         run: |
           TMPDIR="$(mktemp -d)"
           TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
+          mkdir -p "$TMPDIR/examples"
+          cp examples/replay_parity.mjs examples/headless_stream.mjs examples/fault_scenarios.mjs "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             npm init -y >/dev/null
@@ -62,6 +102,9 @@ jobs:
                 createVoiceStreamTranscriptReducer,
                 createVoiceSession,
                 createRecordingRouter,
+                probeVoiceProviderCapabilities,
+                replayVoiceStreamEvents,
+                createHeadlessTranscriptConsumer,
               } from "@phil8-li/open-local-voice-runtime";
               const reduce = createVoiceStreamTranscriptReducer();
               const ev = parseVoiceStreamEvent(JSON.stringify({ type: "transcript", segmentId: "s1", revision: 0, text: "hello", isFinal: true }));
@@ -75,9 +118,58 @@ jobs:
               assert.equal(recording.drainEvents()[0].revision, 0);
               recording.revoke();
               assert.equal(router.stats().activeRecordings, 0);
+              const caps = probeVoiceProviderCapabilities(null);
+              assert.equal(caps.languages["en"].status, "available");
+              assert.equal(caps.languages["zh"].status, "unavailable");
+              const replay = replayVoiceStreamEvents([
+                { type: "ready", recordingId: "r2" },
+                { type: "transcript", recordingId: "r2", segmentId: "s1", revision: 1, text: "ok", isFinal: true },
+                { type: "end", recordingId: "r2" },
+              ], { recordingId: "r2" });
+              assert.equal(replay.confirmedText, "ok");
+              const consumer = createHeadlessTranscriptConsumer({ recordingId: "r3" });
+              consumer.push({ type: "transcript", recordingId: "r3", segmentId: "s1", revision: 1, text: "headless", isFinal: true });
+              consumer.stop();
+              assert.equal(consumer.confirmedText(), "headless");
               console.log("npm clean-dir ok");
             '
+            node examples/replay_parity.mjs --demo >/dev/null
+            node examples/headless_stream.mjs --demo --json >/dev/null
+            node examples/fault_scenarios.mjs --scenario all --json >/dev/null
           )
           rm -rf "$TMPDIR"
       - name: Check the compiled files shipped in Git archives
         run: test -z "$(git status --porcelain -- dist)"
+
+  parity-and-examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Verify cross-runtime examples in a clean consumer directory
+        run: |
+          TMPDIR="$(mktemp -d)"
+          python -m venv "$TMPDIR/venv"
+          python -m pip wheel --no-deps --wheel-dir "$TMPDIR" .
+          "$TMPDIR/venv/bin/python" -m pip install "$TMPDIR"/*.whl
+          TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
+          mkdir -p "$TMPDIR/examples"
+          cp examples/*.py examples/*.mjs "$TMPDIR/examples/"
+          (
+            cd "$TMPDIR"
+            npm init -y >/dev/null
+            npm install "./$TARBALL"
+            "$TMPDIR/venv/bin/python" -O examples/replay_parity.py --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/cli_transcribe.py --demo --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/headless_stream.py --demo --json >/dev/null
+            node examples/headless_stream.mjs --demo --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/fault_scenarios.py --scenario all --json >/dev/null
+            node examples/fault_scenarios.mjs --scenario all --json >/dev/null
+          )
+          rm -rf "$TMPDIR"

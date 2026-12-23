@@ -11,13 +11,14 @@
  */
 import fs from "node:fs"
 import process from "node:process"
+import { parseArgs } from "node:util"
 import {
   createHeadlessTranscriptConsumer,
   createRecordingRouter,
   createVoiceStreamTranscriptReducer,
   parseVoiceStreamEvent,
   probeVoiceProviderCapabilities,
-} from "../dist/index.js"
+} from "@phil8-li/open-local-voice-runtime"
 
 const DEMO_RECORDING_ID = "rec-headless-ts-1"
 
@@ -101,32 +102,33 @@ function usage() {
   )
 }
 
-function parseArgs(argv) {
-  const args = {
-    demo: false,
-    file: null,
-    recordingId: undefined,
-    abort: false,
-    json: false,
-    help: false,
+function parseCliArgs(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      demo: { type: "boolean", default: false },
+      file: { type: "string" },
+      "recording-id": { type: "string" },
+      abort: { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  })
+
+  if (values.demo && values.file !== undefined) {
+    throw new Error("--demo and --file are mutually exclusive")
   }
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i]
-    if (token === "-h" || token === "--help") args.help = true
-    else if (token === "--demo") args.demo = true
-    else if (token === "--abort") args.abort = true
-    else if (token === "--json") args.json = true
-    else if (token === "--file") {
-      if (i + 1 >= argv.length) throw new Error("--file requires a path")
-      args.file = argv[++i]
-    } else if (token === "--recording-id") {
-      if (i + 1 >= argv.length) throw new Error("--recording-id requires a value")
-      args.recordingId = argv[++i]
-    } else {
-      throw new Error(`Unknown argument: ${token}`)
-    }
+
+  return {
+    demo: Boolean(values.demo),
+    file: values.file,
+    recordingId: values["recording-id"],
+    abort: Boolean(values.abort),
+    json: Boolean(values.json),
+    help: Boolean(values.help),
   }
-  return args
 }
 
 function splitNdjson(text) {
@@ -134,6 +136,31 @@ function splitNdjson(text) {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
+}
+
+/**
+ * Locate the last accepted pre-final, pre-terminal interim event index for --abort.
+ * Mirrors examples/headless_stream.py find_abort_index() exactly.
+ */
+function findAbortIndex(lines, recordingId) {
+  const probeReducer = createVoiceStreamTranscriptReducer(
+    recordingId !== undefined ? { recordingId } : {},
+  )
+  let abortIndex = null
+  for (let i = 0; i < lines.length; i++) {
+    const parsed = parseVoiceStreamEvent(lines[i])
+    if (parsed === null) continue
+    if (recordingId !== undefined && parsed.recordingId !== recordingId) continue
+    if (parsed.type === "end" || parsed.type === "error") break
+    if (parsed.type === "transcript") {
+      const accepted = probeReducer(parsed)
+      if (accepted === null) continue
+      if (accepted.isFinal) break
+      abortIndex = i
+    }
+  }
+  if (abortIndex === null && lines.length > 0) return 0
+  return abortIndex
 }
 
 function consumeNdjsonHeadlessly(lines, { recordingId, abort }) {
@@ -145,16 +172,19 @@ function consumeNdjsonHeadlessly(lines, { recordingId, abort }) {
     timestamps: true,
   })
 
-  const reducer = createVoiceStreamTranscriptReducer(recordingId ? { recordingId } : {})
+  const reducer = createVoiceStreamTranscriptReducer(
+    recordingId !== undefined ? { recordingId } : {},
+  )
   const router = createRecordingRouter({ maxRecordings: 16 })
   let routerReleaseCount = 0
-  const routedSession = recordingId
-    ? router.register(recordingId, {
-        onReleaseDevice: () => {
-          routerReleaseCount++
-        },
-      })
-    : null
+  const routedSession =
+    recordingId !== undefined
+      ? router.register(recordingId, {
+          onReleaseDevice: () => {
+            routerReleaseCount++
+          },
+        })
+      : null
 
   let consumerReleaseCount = 0
   const terminalEvents = []
@@ -168,27 +198,13 @@ function consumeNdjsonHeadlessly(lines, { recordingId, abort }) {
     },
   })
 
+  const abortIndex = abort ? findAbortIndex(lines, recordingId) : null
+
   let parsedFrames = 0
   let invalidFrames = 0
+  let streamClosed = false
   const reducedTranscripts = []
   const interimSnapshots = []
-
-  // Determine the last interim index for deterministic mid-stream abort demonstration.
-  let abortIndex = -1
-  if (abort) {
-    for (let i = 0; i < lines.length; i++) {
-      const parsed = parseVoiceStreamEvent(lines[i])
-      if (
-        parsed &&
-        parsed.type === "transcript" &&
-        !parsed.isFinal &&
-        (recordingId === undefined || parsed.recordingId === recordingId)
-      ) {
-        abortIndex = i
-      }
-    }
-    if (abortIndex < 0 && lines.length > 0) abortIndex = 0
-  }
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]
@@ -197,14 +213,25 @@ function consumeNdjsonHeadlessly(lines, { recordingId, abort }) {
       invalidFrames++
     } else {
       parsedFrames++
-      if (parsed.type === "transcript") {
-        const reduced = reducer(parsed)
-        if (reduced !== null) reducedTranscripts.push(reduced)
+      if (!streamClosed) {
+        const matchesRecording = recordingId === undefined || parsed.recordingId === recordingId
+        if (matchesRecording) {
+          if (parsed.type === "end" || parsed.type === "error") {
+            streamClosed = true
+          } else if (parsed.type === "transcript") {
+            const reduced = reducer(parsed)
+            if (reduced !== null) reducedTranscripts.push(reduced)
+          }
+        }
       }
     }
 
     const pushResult = consumer.push(rawLine)
-    if (pushResult.status === "accepted" && pushResult.event.type === "transcript" && !pushResult.event.isFinal) {
+    if (
+      pushResult.status === "accepted" &&
+      pushResult.event.type === "transcript" &&
+      !pushResult.event.isFinal
+    ) {
       interimSnapshots.push({
         revision: pushResult.event.revision,
         text: consumer.interimText(),
@@ -215,7 +242,8 @@ function consumeNdjsonHeadlessly(lines, { recordingId, abort }) {
       router.push(rawLine)
     }
 
-    if (abort && i === abortIndex) {
+    if (abortIndex !== null && i === abortIndex) {
+      streamClosed = true
       consumer.abort("user-aborted")
       if (routedSession !== null) routedSession.cancel("user-aborted")
     }
@@ -232,6 +260,7 @@ function consumeNdjsonHeadlessly(lines, { recordingId, abort }) {
     runtime: "typescript",
     mode: abort ? "abort" : "stop",
     ...(recordingId !== undefined ? { recordingId } : {}),
+    abortIndex,
     parsedFrames,
     invalidFrames,
     interimSnapshots,
@@ -264,7 +293,7 @@ async function readStdin() {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2))
+  const args = parseCliArgs(process.argv.slice(2))
   if (args.help) {
     usage()
     process.exit(0)
@@ -273,9 +302,9 @@ async function main() {
   let recordingId = args.recordingId
   let lines
   if (args.demo) {
-    recordingId = recordingId ?? DEMO_RECORDING_ID
+    recordingId = recordingId !== undefined ? recordingId : DEMO_RECORDING_ID
     lines = buildDemoNdjson(recordingId)
-  } else if (args.file !== null) {
+  } else if (args.file !== undefined) {
     lines = splitNdjson(fs.readFileSync(args.file, "utf8"))
   } else {
     lines = splitNdjson(await readStdin())
