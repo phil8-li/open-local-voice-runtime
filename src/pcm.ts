@@ -7,6 +7,7 @@ export type PcmNormalizer = {
    * Interleaved samples, or one Float32Array per channel. Pass `frameIndex`, the source
    * position of the first frame (`currentFrame` in an audio worklet), to detect lost audio:
    * a jump ahead starts a new chunk at its real position, and a repeated range is dropped.
+   * Throws RangeError for a wrong shape, NaN, or a position above Number.MAX_SAFE_INTEGER.
    * Input that throws does not move the stream.
    */
   push(input: Float32Array | Int16Array | readonly Float32Array[], frameIndex?: number): PcmChunk[]
@@ -16,6 +17,14 @@ export type PcmNormalizer = {
   readonly nextSample: number
 }
 
+// How it works. The notes are here because comments in the code below count in the published size.
+// - Channels are averaged, half up. Every port then computes the same integer sums: a windowed sinc in Q15.
+// - `frame` and `next` count from the first frame, which had the frameIndex `origin`.
+// - Output k sits at input k * down / up: a frame, and one of `up` phases before the next frame. It needs
+//   `before` frames ahead of that frame and `half` after it. So `held` keeps the last frames for the next
+//   push, and flush() puts silence where no audio will come.
+// - k * down can pass 2 ** 53 long before k does. `scaled` never forms that product.
+// - push() copies a list of channels first, so that a hole in it is seen as a missing channel.
 export type PcmNormalizerOptions = {
   /** Whole hertz from 8,000 to 192,000. */
   sampleRate: number
@@ -25,9 +34,14 @@ export type PcmNormalizerOptions = {
 }
 
 const RATE = 16000
-const BLOCK = 4096
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
+const clamp = (value: number) => Math.min(32767, Math.max(-32768, Math.floor(value)))
+
+// floor(value * by / over)
+const scaled = (value: number, by: number, over: number) =>
+  ((value - value % over) / over) * by + Math.floor(((value % over) * by) / over)
 
 function bessel(x: number): number {
   let total = 1
@@ -36,7 +50,6 @@ function bessel(x: number): number {
 }
 const PEAK = bessel(8)
 
-// Windowed sinc in Q15 integers: every port computes the same sums.
 function tapsOf(phase: number, up: number, half: number, cutoff: number): Int16Array {
   const taps: number[] = []
   for (let n = 1 - half; n <= half; n++) {
@@ -44,14 +57,11 @@ function tapsOf(phase: number, up: number, half: number, cutoff: number): Int16A
     const window = bessel(8 * Math.sqrt(Math.max(0, 1 - (t / half) ** 2))) / PEAK
     taps.push(window * (t === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * t) / (Math.PI * t)))
   }
-  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
   const scale = 32768 / sum(taps)
   const quantized = taps.map((tap) => Math.floor(tap * scale + 0.5))
   quantized[quantized.indexOf(Math.max(...quantized))]! += 32768 - sum(quantized)
   return Int16Array.from(quantized)
 }
-
-const clamp = (value: number) => Math.min(32767, Math.max(-32768, Math.floor(value)))
 
 function assertWhole(value: number, name: string, low: number, high = Number.MAX_SAFE_INTEGER): void {
   if (!Number.isSafeInteger(value) || value < low || value > high) {
@@ -73,99 +83,87 @@ export function createPcmNormalizer({
   const half = up === down ? 0 : Math.ceil(24 / (2 * cutoff))
   const before = Math.max(0, half - 1)
   const phases: Int16Array[] = []
-  const history = new Int16Array(2 * half + BLOCK)
-  let origin: number | undefined // Frame index that sits at startSample.
-  let frame = 0 // Next input frame, from the origin.
-  let next = 0 // Next output, from startSample.
-  let base = 0 // Frame of history[0].
+  let origin: number | undefined
+  let frame = 0 // Next input.
+  let next = 0 // Next output.
+  let held = new Int16Array(before)
 
-  // The first output at or after a frame.
-  const outputAt = (position: number) => Math.max(0, Math.ceil((position * up) / down))
+  // Rounds up.
+  const outputAt = (position: number) => Math.max(0, -scaled(-position, up, down))
 
-  // The first input frame that the next output needs.
-  const firstInput = () => Math.floor((next * down) / up) - before
-
-  function restart(): void {
-    history.fill(0)
-    base = frame - before
-    next = outputAt(frame)
+  function restart(at: number): void {
+    held = new Int16Array(before)
+    frame = at
+    next = outputAt(at)
   }
-  restart()
 
-  // Writes the outputs below `end` and drops used input.
-  function filter(output: Int16Array, offset: number, end: number): void {
+  function run(input: Int16Array): PcmChunk[] {
+    let from = scaled(next, down, up) - before - frame + held.length
+    let phase = ((next % up) * down) % up
+    const frames = new Int16Array(held.length + input.length)
+    frames.set(held)
+    frames.set(input, held.length)
+    frame += input.length
+    const offset = next
+    const end = outputAt(frame - half)
+    const samples = new Int16Array(Math.max(0, end - next))
     for (; next < end; next++) {
-      const phase = (next * down) % up
-      const from = firstInput() - base
+      let total = frames[from]!
       if (half) {
         const taps = (phases[phase] ??= tapsOf(phase, up, half, cutoff))
-        let sum = 16384
-        for (let i = 0; i < taps.length; i++) sum += history[from + i]! * taps[i]!
-        output[next - offset] = clamp(sum / 32768)
-      } else output[next - offset] = history[from]!
+        total = 16384
+        for (let i = 0; i < taps.length; i++) total += frames[from + i]! * taps[i]!
+        total /= 32768
+      }
+      samples[next - offset] = clamp(total)
+      phase += down
+      from += Math.floor(phase / up)
+      phase %= up
     }
-    const keep = Math.max(base, Math.min(frame, firstInput()))
-    history.copyWithin(0, keep - base)
-    base = keep
+    held = frames.slice(from)
+    return samples.length ? [{ startSample: startSample + offset, samples }] : []
   }
 
   function flush(): PcmChunk[] {
-    const offset = next
-    const end = outputAt(frame)
-    const samples = new Int16Array(end - next)
-    history.fill(0, frame - base)
-    filter(samples, offset, end)
-    restart()
-    return samples.length ? [{ startSample: startSample + offset, samples }] : []
+    const end = frame
+    const chunks = run(new Int16Array(half))
+    restart(end)
+    return chunks
   }
 
   return {
     push(input, frameIndex) {
-      const planes = Array.isArray(input) ? (input as Float32Array[]) : null
-      const flat = input as Float32Array | Int16Array
-      const integers = flat instanceof Int16Array
-      const frames = planes ? planes[0]?.length : flat.length / channels
-      if (planes
-        ? planes.length !== channels || planes.some((plane) => !(plane instanceof Float32Array) || plane.length !== frames)
-        : !(integers || flat instanceof Float32Array) || frames! % 1) {
+      const planar = Array.isArray(input)
+      const planes: ArrayLike<number>[] = planar ? [...input] : [input as Int16Array]
+      const integers = input instanceof Int16Array
+      const stride = planar ? 1 : channels
+      const frames = planes[0]?.length! / stride
+      if (planes.length * stride !== channels || frames % 1 || planes.some((plane) =>
+        !(integers || plane instanceof Float32Array) || plane.length !== frames * stride)) {
         throw new RangeError(`Expected whole frames of ${channels} channels`)
       }
       if (frameIndex !== undefined) assertWhole(frameIndex, "frameIndex", 0)
       if (!frames) return []
+      const zero = frameIndex === undefined ? origin : origin ?? frameIndex - frame
+      const first = frameIndex === undefined ? frame : frameIndex - zero!
+      const last = first + frames
+      assertWhole(Math.max(last + half, startSample + outputAt(last)), "The end position", 0)
 
       const mono = new Int16Array(frames)
       for (let i = 0; i < frames; i++) {
-        let sum = 0
+        let total = 0
         for (let c = 0; c < channels; c++) {
-          const value = planes ? planes[c]![i]! : flat[i * channels + c]!
+          const value = planar ? planes[c]![i]! : planes[0]![i * channels + c]!
           if (value !== value) throw new RangeError("Audio samples must not be NaN")
-          sum += integers ? value : clamp(value * 32768 + 0.5)
+          total += integers ? value : clamp(value * 32768 + 0.5)
         }
-        mono[i] = Math.floor((2 * sum + channels) / (2 * channels)) // Half up.
+        mono[i] = Math.floor((2 * total + channels) / (2 * channels))
       }
 
-      const chunks: PcmChunk[] = []
-      let read = 0
-      if (frameIndex !== undefined) {
-        origin ??= frameIndex - frame
-        const jump = frameIndex - origin - frame
-        if (jump > 0) {
-          chunks.push(...flush())
-          frame += jump
-          restart()
-        } else read = Math.min(frames, -jump)
-      }
-      const offset = next
-      const samples = new Int16Array(Math.max(0, outputAt(frame + frames - read - half) - next))
-      while (read < frames) {
-        const block = mono.subarray(read, read + history.length - frame + base)
-        history.set(block, frame - base)
-        read += block.length
-        frame += block.length
-        filter(samples, offset, outputAt(frame - half))
-      }
-      if (samples.length) chunks.push({ startSample: startSample + offset, samples })
-      return chunks
+      origin = zero
+      const chunks = first > frame ? flush() : []
+      if (first > frame) restart(first)
+      return [...chunks, ...run(mono.subarray(frame - first))]
     },
     flush,
     get nextSample() {
@@ -174,12 +172,9 @@ export function createPcmNormalizer({
   }
 }
 
-/** Little endian on every machine, as the runtime reads it. */
+/** Little endian on every machine. */
 export function encodePcm16(samples: Int16Array): Uint8Array {
-  const bytes = new Uint8Array(samples.length * 2)
-  for (let i = 0; i < samples.length; i++) {
-    bytes[2 * i] = samples[i]!
-    bytes[2 * i + 1] = samples[i]! >> 8
-  }
-  return bytes
+  const bytes = new DataView(new ArrayBuffer(samples.length * 2))
+  samples.forEach((sample, i) => bytes.setInt16(2 * i, sample, true))
+  return new Uint8Array(bytes.buffer)
 }

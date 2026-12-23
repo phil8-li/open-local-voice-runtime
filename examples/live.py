@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 from array import array
 from collections.abc import Iterable, Iterator
+from contextlib import ExitStack
 import math
 from pathlib import Path
 import queue
@@ -22,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if (REPO_ROOT / "local_voice_runtime").is_dir():
     sys.path.insert(0, str(REPO_ROOT))
 
+from local_voice import InvalidAudioError  # noqa: E402
 from local_voice_runtime import (  # noqa: E402
     SAMPLE_RATE, Commit, End, EngineError, EngineHost, EngineInfo, EnergyVad, Event, LiveSession, Partial, Problem,
     Recognition, RecognitionRequest, select_engine,
@@ -105,22 +107,32 @@ def main() -> int:
     parser.add_argument("--engine", default="auto", help="engine name from `local-voice-live doctor`")
     args = parser.parse_args()
 
-    if args.demo:
-        engine, vad, chunks = DemoEngine, EnergyVad(), paced(demo_audio())
-    else:
-        try:
-            engine, vad = select_engine(args.engine), None
-        except EngineError as error:
-            print(f"{error.detail}. {error.hint}", file=sys.stderr)
-            return 2
-        if args.audio == "-":
-            chunks = iter(lambda: sys.stdin.buffer.read(2 * CHUNK), b"")
+    with ExitStack() as cleanup:  # Closes the file and the engine on every way out.
+        if args.demo:
+            engine, vad, chunks = DemoEngine, EnergyVad(), paced(demo_audio())
         else:
-            from local_voice_runtime import open_audio
-            chunks = paced(open_audio(args.audio).read(chunk_samples=CHUNK))
+            try:
+                engine, vad = select_engine(args.engine), None
+            except EngineError as error:
+                print(f"{error.detail}. {error.hint}", file=sys.stderr)
+                return 2
+            if args.audio == "-":
+                # Waits for a whole chunk. The last one can be shorter: feed() can carry half a sample.
+                chunks = iter(lambda: sys.stdin.buffer.read(2 * CHUNK), b"")
+            else:
+                from local_voice_runtime import open_audio
+                try:
+                    audio = cleanup.enter_context(open_audio(args.audio))
+                except InvalidAudioError as error:
+                    print(f"This file cannot be read as WAV audio: {error}", file=sys.stderr)
+                    return 2
+                except OSError as error:
+                    print(f"The file did not open: {error.strerror}", file=sys.stderr)
+                    return 2
+                chunks = paced(audio.read(chunk_samples=CHUNK))
 
-    host = EngineHost(engine)  # Many sessions can share one host, and so one loaded model.
-    try:
+        host = EngineHost(engine)  # Many sessions can share one host, and so one loaded model.
+        cleanup.callback(host.close)
         loaded = load(host)
         if isinstance(loaded, EngineError):
             print(f"{loaded.detail}. {loaded.hint}", file=sys.stderr)
@@ -136,8 +148,6 @@ def main() -> int:
         finally:
             session.cancel()  # Changes nothing after a complete finish.
         return 0 if report.state == "completed" else 3
-    finally:
-        host.close()
 
 
 if __name__ == "__main__":

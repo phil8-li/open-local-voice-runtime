@@ -717,9 +717,12 @@ export function joinTranscript(parts: Iterable<string>): string {
 }
 
 function longAudioWords(raw: unknown): LongAudioWord[] | null {
-  if (!Array.isArray(raw) || !raw.length || raw.length > VOICE_STREAM_MAX_TIMESTAMP_WORDS) return null
+  if (!Array.isArray(raw)) return null
+  const { length } = raw
+  if (!length || length > VOICE_STREAM_MAX_TIMESTAMP_WORDS) return null
   const words: LongAudioWord[] = []
-  for (const item of raw) {
+  for (let i = 0; i < length; i++) {
+    const item = field(raw, String(i))
     const text = safeField(item, "text")
     const startSample = safeField(item, "startSample")
     const endSample = safeField(item, "endSample")

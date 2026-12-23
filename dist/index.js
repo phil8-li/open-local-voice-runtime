@@ -517,10 +517,14 @@ export function joinTranscript(parts) {
     return joined.text();
 }
 function longAudioWords(raw) {
-    if (!Array.isArray(raw) || !raw.length || raw.length > VOICE_STREAM_MAX_TIMESTAMP_WORDS)
+    if (!Array.isArray(raw))
+        return null;
+    const { length } = raw;
+    if (!length || length > VOICE_STREAM_MAX_TIMESTAMP_WORDS)
         return null;
     const words = [];
-    for (const item of raw) {
+    for (let i = 0; i < length; i++) {
+        const item = field(raw, String(i));
         const text = safeField(item, "text");
         const startSample = safeField(item, "startSample");
         const endSample = safeField(item, "endSample");

@@ -9,6 +9,7 @@ export type PcmNormalizer = {
      * Interleaved samples, or one Float32Array per channel. Pass `frameIndex`, the source
      * position of the first frame (`currentFrame` in an audio worklet), to detect lost audio:
      * a jump ahead starts a new chunk at its real position, and a repeated range is dropped.
+     * Throws RangeError for a wrong shape, NaN, or a position above Number.MAX_SAFE_INTEGER.
      * Input that throws does not move the stream.
      */
     push(input: Float32Array | Int16Array | readonly Float32Array[], frameIndex?: number): PcmChunk[];
@@ -26,5 +27,5 @@ export type PcmNormalizerOptions = {
 };
 /** Downmix, filter and resample. Any split of the input gives the same samples. */
 export declare function createPcmNormalizer({ sampleRate, channels, startSample, }: PcmNormalizerOptions): PcmNormalizer;
-/** Little endian on every machine, as the runtime reads it. */
+/** Little endian on every machine. */
 export declare function encodePcm16(samples: Int16Array): Uint8Array;
