@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 /**
- * Cross-runtime voice stream replay CLI (Node 24+ / TypeScript dist runtime).
+ * Cross-runtime voice stream replay CLI (Node 24+ / @phil8-li/open-local-voice-runtime).
  *
  * Reads NDJSON wire events from a file, stdin, or --demo and replays them through
- * replayVoiceStreamEvents() from ../dist/index.js, printing canonical JSON to stdout.
+ * replayVoiceStreamEvents(), printing canonical JSON to stdout.
  */
 import fs from "node:fs"
 import process from "node:process"
-import { replayVoiceStreamEvents } from "../dist/index.js"
+import { parseArgs } from "node:util"
+import { replayVoiceStreamEvents } from "@phil8-li/open-local-voice-runtime"
 
 const DEMO_RECORDING_ID = "rec-parity-demo-1"
+const DEMO_STALE_RECORDING_ID = "rec-stale-previous-0"
+
+// Exercises interim updates, proper-noun correction, open-segment stale recordingId and
+// out-of-order lower revision before final, duplicate final after lock, and late post-end event.
 const DEMO_NDJSON = [
   { type: "ready", recordingId: DEMO_RECORDING_ID },
   {
@@ -55,6 +60,22 @@ const DEMO_NDJSON = [
   {
     type: "transcript",
     segmentId: "seg-0",
+    recordingId: DEMO_STALE_RECORDING_ID,
+    revision: 99,
+    text: "stale final from previous recording",
+    isFinal: true,
+  },
+  {
+    type: "transcript",
+    segmentId: "seg-0",
+    recordingId: DEMO_RECORDING_ID,
+    revision: 1,
+    text: "out-of-order lower revision while segment open",
+    isFinal: false,
+  },
+  {
+    type: "transcript",
+    segmentId: "seg-0",
     recordingId: DEMO_RECORDING_ID,
     detectedLanguage: "zh-en",
     revision: 3,
@@ -75,7 +96,23 @@ const DEMO_NDJSON = [
       ],
     },
   },
+  {
+    type: "transcript",
+    segmentId: "seg-0",
+    recordingId: DEMO_RECORDING_ID,
+    revision: 4,
+    text: "duplicate final overwrite attempt",
+    isFinal: true,
+  },
   { type: "end", recordingId: DEMO_RECORDING_ID },
+  {
+    type: "transcript",
+    segmentId: "seg-late",
+    recordingId: DEMO_RECORDING_ID,
+    revision: 1,
+    text: "late transcript after end",
+    isFinal: true,
+  },
 ].map((event) => JSON.stringify(event))
 
 function usage() {
@@ -106,43 +143,46 @@ function parseNonNegativeInt(raw, flagName) {
   return value
 }
 
-function parseArgs(argv) {
-  const args = {
-    file: null,
-    demo: false,
-    recordingId: undefined,
-    abortAfterEventIndex: undefined,
-    maxSegments: undefined,
-    pretty: false,
-    help: false,
+function parseCliArgs(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      file: { type: "string" },
+      demo: { type: "boolean", default: false },
+      "recording-id": { type: "string" },
+      "abort-after": { type: "string" },
+      "max-segments": { type: "string" },
+      pretty: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  })
+
+  if (values.demo && values.file !== undefined) {
+    throw new Error("--demo and --file are mutually exclusive")
   }
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i]
-    if (token === "-h" || token === "--help") {
-      args.help = true
-    } else if (token === "--demo") {
-      args.demo = true
-    } else if (token === "--pretty") {
-      args.pretty = true
-    } else if (token === "--file") {
-      if (i + 1 >= argv.length) throw new Error("--file requires a path")
-      args.file = argv[++i]
-    } else if (token === "--recording-id") {
-      if (i + 1 >= argv.length) throw new Error("--recording-id requires a value")
-      args.recordingId = argv[++i]
-    } else if (token === "--abort-after") {
-      if (i + 1 >= argv.length) throw new Error("--abort-after requires an integer")
-      args.abortAfterEventIndex = parseNonNegativeInt(argv[++i], "--abort-after")
-    } else if (token === "--max-segments") {
-      if (i + 1 >= argv.length) throw new Error("--max-segments requires an integer")
-      const value = parseNonNegativeInt(argv[++i], "--max-segments")
-      if (value < 1) throw new RangeError("--max-segments must be >= 1")
-      args.maxSegments = value
-    } else {
-      throw new Error(`Unknown argument: ${token}`)
-    }
+
+  let abortAfterEventIndex
+  if (values["abort-after"] !== undefined) {
+    abortAfterEventIndex = parseNonNegativeInt(values["abort-after"], "--abort-after")
   }
-  return args
+
+  let maxSegments
+  if (values["max-segments"] !== undefined) {
+    maxSegments = parseNonNegativeInt(values["max-segments"], "--max-segments")
+    if (maxSegments < 1) throw new RangeError("--max-segments must be >= 1")
+  }
+
+  return {
+    file: values.file,
+    demo: Boolean(values.demo),
+    recordingId: values["recording-id"],
+    abortAfterEventIndex,
+    maxSegments,
+    pretty: Boolean(values.pretty),
+    help: Boolean(values.help),
+  }
 }
 
 function splitNdjson(text) {
@@ -163,7 +203,7 @@ async function readStdin() {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2))
+  const args = parseCliArgs(process.argv.slice(2))
   if (args.help) {
     usage()
     process.exit(0)
@@ -173,7 +213,7 @@ async function main() {
   if (args.demo) {
     lines = DEMO_NDJSON
     if (args.recordingId === undefined) args.recordingId = DEMO_RECORDING_ID
-  } else if (args.file !== null) {
+  } else if (args.file !== undefined) {
     lines = splitNdjson(fs.readFileSync(args.file, "utf8"))
   } else {
     lines = splitNdjson(await readStdin())

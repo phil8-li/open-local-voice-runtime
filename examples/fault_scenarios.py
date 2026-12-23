@@ -2,12 +2,18 @@
 """Runnable Python fault & recovery examples for open-local-voice-runtime.
 
 Scenarios (--scenario disconnect|no-device|permission-denied|all):
-  1. disconnect: mid-stream PCM truncation (odd trailing byte) -> InvalidAudioError,
-     single end_utt + on_release, zero partial text committed, clean fresh-session recovery.
+  1. disconnect: covers BOTH (a) mid-stream PCM truncation leaving an odd trailing byte
+     on stop() -> InvalidAudioError, AND (b) mid-stream transport/recognizer exception
+     during drain() -> RuntimeError. Verifies single end_utt + on_release before
+     on_terminal, pre-fault interim existed and was purged, zero partial text committed,
+     and clean recovery on a fresh session.
   2. no-device: host capture probe finds zero input devices -> explicit "unsupported"
-     error and unavailable device capability, zero leaked sessions, no network fallback.
+     error and unavailable device capability, zero sessions started or leaked in host
+     registry, local offline capability contract only, and clean recovery once a local
+     device is attached.
   3. permission-denied: mid-stream OS mic permission revocation -> immediate single
-     device release, buffered interim purged, late racing final rejected, zero commit.
+     device release before on_terminal, pre-revoke interim existed and was purged, late
+     chunks & racing finals rejected, zero committed text, and clean recovery on re-grant.
 """
 from __future__ import annotations
 
@@ -33,17 +39,27 @@ from local_voice import (  # noqa: E402
 
 
 class _FaultDemoRecognizer:
-    """Deterministic local recognizer tracking exact lifecycle calls."""
+    """Deterministic local recognizer tracking exact lifecycle calls and optional mid-stream fault."""
 
     provider = "synthetic-local-fault-demo"
 
-    def __init__(self, *, interim_text: str, final_text: str) -> None:
+    def __init__(
+        self,
+        *,
+        interim_text: str,
+        final_text: str,
+        fail_on_process_call: int | None = None,
+        fail_message: str = "Audio transport stream disconnected",
+    ) -> None:
         self._interim_text = interim_text
         self._final_text = final_text
+        self._fail_on_process_call = fail_on_process_call
+        self._fail_message = fail_message
         self._received = bytearray()
         self._ended = False
         self.start_calls = 0
         self.end_calls = 0
+        self.process_calls = 0
 
     def capabilities(self) -> dict[str, object]:
         return {
@@ -60,6 +76,9 @@ class _FaultDemoRecognizer:
 
     def process_raw(self, data: bytes, no_search: bool, full_utt: bool) -> None:
         del no_search, full_utt
+        self.process_calls += 1
+        if self._fail_on_process_call is not None and self.process_calls == self._fail_on_process_call:
+            raise RuntimeError(self._fail_message)
         self._received.extend(data)
 
     def end_utt(self) -> None:
@@ -75,69 +94,130 @@ class _FaultDemoRecognizer:
         return SimpleNamespace(hypstr=self._final_text if self._ended else self._interim_text)
 
 
+class _LiveInterimView:
+    """Minimal single-stream live interim tracker updated from DecodeSession wire events."""
+
+    def __init__(self) -> None:
+        self.events: list[dict[str, object]] = []
+        self.active_interim: str = ""
+
+    def __call__(self, event: dict[str, object]) -> None:
+        self.events.append(event)
+        kind = event.get("type")
+        if kind == "transcript":
+            if event.get("isFinal"):
+                self.active_interim = ""
+            else:
+                self.active_interim = str(event.get("text", ""))
+        elif kind in ("end", "error"):
+            self.active_interim = ""
+
+
 def _even_pcm(sample_count: int = 320) -> bytes:
     return b"\x01\x02" * sample_count
 
 
 def run_disconnect_scenario() -> dict[str, Any]:
-    """Scenario 1: Mid-stream PCM truncation leaves odd trailing byte, then recovers cleanly."""
-    recording_id = "rec-fault-disconnect-1"
-    recognizer = _FaultDemoRecognizer(
+    """Scenario 1: Mid-stream odd-byte truncation AND mid-stream drain exception, then clean recovery."""
+    # Sub-case A: Mid-stream truncation leaving an odd trailing PCM byte on stop().
+    trunc_id = "rec-fault-disconnect-odd-1"
+    trunc_recognizer = _FaultDemoRecognizer(
         interim_text="打开 Open Local...",
-        final_text="SHOULD NEVER COMMIT ON DISCONNECT",
+        final_text="SHOULD NEVER COMMIT ON TRUNCATED DISCONNECT",
     )
-    events: list[dict[str, object]] = []
-    callback_order: list[str] = []
-    terminal_outcomes: list[SessionOutcome] = []
+    trunc_view = _LiveInterimView()
+    trunc_order: list[str] = []
+    trunc_terminals: list[SessionOutcome] = []
 
-    def on_release() -> None:
-        callback_order.append("release")
-
-    def on_terminal(outcome: SessionOutcome) -> None:
-        callback_order.append("terminal")
-        terminal_outcomes.append(outcome)
-
-    session = DecodeSession(
-        recognizer,
-        recording_id=recording_id,
-        on_event=events.append,
-        on_release=on_release,
-        on_terminal=on_terminal,
+    trunc_session = DecodeSession(
+        trunc_recognizer,
+        recording_id=trunc_id,
+        on_event=trunc_view,
+        on_release=lambda: trunc_order.append("release"),
+        on_terminal=lambda outcome: (trunc_order.append("terminal"), trunc_terminals.append(outcome)),
     )
-    session.feed(_even_pcm(320))
-    session.drain()
-    # Stream disconnects mid-sample, leaving an odd trailing byte (319 bytes).
-    session.feed(b"\x03" * 319)
+    trunc_session.feed(_even_pcm(320))
+    trunc_session.drain()
+    interim_before_trunc = trunc_view.active_interim
+    # Stream drops mid-sample, leaving an odd trailing byte (319 bytes).
+    trunc_session.feed(b"\x03" * 319)
 
-    raised_error_type: str | None = None
-    raised_error_message: str | None = None
+    trunc_error_type: str | None = None
+    trunc_error_message: str | None = None
     try:
-        session.stop()
+        trunc_session.stop()
     except InvalidAudioError as error:
-        raised_error_type = type(error).__name__
-        raised_error_message = str(error)
+        trunc_error_type = type(error).__name__
+        trunc_error_message = str(error)
 
-    # Even if a late final arrives on the wire after disconnect, replay rejects it.
-    wire_with_late_final = [
-        *events,
+    interim_after_trunc = trunc_view.active_interim
+    trunc_wire = [
+        *trunc_view.events,
         {
             "type": "transcript",
-            "recordingId": recording_id,
+            "recordingId": trunc_id,
             "segmentId": "seg-0",
             "revision": 2,
-            "text": "late racing final after disconnect",
+            "text": "late racing final after odd-byte disconnect",
             "isFinal": True,
         },
     ]
-    replay = replay_voice_stream_events(wire_with_late_final, recording_id=recording_id)
+    trunc_replay = replay_voice_stream_events(trunc_wire, recording_id=trunc_id)
 
-    # Recovery: discard failed session/recognizer and start a fresh recording.
-    recovery_recording_id = "rec-fault-disconnect-recovery-2"
+    # Sub-case B: Mid-stream transport/recognizer exception during drain().
+    drop_id = "rec-fault-disconnect-drop-2"
+    drop_recognizer = _FaultDemoRecognizer(
+        interim_text="打开 Kubernetes...",
+        final_text="SHOULD NEVER COMMIT ON TRANSPORT DROP",
+        fail_on_process_call=2,
+        fail_message="Audio transport stream disconnected mid-utterance",
+    )
+    drop_view = _LiveInterimView()
+    drop_order: list[str] = []
+    drop_terminals: list[SessionOutcome] = []
+
+    drop_session = DecodeSession(
+        drop_recognizer,
+        recording_id=drop_id,
+        on_event=drop_view,
+        on_release=lambda: drop_order.append("release"),
+        on_terminal=lambda outcome: (drop_order.append("terminal"), drop_terminals.append(outcome)),
+    )
+    drop_session.feed(_even_pcm(320))
+    drop_session.drain()
+    interim_before_drop = drop_view.active_interim
+
+    drop_error_type: str | None = None
+    drop_error_message: str | None = None
+    drop_session.feed(_even_pcm(320))
+    try:
+        drop_session.drain()
+    except RuntimeError as error:
+        drop_error_type = type(error).__name__
+        drop_error_message = str(error)
+
+    interim_after_drop = drop_view.active_interim
+    late_drop_feed_accepted = drop_session.feed(_even_pcm(160))
+    drop_wire = [
+        *drop_view.events,
+        {
+            "type": "transcript",
+            "recordingId": drop_id,
+            "segmentId": "seg-0",
+            "revision": 2,
+            "text": "late racing final after transport drop",
+            "isFinal": True,
+        },
+    ]
+    drop_replay = replay_voice_stream_events(drop_wire, recording_id=drop_id)
+
+    # Recovery: discard failed recognizers and start a fresh recording session.
+    recovery_id = "rec-fault-disconnect-recovery-3"
     recovery_recognizer = _FaultDemoRecognizer(
         interim_text="恢复录音中...",
         final_text="恢复录音成功 Open Local Voice Runtime",
     )
-    recovery_events: list[dict[str, object]] = []
+    recovery_view = _LiveInterimView()
     recovery_releases = 0
 
     def on_recovery_release() -> None:
@@ -146,47 +226,79 @@ def run_disconnect_scenario() -> dict[str, Any]:
 
     recovery_session = DecodeSession(
         recovery_recognizer,
-        recording_id=recovery_recording_id,
-        on_event=recovery_events.append,
+        recording_id=recovery_id,
+        on_event=recovery_view,
         on_release=on_recovery_release,
     )
     recovery_session.feed(_even_pcm(320))
     recovery_session.drain()
     recovery_session.feed(_even_pcm(320))
     recovery_outcome = recovery_session.stop()
-    recovery_replay = replay_voice_stream_events(recovery_events, recording_id=recovery_recording_id)
+    recovery_replay = replay_voice_stream_events(recovery_view.events, recording_id=recovery_id)
 
-    passed = (
-        raised_error_type == "InvalidAudioError"
-        and recognizer.end_calls == 1
-        and callback_order == ["release", "terminal"]
-        and len(terminal_outcomes) == 1
-        and terminal_outcomes[0].status == "error"
-        and replay["status"] == "error"
-        and replay["confirmedText"] == ""
-        and replay["confirmedSegments"] == []
-        and replay["rejectedCounts"]["terminal"] == 1
-        and recovery_outcome.status == "completed"
+    trunc_ok = (
+        trunc_error_type == "InvalidAudioError"
+        and interim_before_trunc == "打开 Open Local..."
+        and interim_after_trunc == ""
+        and trunc_recognizer.end_calls == 1
+        and trunc_order == ["release", "terminal"]
+        and len(trunc_terminals) == 1
+        and trunc_terminals[0].status == "error"
+        and trunc_replay["status"] == "error"
+        and trunc_replay["confirmedText"] == ""
+        and trunc_replay["confirmedSegments"] == []
+        and trunc_replay["rejectedCounts"]["terminal"] == 1
+    )
+    drop_ok = (
+        drop_error_type == "RuntimeError"
+        and interim_before_drop == "打开 Kubernetes..."
+        and interim_after_drop == ""
+        and late_drop_feed_accepted is False
+        and drop_recognizer.end_calls == 1
+        and drop_order == ["release", "terminal"]
+        and len(drop_terminals) == 1
+        and drop_terminals[0].status == "error"
+        and drop_replay["status"] == "error"
+        and drop_replay["confirmedText"] == ""
+        and drop_replay["confirmedSegments"] == []
+        and drop_replay["rejectedCounts"]["terminal"] == 1
+    )
+    recovery_ok = (
+        recovery_outcome.status == "completed"
         and recovery_releases == 1
+        and recovery_recognizer.end_calls == 1
         and recovery_replay["confirmedText"] == "恢复录音成功 Open Local Voice Runtime"
     )
 
     return {
         "scenario": "disconnect",
-        "passed": passed,
-        "raisedError": {"type": raised_error_type, "message": raised_error_message},
-        "endUttCalls": recognizer.end_calls,
-        "releaseCalls": callback_order.count("release"),
-        "terminalCalls": callback_order.count("terminal"),
-        "callbackOrder": callback_order,
-        "interimSeen": [ev["text"] for ev in replay["interimHistory"]],
-        "confirmedText": replay["confirmedText"],
-        "confirmedSegments": replay["confirmedSegments"],
-        "wireReplay": replay,
+        "passed": trunc_ok and drop_ok and recovery_ok,
+        "raisedError": {"type": trunc_error_type, "message": trunc_error_message},
+        "interimBeforeFault": interim_before_trunc,
+        "interimAfterFault": interim_after_trunc,
+        "endUttCalls": trunc_recognizer.end_calls,
+        "releaseCalls": trunc_order.count("release"),
+        "terminalCalls": trunc_order.count("terminal"),
+        "callbackOrder": trunc_order,
+        "confirmedText": trunc_replay["confirmedText"],
+        "confirmedSegments": trunc_replay["confirmedSegments"],
+        "wireReplay": trunc_replay,
+        "midStreamException": {
+            "passed": drop_ok,
+            "raisedError": {"type": drop_error_type, "message": drop_error_message},
+            "interimBeforeFault": interim_before_drop,
+            "interimAfterFault": interim_after_drop,
+            "endUttCalls": drop_recognizer.end_calls,
+            "callbackOrder": drop_order,
+            "lateFeedAccepted": late_drop_feed_accepted,
+            "confirmedText": drop_replay["confirmedText"],
+            "wireReplay": drop_replay,
+        },
         "recovery": {
-            "recordingId": recovery_recording_id,
+            "recordingId": recovery_id,
             "status": recovery_outcome.status,
             "releaseCalls": recovery_releases,
+            "endUttCalls": recovery_recognizer.end_calls,
             "confirmedText": recovery_replay["confirmedText"],
             "message": "Discard failed recognizer and start a fresh DecodeSession with a new recording_id.",
         },
@@ -197,13 +309,9 @@ def run_no_device_scenario() -> dict[str, Any]:
     """Scenario 2: Host capture probe finds zero input devices -> explicit unsupported error."""
     recording_id = "rec-fault-no-device-1"
     available_input_devices: list[str] = []
-    active_sessions = 0
-    network_fallback = False
+    active_sessions: dict[str, DecodeSession] = {}
 
-    recognizer = _FaultDemoRecognizer(
-        interim_text="unused",
-        final_text="unused",
-    )
+    recognizer = _FaultDemoRecognizer(interim_text="unused", final_text="unused")
     device_capability = (
         CapabilityDetail("available")
         if available_input_devices
@@ -213,43 +321,54 @@ def run_no_device_scenario() -> dict[str, Any]:
 
     wire_events: list[dict[str, object]] = []
     if device_capability.status != "available":
-        # Host fails closed before opening DecodeSession: zero leaked sessions, no network fallback.
+        # Host fails closed before opening DecodeSession: zero leaked sessions, explicit unsupported code.
         wire_events.append({"type": "error", "code": "unsupported", "recordingId": recording_id})
 
     replay = replay_voice_stream_events(wire_events, recording_id=recording_id)
+    emitted_error = next((ev for ev in wire_events if ev.get("type") == "error"), None)
+    error_code = str(emitted_error["code"]) if emitted_error is not None else None
 
-    # Recovery: once a local input device is attached, re-probe and open a fresh session.
+    # Recovery: once a local input device is attached, re-probe and open a fresh session in the registry.
     available_input_devices.append("local-usb-mic-0")
-    recovery_recording_id = "rec-fault-no-device-recovery-2"
+    recovery_id = "rec-fault-no-device-recovery-2"
     recovery_recognizer = _FaultDemoRecognizer(
         interim_text="麦克风已就绪...",
         final_text="麦克风已就绪 local capture active",
     )
-    recovery_events: list[dict[str, object]] = []
-    active_sessions += 1
-    try:
-        recovery_session = DecodeSession(
-            recovery_recognizer,
-            recording_id=recovery_recording_id,
-            on_event=recovery_events.append,
-        )
-        recovery_session.feed(_even_pcm(320))
-        recovery_session.drain()
-        recovery_outcome = recovery_session.stop()
-    finally:
-        active_sessions -= 1
-    recovery_replay = replay_voice_stream_events(recovery_events, recording_id=recovery_recording_id)
+    recovery_view = _LiveInterimView()
+    recovery_releases = 0
+
+    def on_recovery_release() -> None:
+        nonlocal recovery_releases
+        recovery_releases += 1
+        active_sessions.pop(recovery_id, None)
+
+    recovery_session = DecodeSession(
+        recovery_recognizer,
+        recording_id=recovery_id,
+        on_event=recovery_view,
+        on_release=on_recovery_release,
+    )
+    active_sessions[recovery_id] = recovery_session
+    recovery_session.feed(_even_pcm(320))
+    recovery_session.drain()
+    recovery_outcome = recovery_session.stop()
+    recovery_replay = replay_voice_stream_events(recovery_view.events, recording_id=recovery_id)
 
     passed = (
         device_capability.status == "unavailable"
+        and bool(device_capability.reason)
+        and provider_caps.provider == "pocketsphinx-en-us"
+        and not provider_caps.supports_language("zh")
         and recognizer.start_calls == 0
-        and active_sessions == 0
-        and network_fallback is False
-        and wire_events == [{"type": "error", "code": "unsupported", "recordingId": recording_id}]
+        and len(active_sessions) == 0
+        and error_code == "unsupported"
         and replay["status"] == "error"
         and replay["confirmedText"] == ""
         and replay["confirmedSegments"] == []
         and recovery_outcome.status == "completed"
+        and recovery_releases == 1
+        and recovery_recognizer.end_calls == 1
         and recovery_replay["confirmedText"] == "麦克风已就绪 local capture active"
     )
 
@@ -259,16 +378,17 @@ def run_no_device_scenario() -> dict[str, Any]:
         "deviceCapability": device_capability.to_dict(),
         "defaultProviderCapabilities": provider_caps.to_dict(),
         "recognizerStartCalls": recognizer.start_calls,
-        "activeSessions": active_sessions,
-        "networkFallback": network_fallback,
-        "errorCode": "unsupported",
+        "activeSessions": len(active_sessions),
+        "errorCode": error_code,
         "confirmedText": replay["confirmedText"],
         "confirmedSegments": replay["confirmedSegments"],
         "wireReplay": replay,
         "recovery": {
-            "recordingId": recovery_recording_id,
+            "recordingId": recovery_id,
             "detectedDevices": available_input_devices,
             "status": recovery_outcome.status,
+            "releaseCalls": recovery_releases,
+            "endUttCalls": recovery_recognizer.end_calls,
             "confirmedText": recovery_replay["confirmedText"],
             "message": "Connect or enable a local microphone and re-probe devices; never fall back to network ASR.",
         },
@@ -276,42 +396,37 @@ def run_no_device_scenario() -> dict[str, Any]:
 
 
 def run_permission_denied_scenario() -> dict[str, Any]:
-    """Scenario 3: Mid-stream OS mic permission revocation -> immediate release, zero commit."""
+    """Scenario 3: Mid-stream OS mic permission revocation -> immediate release, purged interim, zero commit."""
     recording_id = "rec-fault-perm-1"
     recognizer = _FaultDemoRecognizer(
         interim_text="打开 Open Local Voice Runtime",
         final_text="SHOULD NEVER COMMIT AFTER PERMISSION REVOKED",
     )
-    events: list[dict[str, object]] = []
+    view = _LiveInterimView()
     callback_order: list[str] = []
     terminal_outcomes: list[SessionOutcome] = []
-
-    def on_release() -> None:
-        callback_order.append("release")
-
-    def on_terminal(outcome: SessionOutcome) -> None:
-        callback_order.append("terminal")
-        terminal_outcomes.append(outcome)
 
     session = DecodeSession(
         recognizer,
         recording_id=recording_id,
-        on_event=events.append,
-        on_release=on_release,
-        on_terminal=on_terminal,
+        on_event=view,
+        on_release=lambda: callback_order.append("release"),
+        on_terminal=lambda outcome: (callback_order.append("terminal"), terminal_outcomes.append(outcome)),
     )
     session.feed(_even_pcm(320))
     session.drain()
+    interim_before_revoke = view.active_interim
 
     # Mid-stream OS microphone permission is revoked by user / OS privacy control.
     outcome = session.revoke("os-microphone-permission-denied")
-    # Repeated revoke/cancel and late audio chunks are ignored with zero extra release calls.
+    # Repeated revoke and late audio chunks are ignored with zero extra release calls.
     session.revoke("duplicate-revoke")
     late_feed_accepted = session.feed(_even_pcm(160))
+    interim_after_revoke = view.active_interim
 
-    # Inject a racing late final on the wire after permission-denied error.
+    # Inject a racing late final and end on the wire after permission-denied error.
     wire_with_racing_final = [
-        *events,
+        *view.events,
         {
             "type": "transcript",
             "recordingId": recording_id,
@@ -325,36 +440,49 @@ def run_permission_denied_scenario() -> dict[str, Any]:
     replay = replay_voice_stream_events(wire_with_racing_final, recording_id=recording_id)
 
     # Recovery: after user explicitly re-grants OS mic permission, start a fresh session.
-    recovery_recording_id = "rec-fault-perm-recovery-2"
+    recovery_id = "rec-fault-perm-recovery-2"
     recovery_recognizer = _FaultDemoRecognizer(
         interim_text="权限已恢复...",
         final_text="权限已恢复 local dictation resumed",
     )
-    recovery_events: list[dict[str, object]] = []
+    recovery_view = _LiveInterimView()
+    recovery_releases = 0
+
+    def on_recovery_release() -> None:
+        nonlocal recovery_releases
+        recovery_releases += 1
+
     recovery_session = DecodeSession(
         recovery_recognizer,
-        recording_id=recovery_recording_id,
-        on_event=recovery_events.append,
+        recording_id=recovery_id,
+        on_event=recovery_view,
+        on_release=on_recovery_release,
     )
     recovery_session.feed(_even_pcm(320))
     recovery_session.drain()
     recovery_outcome = recovery_session.stop()
-    recovery_replay = replay_voice_stream_events(recovery_events, recording_id=recovery_recording_id)
+    recovery_replay = replay_voice_stream_events(recovery_view.events, recording_id=recovery_id)
 
-    emitted_error = next((ev for ev in events if ev.get("type") == "error"), None)
+    emitted_error = next((ev for ev in view.events if ev.get("type") == "error"), None)
     passed = (
-        outcome.status == "revoked"
+        interim_before_revoke == "打开 Open Local Voice Runtime"
+        and interim_after_revoke == ""
+        and outcome.status == "revoked"
         and outcome.text == ""
         and late_feed_accepted is False
         and session.stats()["ignored_chunks"] == 1
         and recognizer.end_calls == 1
         and callback_order == ["release", "terminal"]
+        and len(terminal_outcomes) == 1
+        and terminal_outcomes[0].status == "revoked"
         and emitted_error == {"type": "error", "code": "permission-denied", "recordingId": recording_id}
         and replay["status"] == "error"
         and replay["confirmedText"] == ""
         and replay["confirmedSegments"] == []
         and replay["rejectedCounts"]["terminal"] == 2
         and recovery_outcome.status == "completed"
+        and recovery_releases == 1
+        and recovery_recognizer.end_calls == 1
         and recovery_replay["confirmedText"] == "权限已恢复 local dictation resumed"
     )
 
@@ -363,19 +491,22 @@ def run_permission_denied_scenario() -> dict[str, Any]:
         "passed": passed,
         "outcomeStatus": outcome.status,
         "emittedError": emitted_error,
+        "interimBeforeRevoke": interim_before_revoke,
+        "interimAfterRevoke": interim_after_revoke,
         "endUttCalls": recognizer.end_calls,
         "releaseCalls": callback_order.count("release"),
         "terminalCalls": callback_order.count("terminal"),
         "callbackOrder": callback_order,
         "lateFeedAccepted": late_feed_accepted,
         "sessionStats": session.stats(),
-        "interimPurged": replay["confirmedText"] == "" and replay["confirmedSegments"] == [],
         "confirmedText": replay["confirmedText"],
         "confirmedSegments": replay["confirmedSegments"],
         "wireReplay": replay,
         "recovery": {
-            "recordingId": recovery_recording_id,
+            "recordingId": recovery_id,
             "status": recovery_outcome.status,
+            "releaseCalls": recovery_releases,
+            "endUttCalls": recovery_recognizer.end_calls,
             "confirmedText": recovery_replay["confirmedText"],
             "message": "Prompt user to re-grant OS microphone permission, then open a new DecodeSession.",
         },

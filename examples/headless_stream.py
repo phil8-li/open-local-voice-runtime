@@ -111,6 +111,36 @@ class _BilingualDescriptor:
         }
 
 
+def find_abort_index(lines: Sequence[str], recording_id: str | None = None) -> int | None:
+    """Locate the last accepted pre-final, pre-terminal interim event index for --abort.
+
+    Stops scanning at the first terminal event (`end`/`error`) or the first accepted
+    `isFinal: True` transcript for the active recording so late post-end interims can
+    never shift the abort point past finalization.
+    """
+    probe_reducer = VoiceStreamTranscriptReducer(recording_id=recording_id)
+    abort_index: int | None = None
+    for idx, line in enumerate(lines):
+        parsed = parse_voice_stream_event(line)
+        if parsed is None:
+            continue
+        if recording_id is not None and parsed.get("recordingId") != recording_id:
+            continue
+        event_type = parsed["type"]
+        if event_type in ("end", "error"):
+            break
+        if event_type == "transcript":
+            accepted = probe_reducer(parsed)
+            if accepted is None:
+                continue
+            if accepted["isFinal"]:
+                break
+            abort_index = idx
+    if abort_index is None and lines:
+        return 0
+    return abort_index
+
+
 def consume_ndjson_headlessly(
     lines: Sequence[str],
     *,
@@ -118,28 +148,31 @@ def consume_ndjson_headlessly(
     abort: bool = False,
 ) -> dict[str, Any]:
     """Parse, reduce, and replay wire NDJSON with zero UI and zero second editor state."""
+    abort_index = find_abort_index(lines, recording_id) if abort else None
+
     parsed_count = 0
     invalid_frames = 0
     reducer = VoiceStreamTranscriptReducer(recording_id=recording_id)
     reduced_transcripts: list[dict[str, object]] = []
-    abort_index: int | None = None
+    stream_closed = False
 
     for idx, line in enumerate(lines):
         parsed = parse_voice_stream_event(line)
         if parsed is None:
             invalid_frames += 1
-            continue
-        parsed_count += 1
-        if parsed["type"] == "transcript":
-            accepted = reducer(parsed)
-            if accepted is not None:
-                reduced_transcripts.append(accepted)
-                if abort and not accepted["isFinal"]:
-                    # Mark the latest accepted interim as the mid-stream abort point.
-                    abort_index = idx
-
-    if abort and abort_index is None and lines:
-        abort_index = 0
+        else:
+            parsed_count += 1
+            if not stream_closed:
+                matches_recording = recording_id is None or parsed.get("recordingId") == recording_id
+                if matches_recording:
+                    if parsed["type"] in ("end", "error"):
+                        stream_closed = True
+                    elif parsed["type"] == "transcript":
+                        accepted = reducer(parsed)
+                        if accepted is not None:
+                            reduced_transcripts.append(accepted)
+        if abort_index is not None and idx == abort_index:
+            stream_closed = True
 
     replay = replay_voice_stream_events(
         lines,
@@ -151,6 +184,7 @@ def consume_ndjson_headlessly(
         "runtime": "python",
         "mode": "abort" if abort else "stop",
         "recordingId": recording_id,
+        "abortIndex": abort_index,
         "parsedFrames": parsed_count,
         "invalidFrames": invalid_frames,
         "reducedTranscripts": reduced_transcripts,
@@ -173,7 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.demo:
-        recording_id = args.recording_id or DEMO_RECORDING_ID
+        recording_id = args.recording_id if args.recording_id is not None else DEMO_RECORDING_ID
         lines = build_demo_ndjson(recording_id)
     elif args.file is not None:
         recording_id = args.recording_id
