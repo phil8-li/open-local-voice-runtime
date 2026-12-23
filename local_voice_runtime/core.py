@@ -193,7 +193,7 @@ class LiveCore:
         self.gaps = 0
         self.ended = False
         self.problem: Problem | None = None
-        self.late_results = self.partial_failures = self.retries = self.revised = 0
+        self.late_results = self.partial_failures = self.retries = self.revised = self.detector_errors = 0
         self._frames: deque[tuple[int, int, float, int]] = deque()  # start, end, probability, peak; from the floor on.
         self._above = self._above_from = 0
         self._open: _Utterance | None = None
@@ -210,6 +210,9 @@ class LiveCore:
         actions: list[Action] = []
         if self.ended or self._finishing:
             return actions
+        if not 0 <= probability <= 1:  # Not a probability. NaN counts as speech: a broken detector drops nothing.
+            self.detector_errors += 1
+            probability = 1.0 if probability != probability else min(1.0, max(0.0, probability))
         begin = self._now
         now = self._now = begin + samples
         self._frames.append((begin, now, probability, peak))
@@ -231,7 +234,9 @@ class LiveCore:
             if probability < RELEASE:
                 utterance.silence += samples
             else:
-                utterance.silence, utterance.voiced = 0, True
+                if not utterance.voiced:
+                    utterance = self._speak_again(begin)
+                utterance.silence = 0
             if utterance.silence >= self._endpoint:
                 self._close(actions)
             elif utterance.voiced and utterance.silence >= self._speculate:
@@ -421,7 +426,7 @@ class LiveCore:
         self._withdraw(utterance, actions)
         low, high = utterance.start + self._limit * 3 // 5, utterance.start + self._limit
         frames = list(self._frames)
-        cut, best = high, (2.0, 2.0)
+        cut, best = min(high, self._now), (2.0, 2.0)
         for i, (begin, end, probability, _) in enumerate(frames):
             middle = (begin + end) // 2
             if low <= middle <= high:
@@ -433,8 +438,21 @@ class LiveCore:
         final = _Segment(utterance.start, cut, "speech")
         final.forced = True
         self._queue_speech(utterance, final)
-        voiced = any(frame[2] >= RELEASE for frame in self._frames)
-        self._open = _Utterance(cut, cut, voiced, min(utterance.silence, self._now - cut))
+        loud = next((frame[0] for frame in self._frames if frame[2] >= RELEASE), None)
+        if loud is None:
+            self._open = _Utterance(cut, cut, False, min(utterance.silence, self._now - cut))
+        else:
+            self._speak_again(loud).silence = utterance.silence
+
+    def _speak_again(self, loud: int) -> _Utterance:
+        """After a forced cut the next utterance starts at the cut. But when the pause before its first loud
+        frame is so long that the next cut could fall inside it, that pause is silence and not speech."""
+        start = onset = self._floor
+        if loud - start >= self._limit * 3 // 5:
+            start, onset = loud - self._pre_roll, loud
+            self._silence(start)
+        self._open = _Utterance(start, onset, True, 0)
+        return self._open
 
     def _partial(self, utterance: _Utterance, result: Recognition, actions: list[Action]) -> None:
         units = split_units(result.text.strip())
@@ -559,8 +577,8 @@ def _valid(result: object, samples: int) -> bool:
     """A result that no store or wire can hold is an engine failure. It must not end the recording."""
     return (
         isinstance(result, Recognition)
-        and _fits(result.text, VOICE_STREAM_MAX_TEXT_BYTES)
-        and (result.language is None or _fits(result.language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
+        and fits(result.text, VOICE_STREAM_MAX_TEXT_BYTES)
+        and (result.language is None or fits(result.language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
         and isinstance(result.words, (tuple, list))
         and len(result.words) <= VOICE_STREAM_MAX_TIMESTAMP_WORDS
         and all(
@@ -571,11 +589,12 @@ def _valid(result: object, samples: int) -> bool:
             and 0 <= word.start_sample < word.end_sample <= samples
             for word in result.words
         )
-        and _fits("".join(word.text for word in result.words), VOICE_STREAM_MAX_TEXT_BYTES)
+        and fits("".join(word.text for word in result.words), VOICE_STREAM_MAX_TEXT_BYTES)
     )
 
 
-def _fits(value: object, limit: int) -> bool:
+def fits(value: object, limit: int) -> bool:
+    """Text that UTF-8 can hold in `limit` bytes."""
     try:
         return isinstance(value, str) and len(value.encode()) <= limit
     except UnicodeEncodeError:  # Half of a surrogate pair.

@@ -59,12 +59,23 @@ def expected_ranges(track, options, max_seconds=30, start=0):
             silence(floor, begin)
             quiet_from, k, closed = None, j, False  # quiet_from: first frame of the present silence.
             voiced = True
+
+            def speak_again(i):
+                """Speech at frame i after a forced cut. A pause that a cut could fall into is silence."""
+                nonlocal begin, voiced
+                voiced = True
+                if t[i] - begin >= limit * 3 // 5:
+                    silence(begin, t[i] - pre_roll)
+                    begin = t[i] - pre_roll
+
             while not closed:
                 if k > j and k < n:
                     if p[k] < 0.35:
                         quiet_from = k if quiet_from is None else quiet_from
                     else:
-                        quiet_from, voiced = None, True
+                        if not voiced:
+                            speak_again(k)
+                        quiet_from = None
                 if k == n:  # The block ends inside speech.
                     if voiced:
                         out.append(("speech", begin, t[n], False))
@@ -103,7 +114,9 @@ def expected_ranges(track, options, max_seconds=30, start=0):
                     middle = (t[cut] + t[cut + 1]) // 2
                     out.append(("speech", begin, middle, True))
                     begin = middle
-                    voiced = any(p[m] >= 0.35 for m in range(cut, k + 1))
+                    voiced, loud = False, next((m for m in range(cut, k + 1) if p[m] >= 0.35), None)
+                    if loud is not None:
+                        speak_again(loud)
                 k += 1
         silence(floor, t[n])
         position = t[n]
@@ -132,6 +145,7 @@ class Driver:
         self.next_index = start.next_index
         self.jobs, self.dead, self.finals = {}, [], Counter()
         self.stored, self.events, self.partials = [], [], {}
+        self.heard = []  # Ranges of the frames that can hold speech.
         self.ended = self.finishing = False
         self.store_fails, self.asked = 0.0, None
 
@@ -147,6 +161,7 @@ class Driver:
                 test.assertLessEqual(action.end, self.now)
                 test.assertLessEqual(action.end - action.start, self.limit)
                 test.assertGreaterEqual(action.start, self.released)
+                test.assertTrue(any(a < action.end and action.start < b for a, b in self.heard), "only silence")
                 if action.final:
                     self.finals[action.start, action.end] += 1
                     test.assertLessEqual(sum(job.final for job in self.jobs.values()), MAX_FINALS)
@@ -206,6 +221,8 @@ class Driver:
 
     def frame(self, probability, peak=0, samples=FRAME):
         self.now += samples
+        if not probability < 0.35:
+            self.heard.append((self.now - samples, self.now))
         self.run(self.core.on_frame(probability, peak, samples))
 
     def loud(self, count):
@@ -282,13 +299,19 @@ def random_track(rng):
 
 class ModelTests(unittest.TestCase):
     def test_10000_random_recordings_match_the_whole_track_model(self):
+        self.play(range(10_000), (32, 100, 340))
+
+    def test_an_endpoint_beyond_the_length_limit_matches_the_model_too(self):
+        self.play(range(10_000, 13_000), (1000, 3000, 6000))
+
+    def play(self, seeds, endpoints):
         seen = Counter()
-        for seed in range(10_000):
+        for seed in seeds:
             rng = random.Random(seed)
             speculate = rng.choice((0, 64, 160))
             options = LiveOptions(
                 partials=rng.random() < 0.8, pre_roll_ms=rng.choice((0, 100, 200)), speculate_ms=speculate,
-                endpoint_ms=speculate + rng.choice((32, 100, 340)), max_utterance_s=rng.choice((1, 1.5, 3)),
+                endpoint_ms=speculate + rng.choice(endpoints), max_utterance_s=rng.choice((1, 1.5, 3)),
                 first_partial_ms=rng.choice((0, 100, 320)), partial_interval_ms=rng.choice((0, 60, 240)),
                 stable_holdback=rng.randint(0, 3),
             )
@@ -332,7 +355,7 @@ class ModelTests(unittest.TestCase):
             seen["revised"] += sum(c.revised for c in driver.stored)
         for kind in ("speech", "silence", "gap", "partial", "problem", "completed", "cancelled", "forced", "skipped",
                      "revised"):
-            self.assertGreater(seen[kind], 200, (kind, seen))
+            self.assertGreater(seen[kind], len(seeds) // 50, (kind, seen))
 
     def test_every_order_of_six_events_up_to_length_six(self):
         """P: partial result. T: 160 ms of silence. S: speech. F: final result. E: endpoint. C: cancel."""
@@ -456,6 +479,31 @@ class PolicyTests(unittest.TestCase):
         driver.quiet(80)
         driver.finish()
         self.assertEqual([c.kind for c in driver.stored], ["speech", "silence"])
+
+    def test_a_pause_longer_than_the_limit_is_silence_when_speech_comes_back(self):
+        """A valid endpoint can be longer than an utterance. The pause was cut into pieces and decoded as speech."""
+        for speculate in (160, 0):
+            driver = self.driver(partials=False, max_utterance_s=1, speculate_ms=speculate, endpoint_ms=5000)
+            driver.loud(25)
+            driver.quiet(110)
+            driver.loud(20)
+            driver.finish()
+            back = 135 * FRAME - 3200
+            self.assertEqual([(c.kind, c.start_sample, c.end_sample) for c in driver.stored], [
+                ("speech", 0, 30 * FRAME + 256), ("silence", 30 * FRAME + 256, back), ("speech", back, 155 * FRAME)])
+
+    def test_values_that_are_not_probabilities_keep_the_ledger_exact(self):
+        for value, meant in ((3.0, 1.0), (float("inf"), 1.0), (float("nan"), 1.0), (-7.0, 0.0), (float("-inf"), 0.0)):
+            for tail in (0, 10):
+                with self.subTest(value=value, tail=tail):
+                    driver = self.driver(max_utterance_s=1)
+                    track = [(1.0, 9000, FRAME)] * 15 + [(value, 9000, FRAME)] * 60 + [(value, 9000, tail)] * bool(tail)
+                    for item in track:
+                        driver.frame(*item)
+                    driver.finish()
+                    clean = [(meant if p == value or p != p else p, peak, n) for p, peak, n in track]
+                    self.assertEqual(driver.ranges(), expected_ranges(clean, driver.options))
+                    self.assertEqual(driver.core.detector_errors, 60 + bool(tail))
 
     def test_long_silence_moves_the_cursor_and_keeps_its_level(self):
         driver = self.driver()
