@@ -1648,19 +1648,19 @@ class LongAudioSession:
         that starts with it. Everything else is new.
         """
         waiting, size, position = self._refused, len(data), self._next_byte()
-        if not waiting:
-            self._last = 0
-            self._offered = max(self._offered, position + size)
         # False when more audio is missing than `waiting` holds.
         whole = self._offered - position <= (len(waiting) or size)
         # A few samples can match anywhere by chance, so they count as a repeat only at the start.
         at = waiting.find(data, 0, None if size >= 16 else size)
         if at < 0:
-            longer = [start for start in (0, self._last) if whole and waiting[start:] == data[:len(waiting) - start]]
-            at = min(longer, default=len(waiting))
-            known = len(waiting) - at
-            if waiting:
-                self._offered += size - known
+            for at in (0, self._last if whole else 0):
+                known = len(waiting) - at
+                if waiting[at:] == data[:known]:
+                    self._offered = max(self._offered, position + at + size)
+                    break
+            else:
+                at, known = len(waiting), 0
+                self._offered += size
             if whole:
                 waiting += data[known:][:120 * SAMPLE_RATE - len(waiting)]
         self._last = at

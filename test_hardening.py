@@ -516,6 +516,13 @@ class PausedFeedTests(unittest.TestCase):
         for second in range(5, 71):
             session.feed(noise(second, second + 1))
         self.assertEqual(session.finish().confirmed_range, SampleRange(0, 71 * 16000))
+        session = self.paused()  # The same outage, and the host offers its whole backlog each time.
+        for second in range(60, 72, 3):
+            session.feed(noise(5, second))
+        self.assertEqual(session.progress().input_range.end_sample, 69 * 16000)
+        session.resume()
+        self.assertEqual(session.feed(noise(5, 71)), 66 * len(SECOND))
+        self.assertEqual(session.finish().state, "completed")
         session = self.paused()
         session.feed(noise(5, 6))
         session.cancel()
