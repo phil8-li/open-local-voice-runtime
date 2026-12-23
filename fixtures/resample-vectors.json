@@ -1,0 +1,308 @@
+[
+ {
+  "rate": 8000,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 8002,
+  "head": [
+   -23755,
+   -25638,
+   -5066,
+   19999,
+   21908,
+   -284
+  ],
+  "sha256": "23205e5460a9ccf8d30d906aeddbe09816d849da2eff04760613fea1855daa11",
+  "tableSha256": "4da00684f6b541bfaf92f288ced5689e1f10714ddbfe4ac5d43bc7cbc20b3bfc"
+ },
+ {
+  "rate": 8000,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 8002,
+  "head": [
+   -15400,
+   -10469,
+   3877,
+   10798,
+   1567,
+   -11027
+  ],
+  "sha256": "2362aec348ee944697ea7f7c568cf7959795a5eb5498ec34109d3daedb2b9225",
+  "tableSha256": "4da00684f6b541bfaf92f288ced5689e1f10714ddbfe4ac5d43bc7cbc20b3bfc"
+ },
+ {
+  "rate": 11025,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 5807,
+  "head": [
+   -23755,
+   -20130,
+   15172,
+   19879,
+   -11453,
+   -6701
+  ],
+  "sha256": "9aae19c684b7aceb184354404b5694185a4dda5d0efa2727ab6fa01cce8c0d76",
+  "tableSha256": "0d46ea7d75508b36b66e3a376d533194b82e8d7ad3377217bb05fc7f9cee695d"
+ },
+ {
+  "rate": 11025,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 5807,
+  "head": [
+   -15400,
+   -5370,
+   10625,
+   -398,
+   -12442,
+   2162
+  ],
+  "sha256": "2491f1a7724ad52712842c3067f5836662d3b4bf2bd4d55a89432dcdafc981d1",
+  "tableSha256": "0d46ea7d75508b36b66e3a376d533194b82e8d7ad3377217bb05fc7f9cee695d"
+ },
+ {
+  "rate": 16000,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 4001,
+  "head": [
+   -22551,
+   -6354,
+   23278,
+   -17807,
+   20125,
+   -14346
+  ],
+  "sha256": "6ff1eefa6ed6a3a247421f82556a47afe7e61ab3685d7e4f0b8797f95bfa8ffc",
+  "tableSha256": null
+ },
+ {
+  "rate": 16000,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 4001,
+  "head": [
+   -14452,
+   2736,
+   2890,
+   -10922,
+   9066,
+   -29183
+  ],
+  "sha256": "e562f2e158fd35752c9ed33439a42d7f3a0cbd38d45e2595ab88dbcf2574719e",
+  "tableSha256": null
+ },
+ {
+  "rate": 22050,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 2904,
+  "head": [
+   -18145,
+   4474,
+   4809,
+   755,
+   -13801,
+   -15897
+  ],
+  "sha256": "8ca6a477554211e65d846876de43338215485d21400a43f08e497ef2fe3050b5",
+  "tableSha256": "796006f7257128c3b6e9e23610523a88c44d60627a5ec984dd06fe8f085b5b72"
+ },
+ {
+  "rate": 22050,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 2904,
+  "head": [
+   -7166,
+   -162,
+   -583,
+   -6069,
+   -20651,
+   11519
+  ],
+  "sha256": "eb9f661847eab994d45da0600fd31b07674ac1426d0f642db731d3a26349b33a",
+  "tableSha256": "796006f7257128c3b6e9e23610523a88c44d60627a5ec984dd06fe8f085b5b72"
+ },
+ {
+  "rate": 24000,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 2668,
+  "head": [
+   -16429,
+   4754,
+   3982,
+   -804,
+   -20951,
+   1516
+  ],
+  "sha256": "2316bd2f9333f3e57c879f313f5548c7c7d0892d7d0ed5f967441692f1bddd53",
+  "tableSha256": "e1529528d086040ad3c3909bf939202c80d765b660a443581f78f34ace12bc19"
+ },
+ {
+  "rate": 24000,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 2668,
+  "head": [
+   -5893,
+   -1749,
+   1734,
+   -14119,
+   -10562,
+   16291
+  ],
+  "sha256": "7be8ad13ef7fac8a5959cb7ce256deb70271124971c9b46753cdfe5410268f7b",
+  "tableSha256": "e1529528d086040ad3c3909bf939202c80d765b660a443581f78f34ace12bc19"
+ },
+ {
+  "rate": 32000,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 2001,
+  "head": [
+   -11641,
+   4421,
+   2130,
+   -18648,
+   8419,
+   -13312
+  ],
+  "sha256": "37c9eabbd4eaff1e6c5f9e7a78ee1fd18c8cfd0d45c382aa9d283d93ed8dbacc",
+  "tableSha256": "0b90ad067ab1985ab22f32cffb4ba45fb1a36f2e6414f0db61c4fbc6e7109e8b"
+ },
+ {
+  "rate": 32000,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 2001,
+  "head": [
+   -7387,
+   2662,
+   -10049,
+   -7963,
+   13455,
+   -7931
+  ],
+  "sha256": "34f7b45b0c837835570fc17ef218947efdb57cc23f9bc1e45d79b6dbef7ce6ad",
+  "tableSha256": "0b90ad067ab1985ab22f32cffb4ba45fb1a36f2e6414f0db61c4fbc6e7109e8b"
+ },
+ {
+  "rate": 44100,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 1452,
+  "head": [
+   -6321,
+   3231,
+   -9558,
+   -341,
+   -16716,
+   4264
+  ],
+  "sha256": "6eab9b6a723aa09b59b8a4755d2a976e717da0a97d0210e38e4c74a19918b6de",
+  "tableSha256": "d7d0f347ac51a62cdabb8606c1f503f832ec77d50e83f801bb955f71afaf8114"
+ },
+ {
+  "rate": 44100,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 1452,
+  "head": [
+   -1772,
+   -4664,
+   -7097,
+   7004,
+   -8948,
+   -386
+  ],
+  "sha256": "7c3f177d45f8c6ea85bb59d72e66f84a255f388575d1b8ce22fa2cc10118441e",
+  "tableSha256": "d7d0f347ac51a62cdabb8606c1f503f832ec77d50e83f801bb955f71afaf8114"
+ },
+ {
+  "rate": 48000,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 1334,
+  "head": [
+   -3476,
+   -703,
+   -5709,
+   -5514,
+   -13153,
+   13956
+  ],
+  "sha256": "c788c5cb989509b00ce5122e46436aedd8c0c137b88b4f53f2a85fbfbadf3b3a",
+  "tableSha256": "6f47ba4234e44764516e859a5d8be3c1422aa3b66420d80a85d30c8de84a4bef"
+ },
+ {
+  "rate": 48000,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 1334,
+  "head": [
+   -453,
+   -7287,
+   -2365,
+   2865,
+   -8187,
+   1245
+  ],
+  "sha256": "16fa2d438d55ede5c916b22e5753e04c34bfbb908eb3a7bc439ce57f07843694",
+  "tableSha256": "6f47ba4234e44764516e859a5d8be3c1422aa3b66420d80a85d30c8de84a4bef"
+ },
+ {
+  "rate": 96000,
+  "channels": 1,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 667,
+  "head": [
+   -172,
+   -7537,
+   -2006,
+   1600,
+   -7928,
+   2402
+  ],
+  "sha256": "f3d9c20cfcf22dcb709aa7f045a81e2bd0917434f3adf50040b7ba14bf078a0a",
+  "tableSha256": "f74c2a41e26fb177a11cdaef2e07fdeecc99695a3d2d7d59d6a276baa57bf307"
+ },
+ {
+  "rate": 96000,
+  "channels": 2,
+  "frames": 4001,
+  "seed": 7,
+  "outputs": 667,
+  "head": [
+   -3443,
+   -2559,
+   -2049,
+   -8003,
+   -6002,
+   -11538
+  ],
+  "sha256": "943ed0f0ad3a4d207248b5bf6807c294274a8aaeed677d12f56a958c30d58089",
+  "tableSha256": "f74c2a41e26fb177a11cdaef2e07fdeecc99695a3d2d7d59d6a276baa57bf307"
+ }
+]
