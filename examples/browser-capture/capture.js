@@ -103,7 +103,8 @@ function connect(page) {
   function show() {
     shown = Math.floor(next / 1600)
     element("length").textContent = `${seconds.format(next / RATE)} s`
-    element("missing").textContent = missing ? `${seconds.format(missing / RATE)} s` : "None"
+    element("missing").textContent = !missing ? "None"
+      : missing < RATE / 10 ? "Less than 0.1 s" : `${seconds.format(missing / RATE)} s`
   }
 
   record.onclick = async () => {
