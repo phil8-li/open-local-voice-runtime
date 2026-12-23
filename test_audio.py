@@ -409,6 +409,71 @@ class ResamplerTests(unittest.TestCase):
         with self.assertRaises(InvalidAudioError):
             norm.flush()
 
+    def test_push_after_flush_starts_clean_segment_without_shift(self) -> None:
+        rate = 48000
+        frames = 4800
+        tone = _tone_pcm16(2 * frames / rate, 500, rate, amp=9000)
+        modes = [("py", None)]
+        if audio_mod._np is not None:
+            modes.append(("np", audio_mod._np))
+        for mode_name, np_obj in modes:
+            with patch.object(audio_mod, "_np", np_obj):
+                for positioned in (False, True):
+                    with self.subTest(mode=mode_name, positioned=positioned):
+                        n = PcmNormalizer(rate)
+                        kw1 = {"frame_index": 0} if positioned else {}
+                        kw2 = {"frame_index": frames} if positioned else {}
+                        chunks = n.push(tone[: 2 * frames], **kw1) + n.flush()
+                        chunks += n.push(tone[2 * frames :], **kw2) + n.flush()
+                        got = b"".join(c.pcm for c in chunks)
+                        want = 2 * frames * SAMPLE_RATE // rate
+                        self.assertEqual(len(got) // 2, want)
+                        samples = struct.unpack(f"<{want}h", got)
+                        second = samples[want // 2 + 100 : want // 2 + 1100]
+                        ideal = [
+                            9000
+                            * math.sin(
+                                2 * math.pi * 500 * (want // 2 + 100 + i) / SAMPLE_RATE
+                            )
+                            for i in range(1000)
+                        ]
+                        worst = max(abs(a - b) for a, b in zip(second, ideal))
+                        self.assertLess(worst, 200)
+
+    def test_first_frame_index_anchors_origin_to_start_sample(self) -> None:
+        norm = PcmNormalizer(48000, 1, "s16", start_sample=16000)
+        tone = _tone_pcm16(0.1, 440, 48000)  # 4800 frames -> 1600 samples
+        c1 = norm.push(tone, frame_index=96000) + norm.flush()
+        self.assertEqual(c1[0].start_sample, 16000)
+        self.assertEqual(sum(len(c.pcm) // 2 for c in c1), 1600)
+        self.assertEqual(norm.next_sample, 17600)
+
+        # Jump ahead by 96000 frames (2 s) relative to the origin 96000
+        c2 = norm.push(tone, frame_index=96000 + 4800 + 96000) + norm.flush()
+        # Relative frame is 100800 -> ceil(100800 * 16000 / 48000) = 33600 -> 16000 + 33600 = 49600
+        self.assertEqual(c2[0].start_sample, 49600)
+        self.assertEqual(sum(len(c.pcm) // 2 for c in c2), 1600)
+
+    def test_odd_sample_rates_build_phases_lazily(self) -> None:
+        import time
+
+        for rate in (44101, 191999):
+            t0 = time.perf_counter()
+            n = PcmNormalizer(rate)
+            out = n.push(bytes(200)) + n.flush()
+            elapsed = time.perf_counter() - t0
+            self.assertGreater(sum(len(c.pcm) // 2 for c in out), 0)
+            self.assertLess(elapsed, 2.0, f"{rate} Hz took {elapsed:.2f}s")
+
+    def test_large_44100_push_matches_chunked_and_py(self) -> None:
+        # 5 s of 44.1 kHz mono exercises multi-block numpy filtering
+        raw = _tone_pcm16(5.0, 440, 44100, amp=8000)
+        with patch.object(audio_mod, "_np", None):
+            ref = self._run_normalizer(raw, 44100, 1)
+        if audio_mod._np is not None:
+            got = self._run_normalizer(raw, 44100, 1)
+            self.assertEqual(got, ref)
+
 
 class AudioReaderTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -646,6 +711,81 @@ class AudioReaderTests(unittest.TestCase):
         path.write_bytes(ok)
         with open_audio(path) as reader:
             self.assertEqual(reader.samples, 160)
+
+    def test_repair_stale_header_sizes_and_preserve_valid_trailing_chunks(self) -> None:
+        # 1. Stale header (10 s) followed by 50 s of speech
+        speech = _tone_pcm16(6.0, 440, 16000)
+        stale_bytes = 2 * 16000  # 1 s header
+        p_speech = self.dir / "stale_speech.wav"
+        p_speech.write_bytes(
+            _make_wav(
+                16000,
+                1,
+                "s16",
+                speech,
+                riff_size=36 + stale_bytes,
+                data_size=stale_bytes,
+            )
+        )
+        with open_audio(p_speech, repair=True) as reader:
+            self.assertEqual(reader.samples, 6 * 16000)
+            self.assertIsNotNone(reader.repaired)
+            self.assertIn("stale data size", reader.repaired)
+
+        # 2. Stale header followed by zeros (silence) must not trigger Too many WAV chunks
+        silence = _tone_pcm16(1.0, 440, 16000) + bytes(5 * 2 * 16000)
+        p_sil = self.dir / "stale_silence.wav"
+        p_sil.write_bytes(
+            _make_wav(
+                16000,
+                1,
+                "s16",
+                silence,
+                riff_size=36 + stale_bytes,
+                data_size=stale_bytes,
+            )
+        )
+        with open_audio(p_sil, repair=True) as reader:
+            self.assertEqual(reader.samples, 6 * 16000)
+            self.assertIsNotNone(reader.repaired)
+            self.assertIn("stale data size", reader.repaired)
+
+        # 3. Valid trailing LIST chunk after data is not swallowed as PCM
+        pcm = _tone_pcm16(1.0, 440, 16000)
+        trailing = b"LIST" + struct.pack("<I", 4) + b"INFO"
+        raw_meta = (
+            _make_wav(
+                16000,
+                1,
+                "s16",
+                pcm,
+                riff_size=36 + len(pcm),
+                data_size=len(pcm),
+            )
+            + trailing
+        )
+        p_meta = self.dir / "stale_with_meta.wav"
+        p_meta.write_bytes(raw_meta)
+        with open_audio(p_meta, repair=True) as reader:
+            self.assertEqual(reader.samples, 16000)
+            self.assertEqual(b"".join(reader.read()), pcm)
+
+    def test_concurrent_read_iterators_do_not_interfere(self) -> None:
+        for rate in (16000, 48000):
+            with self.subTest(rate=rate):
+                raw = _tone_pcm16(2.0, 440, rate)
+                path = self.dir / f"interleave_{rate}.wav"
+                path.write_bytes(_make_wav(rate, 1, "s16", raw))
+                with open_audio(path) as reader:
+                    full = b"".join(reader.read())
+                    it1 = reader.read(0, chunk_samples=1600)
+                    got1 = [next(it1)]
+                    it2 = reader.read(16000, chunk_samples=1600)
+                    got2 = [next(it2)]
+                    got1.extend(it1)
+                    got2.extend(it2)
+                    self.assertEqual(b"".join(got1), full)
+                    self.assertEqual(b"".join(got2), full[16000 * 2 :])
 
 
 if __name__ == "__main__":

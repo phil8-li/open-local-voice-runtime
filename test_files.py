@@ -6,10 +6,13 @@ from dataclasses import dataclass
 import io
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
+import time
 from types import ModuleType
 import unittest
 from unittest.mock import patch
@@ -626,6 +629,258 @@ class CliTests(unittest.TestCase):
             )
         self.assertEqual(rc2, EXIT_BAD_INPUT)
 
+    def test_stream_refuses_already_ended_journal_completed_and_cancelled(self) -> None:
+        jdir = self.dir / "stream_rerun"
+        mods1, _ = _make_fake_modules(transcripts=["monday one", "monday two"])
+        with patch.dict(sys.modules, mods1):
+            rc1 = main(
+                ["stream", "--journal", str(jdir)],
+                stdin=io.BytesIO(_tone(2.0)),
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+        self.assertEqual(rc1, EXIT_OK)
+
+        # Second dictation with the same recording ID must be refused, not silently drop stdin
+        mods2, _ = _make_fake_modules(transcripts=["tuesday one", "tuesday two"])
+        stdin2, out2, err2 = io.BytesIO(_tone(2.0)), io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods2):
+            rc2 = main(
+                ["stream", "--journal", str(jdir)],
+                stdin=stdin2,
+                stdout=out2,
+                stderr=err2,
+            )
+        self.assertEqual(rc2, EXIT_BAD_INPUT)
+        self.assertEqual(out2.getvalue(), "")
+        self.assertIn("journal-ended", err2.getvalue())
+        self.assertIn("--recording-id", err2.getvalue())
+
+        # Stored cancelled end must also refuse with non-zero exit
+        jdir_cancel = self.dir / "stream_cancelled"
+        with Journal.open(jdir_cancel, "stream", fsync=False) as j:
+            j.append(Commit(0, 16000, 0, "speech", text="first"))
+            j.finish(End("cancelled", 80000, 1, 0))
+        out3, err3 = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods2):
+            rc3 = main(
+                ["stream", "--journal", str(jdir_cancel)],
+                stdin=io.BytesIO(_tone(1.0)),
+                stdout=out3,
+                stderr=err3,
+            )
+        self.assertEqual(rc3, EXIT_BAD_INPUT)
+        self.assertIn("state=cancelled", err3.getvalue())
+
+    def test_transcribe_replaced_file_at_same_path_uses_new_journal(self) -> None:
+        wav_path = self.dir / "memo.wav"
+        jdir = self.dir / "j_rep"
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(2.0)))
+        mods1, _ = _make_fake_modules(transcripts=["monday", "end"])
+        out1, err1 = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods1):
+            rc1 = main(
+                ["transcribe", str(wav_path), "--journal", str(jdir)],
+                stdout=out1,
+                stderr=err1,
+            )
+        self.assertEqual(rc1, EXIT_OK)
+        self.assertEqual(out1.getvalue().strip(), "monday end")
+
+        # Replace file at the same path -> must transcribe the new content
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(3.0, freq=900)))
+        mods2, state2 = _make_fake_modules(transcripts=["tuesday", "is", "new"])
+        out2, err2 = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods2):
+            rc2 = main(
+                ["transcribe", str(wav_path), "--journal", str(jdir)],
+                stdout=out2,
+                stderr=err2,
+            )
+        self.assertEqual(rc2, EXIT_OK)
+        self.assertEqual(out2.getvalue().strip(), "tuesday is new")
+        self.assertGreater(len(state2["feeds"]), 0)
+
+        # Partial run followed by replaced file must not mix transcripts
+        jdir2 = self.dir / "j_rep_partial"
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(2.0)))
+        mods3, _ = _make_fake_modules(transcripts=["monday", "end"], fail_on_segment=1)
+        with patch.dict(sys.modules, mods3):
+            rc3 = main(
+                ["transcribe", str(wav_path), "--journal", str(jdir2)],
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+        self.assertEqual(rc3, EXIT_INCOMPLETE)
+
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(3.0, freq=900)))
+        mods4, _ = _make_fake_modules(transcripts=["tuesday", "is", "new"])
+        out4, err4 = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods4):
+            rc4 = main(
+                ["transcribe", str(wav_path), "--journal", str(jdir2)],
+                stdout=out4,
+                stderr=err4,
+            )
+        self.assertEqual(rc4, EXIT_OK)
+        self.assertEqual(out4.getvalue().strip(), "tuesday is new")
+
+    def test_stream_drops_trailing_partial_frame_and_finishes_utterance(self) -> None:
+        mods, _ = _make_fake_modules(transcripts=["first", "last"])
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods):
+            rc = main(
+                ["stream"],
+                stdin=io.BytesIO(_tone(1.5) + b"\x01"),
+                stdout=out,
+                stderr=err,
+            )
+        self.assertEqual(rc, EXIT_OK)
+        texts = [
+            e["text"]
+            for e in map(json.loads, out.getvalue().splitlines())
+            if e["type"] == "transcript"
+        ]
+        self.assertEqual(texts, ["first", "last"])
+        self.assertIn("dropped 1 trailing incomplete PCM byte", err.getvalue())
+
+    def test_transcribe_gap_mode_reports_missing_ranges_on_stderr(self) -> None:
+        wav_path = self.dir / "gap.wav"
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(3.0)))
+        for fmt in ("text", "srt", "vtt"):
+            with self.subTest(fmt=fmt):
+                mods, _ = _make_fake_modules(
+                    fail_on_segment=1, transcripts=["one", "two", "three"]
+                )
+                out, err = io.StringIO(), io.StringIO()
+                with patch.dict(sys.modules, mods):
+                    rc = main(
+                        [
+                            "transcribe",
+                            str(wav_path),
+                            "--on-engine-error",
+                            "gap",
+                            "--format",
+                            fmt,
+                        ],
+                        stdout=out,
+                        stderr=err,
+                    )
+                self.assertEqual(rc, EXIT_OK)
+                self.assertIn("gap:", err.getvalue())
+                self.assertIn("engine-failed", err.getvalue())
+
+    def test_stream_uses_read1_for_low_latency_pipe_reads(self) -> None:
+        r_fd, w_fd = os.pipe()
+        mods, state = _make_fake_modules()
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods):
+            reader = os.fdopen(r_fd, "rb")
+            t = threading.Thread(
+                target=main,
+                args=(["stream"],),
+                kwargs={"stdin": reader, "stdout": out, "stderr": err},
+            )
+            t.start()
+            try:
+                os.write(w_fd, bytes(3840))
+                deadline = time.monotonic() + 2.0
+                fed = 0
+                while time.monotonic() < deadline:
+                    fed = sum(n for _, n, _ in state["feeds"])
+                    if fed >= 3840:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(fed, 3840)
+            finally:
+                os.close(w_fd)
+                t.join(timeout=5)
+                reader.close()
+
+    def test_closed_stdin_and_narrow_stdout_encoding_no_traceback(self) -> None:
+        wav_path = self.dir / "cjk.wav"
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(1.0)))
+        mods, _ = _make_fake_modules(transcripts=["你好"])
+        with patch.dict(sys.modules, mods), patch.object(sys, "stdin", None):
+            out_doc, err_doc = io.StringIO(), io.StringIO()
+            self.assertEqual(main(["doctor"], stdout=out_doc, stderr=err_doc), EXIT_OK)
+            out_tx, err_tx = io.StringIO(), io.StringIO()
+            self.assertEqual(
+                main(["transcribe", str(wav_path)], stdout=out_tx, stderr=err_tx),
+                EXIT_OK,
+            )
+            out_st, err_st = io.StringIO(), io.StringIO()
+            self.assertEqual(
+                main(["stream"], stdout=out_st, stderr=err_st), EXIT_BAD_INPUT
+            )
+            self.assertIn("standard input is closed", err_st.getvalue())
+
+        # Narrow cp1252 TextIOWrapper must write UTF-8 without UnicodeEncodeError
+        raw_buf = io.BytesIO()
+        cp1252_out = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+        err_buf = io.StringIO()
+        with patch.dict(sys.modules, mods):
+            rc = main(["transcribe", str(wav_path)], stdout=cp1252_out, stderr=err_buf)
+        cp1252_out.flush()
+        self.assertEqual(rc, EXIT_OK)
+        self.assertEqual(raw_buf.getvalue().decode("utf-8").strip(), "你好")
+
+    def test_continue_command_flags_no_journal_notice_stored_end_and_missing_file(
+        self,
+    ) -> None:
+        wav_path = self.dir / "inc.wav"
+        wav_path.write_bytes(_make_wav(16000, 1, _tone(2.0)))
+
+        # 1. Incomplete without --journal explains progress was not saved
+        mods_fail, _ = _make_fake_modules(fail_on_segment=1)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods_fail):
+            rc = main(["transcribe", str(wav_path)], stdout=out, stderr=err)
+        self.assertEqual(rc, EXIT_INCOMPLETE)
+        self.assertIn("Progress was not saved", err.getvalue())
+
+        # 2. _continue_transcribe_command preserves --on-engine-error gap
+        from local_voice_runtime.__main__ import (
+            _build_parser,
+            _continue_transcribe_command,
+        )
+
+        parsed = _build_parser().parse_args(
+            ["transcribe", str(wav_path), "--journal", "/j", "--on-engine-error", "gap"]
+        )
+        self.assertIn("--on-engine-error gap", _continue_transcribe_command(parsed))
+
+        # 3. Stored non-completed end explains why it exited 3
+        jdir = self.dir / "j_cancelled"
+        with Journal.open(jdir, "fixed-id", fsync=False) as j:
+            j.append(Commit(0, 16000, 0, "speech", text="one"))
+            j.finish(End("cancelled", 32000, 1, 0))
+        mods_ok, _ = _make_fake_modules()
+        out3, err3 = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods_ok):
+            rc3 = main(
+                [
+                    "transcribe",
+                    str(wav_path),
+                    "--journal",
+                    str(jdir),
+                    "--recording-id",
+                    "fixed-id",
+                ],
+                stdout=out3,
+                stderr=err3,
+            )
+        self.assertEqual(rc3, EXIT_INCOMPLETE)
+        self.assertIn("state=cancelled", err3.getvalue())
+
+        # 4. Missing file does not leak local file path in stderr
+        secret_missing = self.dir / "secret_missing_name.wav"
+        out4, err4 = io.StringIO(), io.StringIO()
+        with patch.dict(sys.modules, mods_ok):
+            rc4 = main(["transcribe", str(secret_missing)], stdout=out4, stderr=err4)
+        self.assertEqual(rc4, EXIT_BAD_INPUT)
+        self.assertNotIn("secret_missing_name", err4.getvalue())
+
 
 class RealLiveIntegrationTest(unittest.TestCase):
     """Runs transcribe_file against the real LiveSession when the live module is present."""
@@ -634,9 +889,7 @@ class RealLiveIntegrationTest(unittest.TestCase):
         try:
             from local_voice_runtime.live import LiveSession  # noqa: F401
         except ImportError:
-            self.skipTest(
-                "local_voice_runtime.live is not present in this checkout"
-            )
+            self.skipTest("local_voice_runtime.live is not present in this checkout")
 
         class DeterministicVad:
             frame_samples = 512

@@ -32,6 +32,8 @@ MAX_WAV_CHUNKS = 1024
 _ZEROS = 24
 _BETA = 8.0
 _ROLLOFF = 0.9375
+_PUSH_BLOCK_FRAMES = 32768
+_NP_MAX_BLOCK_FLOATS = 262144
 
 _SAMPLE_WIDTHS: dict[str, int] = {"s16": 2, "s24": 3, "s32": 4, "f32": 4}
 _PCM_SUBTYPE = bytes.fromhex("0100000000001000800000aa00389b71")
@@ -54,16 +56,45 @@ def _bessel_i0(x: float) -> float:
     return total
 
 
-@lru_cache(maxsize=32)
-def _fir_table(rate: int) -> tuple[int, int, int, tuple[tuple[int, ...], ...]]:
-    """Return (up, down, half, phases) with Q15 integer taps summing to 32768 per phase."""
-    divisor = math.gcd(rate, TARGET_RATE)
-    up, down = TARGET_RATE // divisor, rate // divisor
-    cutoff = 0.5 * min(1.0, TARGET_RATE / rate) * _ROLLOFF
-    half = math.ceil(_ZEROS / (2 * cutoff))
-    i0_beta = _bessel_i0(_BETA)
-    phases: list[tuple[int, ...]] = []
-    for phase in range(up):
+class _FirSpec:
+    """Lazy per-phase Q15 Kaiser-windowed FIR specification for one input rate."""
+
+    __slots__ = (
+        "rate",
+        "up",
+        "down",
+        "cutoff",
+        "half",
+        "i0_beta",
+        "_phases",
+        "_trimmed",
+        "_phases_np",
+        "_poly_sub_np",
+        "_cache_limit",
+    )
+
+    def __init__(self, rate: int) -> None:
+        divisor = math.gcd(rate, TARGET_RATE)
+        self.rate = rate
+        self.up = TARGET_RATE // divisor
+        self.down = rate // divisor
+        self.cutoff = 0.5 * min(1.0, TARGET_RATE / rate) * _ROLLOFF
+        self.half = math.ceil(_ZEROS / (2 * self.cutoff))
+        self.i0_beta = _bessel_i0(_BETA)
+        self._phases: dict[int, tuple[int, ...]] = {}
+        self._trimmed: dict[int, tuple[int, int, tuple[int, ...]]] = {}
+        self._phases_np: dict[int, Any] = {}
+        self._poly_sub_np: tuple[Any, ...] | None = None
+        self._cache_limit = 0 if self.up <= 1024 else 2048
+
+    def phase_taps(self, phase: int) -> tuple[int, ...]:
+        cached = self._phases.get(phase)
+        if cached is not None:
+            return cached
+        half = self.half
+        up = self.up
+        cutoff = self.cutoff
+        i0_beta = self.i0_beta
         taps: list[float] = []
         for n in range(1 - half, half + 1):
             t = n - phase / up
@@ -79,36 +110,67 @@ def _fir_table(rate: int) -> tuple[int, int, int, tuple[tuple[int, ...], ...]]:
         scale = 32768.0 / sum(taps)
         quantized = [math.floor(value * scale + 0.5) for value in taps]
         quantized[quantized.index(max(quantized))] += 32768 - sum(quantized)
-        phases.append(tuple(quantized))
-    return up, down, half, tuple(phases)
+        result = tuple(quantized)
+        if self._cache_limit and len(self._phases) >= self._cache_limit:
+            self._phases.clear()
+        self._phases[phase] = result
+        return result
 
-
-@lru_cache(maxsize=32)
-def _fir_table_py_trimmed(rate: int) -> tuple[tuple[int, int, tuple[int, ...]], ...]:
-    """Per-phase (lo, hi, int_taps) trimmed of leading/trailing zeros for C-speed int sumprod."""
-    _, _, _, phases = _fir_table(rate)
-    trimmed: list[tuple[int, int, tuple[int, ...]]] = []
-    for taps in phases:
+    def phase_trimmed(self, phase: int) -> tuple[int, int, tuple[int, ...]]:
+        cached = self._trimmed.get(phase)
+        if cached is not None:
+            return cached
+        taps = self.phase_taps(phase)
         lo = 0
         hi = len(taps)
         while lo < hi and taps[lo] == 0:
             lo += 1
         while hi > lo and taps[hi - 1] == 0:
             hi -= 1
-        trimmed.append((lo, hi, taps[lo:hi]))
-    return tuple(trimmed)
+        result = (lo, hi, taps[lo:hi])
+        if self._cache_limit and len(self._trimmed) >= self._cache_limit:
+            self._trimmed.clear()
+        self._trimmed[phase] = result
+        return result
+
+    def phase_np(self, phase: int) -> Any:
+        cached = self._phases_np.get(phase)
+        if cached is not None:
+            return cached
+        assert _np is not None
+        arr = _np.asarray(self.phase_taps(phase), dtype=_np.float64)
+        if self._cache_limit and len(self._phases_np) >= self._cache_limit:
+            self._phases_np.clear()
+        self._phases_np[phase] = arr
+        return arr
+
+    def poly_sub_np(self) -> tuple[Any, ...]:
+        if self._poly_sub_np is not None:
+            return self._poly_sub_np
+        assert _np is not None
+        p0 = self.phase_np(0)
+        down = self.down
+        self._poly_sub_np = tuple(
+            _np.ascontiguousarray(p0[r::down]) for r in range(down)
+        )
+        return self._poly_sub_np
 
 
 @lru_cache(maxsize=32)
-def _fir_table_np(rate: int) -> tuple[int, int, int, Any, tuple[Any, ...]]:
-    up, down, half, phases = _fir_table(rate)
-    assert _np is not None
-    phases_f64 = _np.asarray(phases, dtype=_np.float64)
-    poly_sub: tuple[Any, ...] = ()
-    if up == 1:
-        p0 = phases_f64[0]
-        poly_sub = tuple(_np.ascontiguousarray(p0[r::down]) for r in range(down))
-    return up, down, half, phases_f64, poly_sub
+def _fir_spec(rate: int) -> _FirSpec:
+    return _FirSpec(rate)
+
+
+@lru_cache(maxsize=32)
+def _fir_table(rate: int) -> tuple[int, int, int, tuple[tuple[int, ...], ...]]:
+    """Return (up, down, half, phases) with Q15 integer taps summing to 32768 per phase."""
+    spec = _fir_spec(rate)
+    return (
+        spec.up,
+        spec.down,
+        spec.half,
+        tuple(spec.phase_taps(p) for p in range(spec.up)),
+    )
 
 
 def _validate_int(value: object, name: str, lo: int, hi: int | None = None) -> int:
@@ -256,16 +318,19 @@ class PcmNormalizer:
         self._origin_sample = _validate_int(start_sample, "start_sample", 0)
         self._frame_bytes = self.channels * _SAMPLE_WIDTHS[sample_format]
         self._byte_carry = b""
-        self._next_frame: int | None = None
+        self._frame_origin: int | None = None
+        self._rel_frame = 0
 
         if self.rate == TARGET_RATE:
             self._up = self._down = 1
             self._half = 0
-            self._phases: tuple[tuple[int, ...], ...] = ()
-            self._phases_trimmed: tuple[tuple[int, int, tuple[int, ...]], ...] = ()
+            self._spec: _FirSpec | None = None
         else:
-            self._up, self._down, self._half, self._phases = _fir_table(self.rate)
-            self._phases_trimmed = _fir_table_py_trimmed(self.rate)
+            spec = _fir_spec(self.rate)
+            self._up = spec.up
+            self._down = spec.down
+            self._half = spec.half
+            self._spec = spec
 
         self._reset_segment(self._origin_sample)
 
@@ -301,16 +366,18 @@ class PcmNormalizer:
         k = self._out_k
         if k >= max_k:
             return b""
+        spec = self._spec
+        assert spec is not None
         up = self._up
         down = self._down
         buf_offset = self._buf_offset
         buf = self._buf_py
-        trimmed = self._phases_trimmed
+        phase_trimmed = spec.phase_trimmed
 
         if _SUMPROD is not None:
             sumprod = _SUMPROD
             if up == 1:
-                lo, hi, taps = trimmed[0]
+                lo, hi, taps = phase_trimmed(0)
                 span = hi - lo
                 start_p = k * down - buf_offset + lo
                 stop_p = max_k * down - buf_offset + lo
@@ -326,13 +393,13 @@ class PcmNormalizer:
                 append = out.append
                 for cur_k in range(k, max_k):
                     index, phase = divmod(cur_k * down, up)
-                    lo, hi, taps = trimmed[phase]
+                    lo, hi, taps = phase_trimmed(phase)
                     pos = index - buf_offset + lo
                     val = (sumprod(buf[pos : pos + (hi - lo)], taps) + 16384) >> 15
                     append(-32768 if val < -32768 else 32767 if val > 32767 else val)
         else:
             if up == 1:
-                lo, hi, taps = trimmed[0]
+                lo, hi, taps = phase_trimmed(0)
                 span = hi - lo
                 start_p = k * down - buf_offset + lo
                 stop_p = max_k * down - buf_offset + lo
@@ -348,7 +415,7 @@ class PcmNormalizer:
                 append = out.append
                 for cur_k in range(k, max_k):
                     index, phase = divmod(cur_k * down, up)
-                    lo, hi, taps = trimmed[phase]
+                    lo, hi, taps = phase_trimmed(phase)
                     pos = index - buf_offset + lo
                     val = (
                         sum(map(mul, buf[pos : pos + (hi - lo)], taps)) + 16384
@@ -368,8 +435,11 @@ class PcmNormalizer:
         if k >= max_k:
             return b""
         np = _np
-        assert np is not None
-        up, down, half, phases_f64, poly_sub = _fir_table_np(self.rate)
+        spec = self._spec
+        assert np is not None and spec is not None
+        up = self._up
+        down = self._down
+        half = self._half
         taps_len = 2 * half
         buf = self._buf_np
         assert buf is not None
@@ -377,6 +447,7 @@ class PcmNormalizer:
         n_out = max_k - k
 
         if up == 1 and n_out >= 16:
+            poly_sub = spec.poly_sub_np()
             start_idx = k * down - buf_offset
             view = buf[start_idx : start_idx + (n_out - 1) * down + taps_len]
             acc_f = np.zeros(n_out, dtype=np.float64)
@@ -388,20 +459,29 @@ class PcmNormalizer:
                     ]
                     acc_f += np.correlate(sub_buf, sub_taps, mode="valid")
             acc = acc_f.astype(np.int64)
+            out = np.clip((acc + 16384) >> 15, -32768, 32767).astype("<i2")
         elif up == 1:
             ks = np.arange(k, max_k, dtype=np.int64)
             indices = ks * down - buf_offset
             windows = np.lib.stride_tricks.sliding_window_view(buf, taps_len)[indices]
-            acc = (windows @ phases_f64[0]).astype(np.int64)
+            acc = (windows @ spec.phase_np(0)).astype(np.int64)
+            out = np.clip((acc + 16384) >> 15, -32768, 32767).astype("<i2")
         else:
-            ks = np.arange(k, max_k, dtype=np.int64)
-            kd = ks * down
-            indices = (kd // up) - buf_offset
-            phase_ids = kd % up
-            windows = np.lib.stride_tricks.sliding_window_view(buf, taps_len)[indices]
-            acc = np.einsum("ij,ij->i", windows, phases_f64[phase_ids]).astype(np.int64)
+            out = np.empty(n_out, dtype="<i2")
+            swv = np.lib.stride_tricks.sliding_window_view(buf, taps_len)
+            block_out = max(256, min(4096, _NP_MAX_BLOCK_FLOATS // taps_len))
+            for b0 in range(0, n_out, block_out):
+                b1 = min(n_out, b0 + block_out)
+                ks = np.arange(k + b0, k + b1, dtype=np.int64)
+                kd = ks * down
+                indices = (kd // up) - buf_offset
+                phase_ids = kd % up
+                windows = swv[indices]
+                uniq, inv = np.unique(phase_ids, return_inverse=True)
+                uniq_taps = np.vstack([spec.phase_np(int(p)) for p in uniq])
+                acc = np.einsum("ij,ij->i", windows, uniq_taps[inv]).astype(np.int64)
+                out[b0:b1] = np.clip((acc + 16384) >> 15, -32768, 32767)
 
-        out = np.clip((acc + 16384) >> 15, -32768, 32767).astype("<i2")
         self._out_k = max_k
         next_index = (max_k * down) // up
         drop = next_index - buf_offset
@@ -440,6 +520,31 @@ class PcmNormalizer:
             self._in_frames += num_frames
             self._out_k += num_frames
             return AudioChunk(start_out, pcm)
+
+        if num_frames > _PUSH_BLOCK_FRAMES:
+            step_bytes = _PUSH_BLOCK_FRAMES * self._frame_bytes
+            out_parts = bytearray()
+            view = memoryview(raw)
+            for pos in range(0, len(view), step_bytes):
+                part = view[pos : pos + step_bytes]
+                sub_frames = len(part) // self._frame_bytes
+                if _np is not None and self._buf_np is not None:
+                    mono_np = _decode_to_mono_np(
+                        part, self.channels, self.sample_format
+                    ).astype(_np.float64)
+                    self._buf_np = _np.concatenate((self._buf_np, mono_np))
+                    self._in_frames += sub_frames
+                    part_pcm = self._emit_ready_np(self._max_ready_k())
+                else:
+                    mono_py = _decode_to_mono_py(
+                        part, self.channels, self.sample_format
+                    )
+                    self._buf_py.extend(mono_py)
+                    self._in_frames += sub_frames
+                    part_pcm = self._emit_ready_py(self._max_ready_k())
+                if part_pcm:
+                    out_parts.extend(part_pcm)
+            return AudioChunk(start_out, bytes(out_parts)) if out_parts else None
 
         if _np is not None and self._buf_np is not None:
             mono_np = _decode_to_mono_np(raw, self.channels, self.sample_format).astype(
@@ -483,40 +588,32 @@ class PcmNormalizer:
                     "Positioned chunk must contain complete PCM frames"
                 )
             num_frames = len(raw_bytes) // self._frame_bytes
-            if self._next_frame is None:
-                if self._in_frames > 0:
-                    self._next_frame = self._in_frames
-                else:
-                    if frame_index > 0:
-                        new_start = (
-                            self._origin_sample
-                            + (frame_index * TARGET_RATE + self.rate - 1) // self.rate
-                        )
-                        self._reset_segment(new_start)
-                    self._next_frame = frame_index
+            if not num_frames:
+                return []
+            if self._frame_origin is None:
+                self._frame_origin = frame_index - self._rel_frame
+            rel_first = frame_index - self._frame_origin
 
-            if frame_index < self._next_frame:
-                overlap_frames = self._next_frame - frame_index
+            if rel_first < self._rel_frame:
+                overlap_frames = self._rel_frame - rel_first
                 if overlap_frames >= num_frames:
                     return []
                 raw_bytes = raw_bytes[overlap_frames * self._frame_bytes :]
-                frame_index = self._next_frame
                 num_frames -= overlap_frames
-            elif frame_index > self._next_frame:
+            elif rel_first > self._rel_frame:
                 chunks.extend(self.flush())
                 jumped_start = (
                     self._origin_sample
-                    + (frame_index * TARGET_RATE + self.rate - 1) // self.rate
+                    + (rel_first * TARGET_RATE + self.rate - 1) // self.rate
                 )
                 new_start = max(self.next_sample, jumped_start)
                 self._reset_segment(new_start)
-                self._next_frame = frame_index
+                self._rel_frame = rel_first
 
-            if num_frames:
-                chunk = self._push_frames(raw_bytes)
-                if chunk is not None:
-                    chunks.append(chunk)
-                self._next_frame += num_frames
+            chunk = self._push_frames(raw_bytes)
+            if chunk is not None:
+                chunks.append(chunk)
+            self._rel_frame += num_frames
             return chunks
 
         if not raw_bytes:
@@ -534,8 +631,7 @@ class PcmNormalizer:
         chunk = self._push_frames(raw_bytes)
         if chunk is not None:
             chunks.append(chunk)
-        if self._next_frame is not None:
-            self._next_frame += num_frames
+        self._rel_frame += num_frames
         return chunks
 
     def flush(self) -> list[AudioChunk]:
@@ -544,17 +640,18 @@ class PcmNormalizer:
         if self.rate == TARGET_RATE or self._in_frames == 0:
             return []
         total_out = (self._in_frames * TARGET_RATE + self.rate - 1) // self.rate
-        if self._out_k >= total_out:
-            return []
         start_out = self.next_sample
-        if _np is not None and self._buf_np is not None:
-            self._buf_np = _np.concatenate(
-                (self._buf_np, _np.zeros(self._half, dtype=_np.float64))
-            )
-            pcm = self._emit_ready_np(total_out)
-        else:
-            self._buf_py.extend([0] * self._half)
-            pcm = self._emit_ready_py(total_out)
+        pcm = b""
+        if self._out_k < total_out:
+            if _np is not None and self._buf_np is not None:
+                self._buf_np = _np.concatenate(
+                    (self._buf_np, _np.zeros(self._half, dtype=_np.float64))
+                )
+                pcm = self._emit_ready_np(total_out)
+            else:
+                self._buf_py.extend([0] * self._half)
+                pcm = self._emit_ready_py(total_out)
+        self._reset_segment(self.next_sample)
         return [AudioChunk(start_out, pcm)] if pcm else []
 
 
@@ -567,6 +664,55 @@ class _WavMeta(NamedTuple):
     source_frames: int
     samples: int
     repaired: str | None
+
+
+def _has_valid_trailing_chunks(
+    fp: BinaryIO,
+    start_pos: int,
+    file_size: int,
+    remaining_chunks: int,
+    *,
+    is_rf64: bool,
+    ds64_table: dict[bytes, int],
+) -> bool:
+    """Return True iff bytes from start_pos to file_size form a valid trailing RIFF chunk list."""
+    if start_pos >= file_size or remaining_chunks <= 0:
+        return False
+    saved = fp.tell()
+    try:
+        pos = start_pos
+        count = 0
+        fp.seek(pos)
+        while pos < file_size:
+            count += 1
+            if count > remaining_chunks or file_size - pos < 8:
+                return False
+            hdr = fp.read(8)
+            if len(hdr) != 8:
+                return False
+            kind, size32 = struct.unpack("<4sI", hdr)
+            if (
+                not all(0x20 <= b <= 0x7E for b in kind)
+                or kind == b"    "
+                or kind in (b"data", b"fmt ")
+            ):
+                return False
+            csize = (
+                ds64_table.get(kind, size32)
+                if (is_rf64 and size32 == 0xFFFFFFFF)
+                else size32
+            )
+            payload_end = pos + 8 + csize
+            if payload_end > file_size:
+                return False
+            next_pos = payload_end + (csize & 1)
+            if next_pos > file_size:
+                next_pos = file_size
+            pos = next_pos
+            fp.seek(pos)
+        return count > 0 and pos == file_size
+    finally:
+        fp.seek(saved)
 
 
 def _parse_wav(fp: BinaryIO, *, repair: bool) -> _WavMeta:
@@ -618,12 +764,14 @@ def _parse_wav(fp: BinaryIO, *, repair: bool) -> _WavMeta:
         if (is_rf64 and riff_size32 == 0xFFFFFFFF and ds64_riff is not None)
         else riff_size32
     )
+    stale_riff = False
     if effective_riff in (0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         if not repair:
             raise InvalidAudioError(
                 "Unfinished or streamed WAV header size; pass repair=True to read to end of file"
             )
         repairs.append("unfinished RIFF size")
+        stale_riff = True
         scan_end = file_size
     elif effective_riff + 8 != file_size:
         if not repair:
@@ -631,6 +779,8 @@ def _parse_wav(fp: BinaryIO, *, repair: bool) -> _WavMeta:
                 "WAV header size does not match file size; pass repair=True to read available data"
             )
         repairs.append("RIFF size mismatch")
+        if effective_riff + 8 < file_size:
+            stale_riff = True
         scan_end = file_size
     else:
         scan_end = file_size
@@ -694,6 +844,19 @@ def _parse_wav(fp: BinaryIO, *, repair: bool) -> _WavMeta:
                 size = file_size - payload_start
                 repairs.append("truncated data chunk")
                 read_to_eof = True
+            elif repair and stale_riff:
+                candidate_next = payload_start + size + (size & 1)
+                if candidate_next < file_size and not _has_valid_trailing_chunks(
+                    fp,
+                    candidate_next,
+                    file_size,
+                    MAX_WAV_CHUNKS - chunks,
+                    is_rf64=is_rf64,
+                    ds64_table=ds64_table,
+                ):
+                    size = file_size - payload_start
+                    repairs.append("stale data size read to end of file")
+                    read_to_eof = True
 
             if size % frame_bytes:
                 if not repair:
@@ -859,13 +1022,17 @@ class AudioReader:
         read_frames = max(1, min(16384, max(chunk_out * 2, 65536 // frame_bytes)))
 
         if self.rate == TARGET_RATE:
-            fp.seek(self._data_offset + start * frame_bytes)
+            file_pos = self._data_offset + start * frame_bytes
             remaining = self._source_frames - start
             while remaining > 0:
+                if self._fp is None:
+                    raise ValueError("AudioReader is closed")
                 take = min(remaining, chunk_out)
+                fp.seek(file_pos)
                 raw = fp.read(take * frame_bytes)
                 if len(raw) != take * frame_bytes:
                     raise InvalidAudioError("Truncated WAV data during read")
+                file_pos += len(raw)
                 remaining -= take
                 if self.channels == 1 and self.sample_format == "s16":
                     yield raw
@@ -881,7 +1048,8 @@ class AudioReader:
                     )
             return
 
-        up, down, half, _ = _fir_table(self.rate)
+        spec = _fir_spec(self.rate)
+        up, down, half = spec.up, spec.down, spec.half
         first_index = (start * down) // up
         if first_index < half - 1:
             leading_zeros = (half - 1) - first_index
@@ -890,7 +1058,7 @@ class AudioReader:
             leading_zeros = 0
             src_pos = first_index - (half - 1)
 
-        fp.seek(self._data_offset + src_pos * frame_bytes)
+        file_pos = self._data_offset + src_pos * frame_bytes
         norm = PcmNormalizer(self.rate, self.channels, self.sample_format)
         norm._reset_segment(
             0, leading_zeros=leading_zeros, buf_offset=first_index, start_k=start
@@ -899,10 +1067,14 @@ class AudioReader:
         out_buf = bytearray()
         remaining = self._source_frames - src_pos
         while remaining > 0:
+            if self._fp is None:
+                raise ValueError("AudioReader is closed")
             take = min(remaining, read_frames)
+            fp.seek(file_pos)
             raw = fp.read(take * frame_bytes)
             if len(raw) != take * frame_bytes:
                 raise InvalidAudioError("Truncated WAV data during read")
+            file_pos += len(raw)
             remaining -= take
             if _np is not None and norm._buf_np is not None:
                 mono_np = _decode_to_mono_np(
