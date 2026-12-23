@@ -688,7 +688,7 @@ function transcriptJoiner() {
     add(part: string): void {
       if (!part) return
       // V8 14.6 misses astral characters before `$`.
-      if (text && !(STARTS_CJK.test(part) &&
+      if (text && !(part >= "\u3000" && STARTS_CJK.test(part) &&
           STARTS_CJK.test(last.slice(last.codePointAt(last.length - 2)! > 0xffff ? -2 : -1)))) text += " "
       text += part
       last = part
