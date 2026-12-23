@@ -34,6 +34,33 @@ from .journal import Journal, JournalError
 EXIT_OK = 0
 EXIT_BAD_INPUT = 2
 EXIT_INCOMPLETE = 3
+_SAMPLE_WIDTHS: dict[str, int] = {"s16": 2, "s24": 3, "s32": 4, "f32": 4}
+
+
+def _write_text(stream: TextIO, text: str) -> None:
+    """Write UTF-8 text without raising UnicodeEncodeError on narrow console encodings."""
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is not None:
+            stream.flush()
+            buf.write(text.encode("utf-8"))
+            buf.flush()
+        else:
+            stream.write(text.encode("ascii", "backslashreplace").decode("ascii"))
+
+
+def _report_gaps(commits: Iterable[Commit], *, err: TextIO) -> None:
+    for commit in commits:
+        if commit.kind == "gap":
+            start_ts = _format_timestamp(commit.start_sample, sep=".")
+            end_ts = _format_timestamp(commit.end_sample, sep=".")
+            reason = commit.reason or "unknown"
+            err.write(
+                f"gap: missing audio {start_ts}..{end_ts} "
+                f"(samples {commit.start_sample}..{commit.end_sample}, reason={reason})\n"
+            )
 
 
 def _format_timestamp(sample: int, *, sep: str) -> str:
@@ -72,8 +99,26 @@ def _format_vtt(commits: Iterable[Commit]) -> str:
 
 
 def _default_file_recording_id(file_path: str) -> str:
-    resolved = str(Path(file_path).resolve()).encode("utf-8")
-    return "file:" + hashlib.sha256(resolved).hexdigest()[:16]
+    path = Path(file_path).resolve()
+    digest = hashlib.sha256()
+    digest.update(str(path).encode("utf-8"))
+    digest.update(b"\x00")
+    with open(path, "rb") as fp:
+        size = fp.seek(0, 2)
+        digest.update(str(size).encode("ascii"))
+        digest.update(b"\x00")
+        block = 65536
+        if size <= block * 3:
+            fp.seek(0)
+            digest.update(fp.read())
+        else:
+            fp.seek(0)
+            digest.update(fp.read(block))
+            fp.seek(size // 2 - block // 2)
+            digest.update(fp.read(block))
+            fp.seek(size - block)
+            digest.update(fp.read(block))
+    return "file:" + digest.hexdigest()[:24]
 
 
 def _continue_transcribe_command(args: argparse.Namespace) -> str:
@@ -94,6 +139,8 @@ def _continue_transcribe_command(args: argparse.Namespace) -> str:
         parts.append("--repair")
     if args.format != "text":
         parts.extend(["--format", args.format])
+    if args.on_engine_error != "stop":
+        parts.extend(["--on-engine-error", args.on_engine_error])
     return " ".join(shlex.quote(p) for p in parts)
 
 
@@ -166,11 +213,12 @@ def _cmd_doctor(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     }
 
     if args.json:
-        out.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        _write_text(out, json.dumps(payload, ensure_ascii=False) + "\n")
         return EXIT_OK
 
-    out.write(
-        f"Python {payload['python']} ({payload['machine']}), numpy={'yes' if has_numpy else 'no'}, vad={vad_name}\n"
+    _write_text(
+        out,
+        f"Python {payload['python']} ({payload['machine']}), numpy={'yes' if has_numpy else 'no'}, vad={vad_name}\n",
     )
     for s in statuses:
         state = "available" if s.available else "unavailable"
@@ -179,9 +227,9 @@ def _cmd_doctor(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         line = f"  {s.name}: {state}{model}{mem}"
         if s.reason:
             line += f" ({s.reason})"
-        out.write(line + "\n")
+        _write_text(out, line + "\n")
         if not s.available and s.install:
-            out.write(f"    install: {s.install}\n")
+            _write_text(out, f"    install: {s.install}\n")
     return EXIT_OK
 
 
@@ -204,30 +252,28 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
         err.write(f"invalid-options: {error}\n")
         return EXIT_BAD_INPUT
 
-    recording_id = args.recording_id or _default_file_recording_id(args.file)
     store: Journal | None = None
     all_commits: list[Commit] = []
+    recording_id = args.recording_id
 
     try:
+        if recording_id is None:
+            recording_id = _default_file_recording_id(args.file)
         if args.journal is not None:
             store = Journal.open(args.journal, recording_id)
             all_commits.extend(store.commits())
 
         if store is not None and store.stored.ended:
-            end_state = "completed"
-            try:
-                last = store.path.read_bytes().splitlines()[-1]
-                end_obj = json.loads(last.decode("utf-8"))
-                if end_obj.get("type") == "end" and isinstance(
-                    end_obj.get("state"), str
-                ):
-                    end_state = end_obj["state"]
-            except Exception:
-                pass
+            end_rec = store._end
+            if end_rec is None:
+                raise JournalError("journal-corrupt", "missing end record", offset=0)
+            end_state = end_rec.state
+            end_sample = end_rec.end_sample
             full_text = join_transcript(
                 c.text for c in all_commits if c.kind == "speech" and c.text
             )
             gaps = sum(1 for c in all_commits if c.kind == "gap")
+            _report_gaps(all_commits, err=err)
             if args.format == "json" or end_state == "completed":
                 _write_transcribe_output(
                     args.format,
@@ -235,13 +281,20 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
                     commits=all_commits,
                     recording_id=recording_id,
                     state=end_state,
-                    end_sample=store.stored.confirmed_sample,
+                    end_sample=end_sample,
                     confirmed_sample=store.stored.confirmed_sample,
                     gaps=gaps,
                     text=full_text,
                     problem=None,
                 )
-            return EXIT_OK if end_state == "completed" else EXIT_INCOMPLETE
+            if end_state != "completed":
+                err.write(
+                    f"Stored recording ended incomplete (state={end_state}, "
+                    f"confirmed_sample={store.stored.confirmed_sample}, "
+                    f"end_sample={end_sample}). Pass a new --recording-id to transcribe again.\n"
+                )
+                return EXIT_INCOMPLETE
+            return EXIT_OK
 
         options = LiveOptions(
             language=args.language,
@@ -266,12 +319,10 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
     except JournalError as error:
         err.write(f"{error.code}: offset={error.offset}\n")
         return EXIT_BAD_INPUT
-    except (
-        InvalidAudioError,
-        FileNotFoundError,
-        IsADirectoryError,
-        ValueError,
-    ) as error:
+    except (FileNotFoundError, IsADirectoryError):
+        err.write("invalid-audio: file not found or not readable\n")
+        return EXIT_BAD_INPUT
+    except (InvalidAudioError, ValueError) as error:
         err.write(f"invalid-audio: {type(error).__name__}: {error}\n")
         return EXIT_BAD_INPUT
     except OSError as error:
@@ -281,6 +332,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
         if store is not None:
             store.close()
 
+    _report_gaps(all_commits, err=err)
     full_text = (
         join_transcript(c.text for c in all_commits if c.kind == "speech" and c.text)
         or report.text
@@ -313,7 +365,13 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
         f"Incomplete transcription (state={report.state}, reason={reason}, "
         f"confirmed_sample={report.confirmed_sample}).\n"
     )
-    err.write(f"Continue: {_continue_transcribe_command(args)}\n")
+    if args.journal is not None:
+        err.write(f"Continue: {_continue_transcribe_command(args)}\n")
+    else:
+        err.write(
+            "Progress was not saved because --journal was not set. "
+            f"Re-run from start with a journal: {_continue_transcribe_command(args)}\n"
+        )
     return EXIT_INCOMPLETE
 
 
@@ -331,11 +389,11 @@ def _write_transcribe_output(
     problem: Problem | None,
 ) -> None:
     if fmt == "text":
-        out.write(text + ("\n" if text else ""))
+        _write_text(out, text + ("\n" if text else ""))
     elif fmt == "srt":
-        out.write(_format_srt(commits))
+        _write_text(out, _format_srt(commits))
     elif fmt == "vtt":
-        out.write(_format_vtt(commits))
+        _write_text(out, _format_vtt(commits))
     else:
         payload: dict[str, object] = {
             "state": state,
@@ -348,7 +406,7 @@ def _write_transcribe_output(
         }
         if problem is not None:
             payload["problem"] = to_wire(problem, recording_id)
-        out.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        _write_text(out, json.dumps(payload, ensure_ascii=False) + "\n")
 
 
 def _cmd_stream(
@@ -390,7 +448,9 @@ def _cmd_stream(
     last_input_end = 0
 
     def _write_json(obj: dict[str, object]) -> None:
-        out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+        _write_text(
+            out, json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+        )
         out.flush()
 
     def _ensure_input(end_sample: int) -> None:
@@ -404,11 +464,17 @@ def _cmd_stream(
     try:
         if args.journal is not None:
             store = Journal.open(args.journal, recording_id)
+            if store.stored.ended:
+                end_rec = store._end
+                end_state = end_rec.state if end_rec is not None else "unknown"
+                err.write(
+                    f"journal-ended: recording already ended (state={end_state}); "
+                    "pass a new --recording-id to start a new stream\n"
+                )
+                return EXIT_BAD_INPUT
             for stored_commit in store.commits():
                 _ensure_input(stored_commit.end_sample)
                 _write_json(to_wire(stored_commit, recording_id))
-            if store.stored.ended:
-                return EXIT_OK
 
         start_sample = store.stored.confirmed_sample if store is not None else 0
         normalizer = PcmNormalizer(
@@ -428,6 +494,10 @@ def _cmd_stream(
             if isinstance(event, Problem) and not event.recoverable:
                 stop_requested.set()
 
+        frame_bytes = args.channels * _SAMPLE_WIDTHS[args.sample_format]
+        read_chunk = getattr(stdin, "read1", stdin.read)
+        carry = b""
+
         engine_host = host.EngineHost(factory, isolation="process")
         with live.LiveSession(
             engine_host,
@@ -437,9 +507,18 @@ def _cmd_stream(
             store=store,
         ) as session:
             while not stop_requested.is_set():
-                raw = stdin.read(4096)
+                raw = read_chunk(4096)
                 if not raw:
                     break
+                if carry:
+                    raw = carry + raw
+                    carry = b""
+                rem = len(raw) % frame_bytes
+                if rem:
+                    carry = raw[-rem:]
+                    raw = raw[:-rem]
+                if not raw:
+                    continue
                 for chunk in normalizer.push(raw):
                     end_sample = chunk.start_sample + len(chunk.pcm) // 2
                     with emit_lock:
@@ -449,6 +528,10 @@ def _cmd_stream(
                     ):
                         stop_requested.set()
                         break
+            if carry:
+                err.write(
+                    f"warning: dropped {len(carry)} trailing incomplete PCM byte(s) at end of stream\n"
+                )
             if not stop_requested.is_set():
                 for chunk in normalizer.flush():
                     end_sample = chunk.start_sample + len(chunk.pcm) // 2
@@ -491,7 +574,13 @@ def _cmd_stream(
         f"Incomplete stream (state={report.state}, reason={reason}, "
         f"confirmed_sample={report.confirmed_sample}).\n"
     )
-    err.write(f"Continue: {_continue_stream_command(args)}\n")
+    if args.journal is not None:
+        err.write(f"Continue: {_continue_stream_command(args)}\n")
+    else:
+        err.write(
+            "Progress was not saved because --journal was not set. "
+            f"Re-run from start with a journal: {_continue_stream_command(args)}\n"
+        )
     return EXIT_INCOMPLETE
 
 
@@ -571,7 +660,20 @@ def main(
 ) -> int:
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
-    in_bin = stdin if stdin is not None else sys.stdin.buffer
+    if stdout is None:
+        reconfigure_out = getattr(out, "reconfigure", None)
+        if callable(reconfigure_out):
+            try:
+                reconfigure_out(encoding="utf-8")
+            except (AttributeError, OSError, ValueError):
+                pass
+    if stderr is None:
+        reconfigure_err = getattr(err, "reconfigure", None)
+        if callable(reconfigure_err):
+            try:
+                reconfigure_err(errors="replace")
+            except (AttributeError, OSError, ValueError):
+                pass
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)
@@ -584,6 +686,13 @@ def main(
     if args.command == "transcribe":
         return _cmd_transcribe(args, out=out, err=err)
     if args.command == "stream":
+        if stdin is not None:
+            in_bin = stdin
+        elif sys.stdin is not None and hasattr(sys.stdin, "buffer"):
+            in_bin = sys.stdin.buffer
+        else:
+            err.write("invalid-audio: standard input is closed or unavailable\n")
+            return EXIT_BAD_INPUT
         return _cmd_stream(args, stdin=in_bin, out=out, err=err)
     return EXIT_BAD_INPUT
 
