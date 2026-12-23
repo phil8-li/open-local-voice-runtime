@@ -8,11 +8,12 @@ from dataclasses import asdict, dataclass, replace
 from inspect import getattr_static
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 from threading import RLock
 from typing import Any, BinaryIO, Callable, Iterable, Literal, Protocol, Sequence, TypeGuard
-import wave
+import unicodedata
 
 SAMPLE_RATE = 16000
 SAMPLE_WIDTH = 2
@@ -102,6 +103,9 @@ _AVAILABLE = CapabilityDetail("available")
 _UNDECLARED = CapabilityDetail("unavailable", "Provider did not declare support")
 
 
+_POCKETSPHINX_NAMES = ("pocketsphinx", "pocketsphinx-en-us")
+
+
 def _pocketsphinx(languages: Sequence[str]) -> ProviderCapabilities:
     english_only = CapabilityDetail("unavailable", "Default PocketSphinx model supports US English only")
     return ProviderCapabilities(
@@ -161,11 +165,19 @@ def probe_capabilities(
         name = descriptor.get("provider", getattr_static(recognizer, "provider", None))
         if type(name) is str and name.strip():
             provider = name.strip()
-        if provider.lower().replace("_", "-") in ("pocketsphinx", "pocketsphinx-en-us"):
-            return _pocketsphinx(languages)
         declared = descriptor.get("languages")
         if type(declared) is not dict:
             declared = {}
+        names = (provider, getattr_static(recognizer, "provider", None),
+                 descriptor.get("name"), getattr_static(recognizer, "name", None))
+        if any(type(name) is str and name.strip().lower().replace("_", "-") in _POCKETSPHINX_NAMES
+               for name in names):
+            # A descriptor can take a language away from the bundled model, never add a claim.
+            caps = _pocketsphinx(languages)
+            withdrawn = {lang: _detail(declared[lang]) for lang in caps.languages
+                         if type(declared.get(lang)) is dict and declared[lang].get("status") == "unavailable"
+                         and caps.supports_language(lang)}
+            return replace(caps, languages={**caps.languages, **withdrawn})
         return ProviderCapabilities(
             provider, {lang: _detail(declared.get(lang)) for lang in languages},
             _detail(descriptor.get("hotwords")), _detail(descriptor.get("timestamps")),
@@ -245,6 +257,16 @@ def _fits(value: object, limit: int) -> TypeGuard[str]:
             and len(value.encode("utf-8", "surrogatepass")) <= limit)
 
 
+def _well_formed(value: Any) -> Any:
+    """Replace a lone surrogate, which UTF-8 cannot store, by U+FFFD. Both take three bytes in a limit."""
+    if type(value) is str:
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return value
+
+
 def _valid_recording_id(value: object) -> bool:
     return _fits(value, VOICE_STREAM_MAX_RECORDING_ID_LENGTH) and bool(value)
 
@@ -276,7 +298,7 @@ def _timestamps(raw: object) -> dict[str, Any] | None:
         span = _interval(item)
         if span is None or not _fits(item.get("word"), 256) or not item["word"]:
             return None
-        snapshot.append({"word": item["word"], **span})
+        snapshot.append({"word": _well_formed(item["word"]), **span})
     return {**times, "words": snapshot}
 
 
@@ -287,7 +309,7 @@ def _event_snapshot(raw: object) -> dict[str, Any] | None:
     kind = raw["type"]
     event: dict[str, Any] = {"type": kind}
     if "recordingId" in raw:
-        tag = raw["recordingId"]
+        tag = _well_formed(raw["recordingId"])
         if not _valid_recording_id(tag):
             return None
         event["recordingId"] = tag
@@ -300,8 +322,8 @@ def _event_snapshot(raw: object) -> dict[str, Any] | None:
         return None
     if kind != "transcript":
         return None
-    segment, revision = raw.get("segmentId"), raw.get("revision")
-    text, final = raw.get("text"), raw.get("isFinal")
+    segment, revision = _well_formed(raw.get("segmentId")), raw.get("revision")
+    text, final = _well_formed(raw.get("text")), raw.get("isFinal")
     if (not _fits(segment, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) or not segment
             or not _safe_uint(revision) or not _fits(text, VOICE_STREAM_MAX_TEXT_BYTES)
             or type(final) is not bool):
@@ -310,7 +332,7 @@ def _event_snapshot(raw: object) -> dict[str, Any] | None:
     if "detectedLanguage" in raw:
         if not _fits(raw["detectedLanguage"], VOICE_STREAM_MAX_LANGUAGE_LENGTH):
             return None
-        event["detectedLanguage"] = raw["detectedLanguage"]
+        event["detectedLanguage"] = _well_formed(raw["detectedLanguage"])
     if "timestamps" in raw:
         times = _timestamps(raw["timestamps"])
         if times is None:
@@ -349,7 +371,7 @@ class VoiceStreamTranscriptReducer:
             raise ValueError("Expected max_segments to be a positive safe integer")
         if on_overflow not in ("drop", "throw"):
             raise ValueError("Expected on_overflow to be drop or throw")
-        self._recording_id = recording_id
+        self._recording_id = _well_formed(recording_id)
         self._limit = max_segments
         self._overflow = on_overflow
         self._segments: dict[str, tuple[int, bool]] = {}
@@ -381,14 +403,23 @@ class VoiceStreamTranscriptReducer:
 def replay_voice_stream_events(
     events: Iterable[object], *, recording_id: str | None = None,
     max_segments: int = DEFAULT_MAX_SEGMENTS, abort_after_event_index: int | None = None,
+    on_overflow: Literal["drop", "throw"] = "drop", join: Literal["space", "script"] = "space",
 ) -> dict[str, object]:
-    """Replay a finite trace. Only a clean end commits the buffered finals."""
+    """Replay a finite trace. Only a clean end commits the buffered finals.
+
+    droppedSegments counts the finals above max_segments. The key exists only
+    when it is not zero, and then the text is incomplete, also after a clean end.
+    join="script" puts no space between two CJK characters and skips empty finals.
+    """
     if abort_after_event_index is not None and not _safe_uint(abort_after_event_index):
         raise ValueError("Expected a non-negative safe abort_after_event_index")
-    reducer = VoiceStreamTranscriptReducer(recording_id, max_segments)
+    if join not in ("space", "script"):
+        raise ValueError("Expected join to be space or script")
+    recording_id = _well_formed(recording_id)
+    reducer = VoiceStreamTranscriptReducer(recording_id, max_segments, on_overflow)
     rejections = {"invalid": 0, "terminal": 0, "recording-mismatch": 0,
                   "stale-or-duplicate": 0, "segment-limit": 0, "backpressure": 0}
-    status, accepted = "idle", 0
+    status, accepted, dropped = "idle", 0, 0
     history = []
     finals: list[dict[str, Any]] = []
     for index, raw in enumerate(events):
@@ -404,6 +435,7 @@ def replay_voice_stream_events(
             reason = reducer._admit(event)
             if reason:
                 rejections[reason] += 1
+                dropped += reason == "segment-limit" and event["isFinal"]
             else:
                 accepted += 1
                 if event["isFinal"]:
@@ -417,15 +449,21 @@ def replay_voice_stream_events(
             status = "cancelled"
     if status != "end":
         finals.clear()
+    texts = [segment["text"] for segment in finals]
     return {
         **({"recordingId": recording_id} if recording_id is not None else {}),
         "status": status, "acceptedEvents": accepted, "interimHistory": history,
-        "confirmedSegments": finals, "confirmedText": " ".join(s["text"] for s in finals),
-        "rejectedCounts": rejections,
+        "confirmedSegments": finals,
+        "confirmedText": _join_transcript(texts) if join == "script" else " ".join(texts),
+        "rejectedCounts": rejections, **({"droppedSegments": dropped} if dropped else {}),
     }
 
 
 MAX_WAV_CHUNKS = 1024
+# With resample=True: at most 4 output samples for each input frame, and no unusual header.
+MIN_RESAMPLE_RATE = 4000
+MAX_RESAMPLE_RATE = 768_000
+MAX_RESAMPLE_CHANNELS = 32
 _PCM_SUBTYPE = bytes.fromhex("0100000000001000800000aa00389b71")
 
 
@@ -459,6 +497,12 @@ def _wav_info(fp: BinaryIO, *, resample: bool = False) -> tuple[int, int, int, i
             if (not channels or not rate or bits != 16 or align != channels * 2
                     or byte_rate != rate * align):
                 raise InvalidAudioError("Expected aligned 16-bit PCM")
+            if resample and not MIN_RESAMPLE_RATE <= rate <= MAX_RESAMPLE_RATE:
+                raise InvalidAudioError(f"Unsupported sample rate {rate} Hz: expected "
+                                        f"{MIN_RESAMPLE_RATE} to {MAX_RESAMPLE_RATE} Hz")
+            if resample and channels > MAX_RESAMPLE_CHANNELS:
+                raise InvalidAudioError(f"Unsupported channel count {channels}: expected "
+                                        f"1 to {MAX_RESAMPLE_CHANNELS}")
             if not resample and (channels, rate) != (1, SAMPLE_RATE):
                 raise InvalidAudioError("Expected mono 16 kHz signed 16-bit PCM WAV")
             if tag == 0xfffe:  # WAVE_FORMAT_EXTENSIBLE, PCM subtype only
@@ -631,15 +675,16 @@ class _SessionEvents:
         if language is not None and not _fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH):
             raise ValueError("Invalid detected_language")
         self.send = on_event
-        self.tag = {"recordingId": recording_id} if recording_id is not None else {}
-        self.metadata = {"segmentId": segment_id, **self.tag}
+        self.tag = {"recordingId": _well_formed(recording_id)} if recording_id is not None else {}
+        self.metadata = {"segmentId": _well_formed(segment_id), **self.tag}
         if language is not None:
-            self.metadata["detectedLanguage"] = language
+            self.metadata["detectedLanguage"] = _well_formed(language)
         self.emit_interim = emit_interim is not False
         self.revision = 0
         self.last_text = ""
 
     def transcript(self, recognizer: Recognizer, text: str, final: bool) -> dict[str, object] | None:
+        text = _well_formed(text)
         if not _fits(text, VOICE_STREAM_MAX_TEXT_BYTES):
             raise ValueError("Invalid transcript text or UTF-8 byte limit exceeded")
         if final:
@@ -689,6 +734,10 @@ class DecodeSession:
     original one-call-per-chunk behavior. Queue caps exclude the one-byte carry.
     Callbacks are synchronous: nested feeds/drains/finish are ignored; cancellation
     during processing is committed immediately after the current engine call.
+
+    If on_release raises after the text is final, finish() raises that error and
+    outcome keeps the text beside it. With on_event the final and the end event are
+    sent and the status is "completed". Without it the status is "error", as in 0.1.
     """
 
     def __init__(
@@ -872,6 +921,7 @@ class DecodeSession:
         self._pending = b""
         self._on_high_water = self._on_low_water = None
         failure = primary_error
+        release_error: BaseException | None = None
         text = ""
         try:
             if self._started:
@@ -899,7 +949,7 @@ class DecodeSession:
             except BaseException as error:
                 self._release_status = "failed"
                 if failure is None:
-                    failure = error
+                    release_error = error
                 else:
                     _attach_secondary_note(failure, "on_release()", error)
             finally:
@@ -910,8 +960,17 @@ class DecodeSession:
                 stream.send(final)
             except BaseException as error:
                 failure = error
+                if release_error is not None:
+                    _attach_secondary_note(failure, "on_release()", release_error)
         if failure is not None and status in ("completed", "error"):
             status, text, reason = "error", "", _reason(failure)
+        elif release_error is not None:
+            # The text is final and the device is a separate problem: report the error, keep the text.
+            failure = release_error
+            if status == "completed":
+                reason = _reason(failure)
+                if stream is None:
+                    status = "error"
         with self._terminal_lock:
             pending = self._pending_outcome
             if pending.status in ("cancelled", "revoked"):
@@ -1252,12 +1311,20 @@ class FasterWhisperRecognizer:
                 yield TimedWord(start, end, word.word)
 
 
+# The high byte that a quiet sample has beside each low byte. No quiet sample has a low byte marked 1.
+_QUIET_HIGH = bytes(0 if low < 96 else 255 if low > 160 else 1 for low in range(256))
+
+
 def _quiet(pcm: bytes | bytearray) -> bool:
     # A low peak gate on *new* audio, never on context reused from a prior turn.
-    if sys.byteorder == "little":
-        samples = memoryview(pcm).cast("h")
-        return max(samples, default=0) < 96 and min(samples, default=0) > -96
-    return all(abs(value) < 96 for value, in struct.iter_unpack("<h", pcm))
+    # Quiet is -95 to 95. Comparing whole byte strings avoids one object for each
+    # sample, and speech ends the search in its first loud block.
+    for start in range(0, len(pcm), 6400):
+        block = pcm[start:start + 6400]
+        high = block[::2].translate(_QUIET_HIGH)
+        if high != block[1::2] or 1 in high:
+            return False
+    return True
 
 
 class AudioSegmenter:
@@ -1305,6 +1372,8 @@ class LongAudioProgress:
     text: str
     retry_from_sample: int
     reason: str | None
+    # Bytes after the last whole sample: 1 when the audio ended inside a sample.
+    trailing_bytes: int = 0
 
 
 def _is_cjk(char: str) -> bool:
@@ -1330,6 +1399,65 @@ def _join_transcript(parts: Iterable[str]) -> str:
     return text
 
 
+def _word_key(text: str) -> str:
+    """What two readings of one word share: letters, marks and digits, without case and width."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(char for char in folded if unicodedata.category(char)[0] in "LMN") or folded.strip()
+
+
+def _heard_again(committed: Sequence[TimedWord], held: Sequence[TimedWord],
+                 heard: Sequence[TimedWord]) -> set[int]:
+    """Find the heard words that are committed already. All lists are in time order.
+
+    A pair needs equal text and common time. Pairs are one to one and in order, and
+    the set of pairs with the most common time wins: in "no no no" each "no" finds
+    itself, and one more "no" after them finds nothing. When two heard words can be
+    the same committed one, the later is new: a repeat is visible, a lost word is not.
+    A held word was heard behind the cut and is not committed. It takes part with any
+    text, because it can be a piece, and what it pairs with is new.
+    """
+    first = (*committed, *held)
+    old_keys = [_word_key(word.text) for word in committed]
+    new_keys = [_word_key(word.text) for word in heard]
+
+    def common(row: int, at: int, slack: int = 0) -> int:
+        """Samples that both share. With slack, words that miss each other by less also count."""
+        old, new = first[row], heard[at]
+        if row < len(committed):
+            both = old.event_id is not None and new.event_id is not None
+            if old.event_id != new.event_id if both else old_keys[row] != new_keys[at]:
+                return 0
+        return max(0, min(old.end_sample, new.end_sample) + slack
+                   - max(old.start_sample, new.start_sample))
+
+    best = [[0] * (len(heard) + 1)]
+    for row in range(len(first)):
+        line = [0]
+        for at in range(len(heard)):
+            line.append(max(line[-1], best[-1][at + 1], best[-1][at] + common(row, at)))
+        best.append(line)
+    partner = {}
+    row, at = len(first), len(heard)
+    while row and at:
+        if best[row][at] == best[row - 1][at]:
+            row -= 1
+        elif best[row][at] == best[row][at - 1]:
+            at -= 1
+        else:
+            row, at = row - 1, at - 1
+            partner[at] = row
+    again = set()
+    for at in sorted(at for at, row in partner.items() if row < len(committed)):
+        earlier = next((free for free in range(at) if free not in partner and free not in again
+                        and common(partner[at], free, 2400)), at)  # 150 ms.
+        again.add(earlier)
+    return again
+
+
+class _InvalidRecognition(ValueError):
+    """An engine returned something else than words inside its audio."""
+
+
 class LongAudioSession:
     """Single-owner synchronous PCM16 stream. No logging, disk spool or network.
 
@@ -1337,6 +1465,9 @@ class LongAudioSession:
     retries buffered audio; re-offer only the unconsumed suffix. A new session
     instead needs source replay from retry_from_sample. Use collect_text=False
     with an on_segment sink to bound even transcript memory.
+
+    Each window hears the end of the last one again. A word is left out only when
+    its text and its time match a committed word, so a real repeat stays.
     """
 
     def __init__(self, recognizer: SegmentRecognizer | None = None, *,
@@ -1347,17 +1478,24 @@ class LongAudioSession:
         self._recognizer = recognizer if recognizer is not None else PocketSphinxRecognizer()
         self._on_segment = on_segment
         self._parts = [] if collect_text else None
+        self._text = ""  # The first _joined parts. progress() adds only the new ones.
+        self._joined = 0
         self._pending = bytearray()
         self._context = b""
         self._prompt = ""
         self._ids: set[str] = set()
+        self._recent: tuple[TimedWord, ...] = ()  # Committed words that the overlap can repeat.
+        self._held: tuple[TimedWord, ...] = ()  # Words behind the last cut. The next window hears them again.
+        self._refused = bytearray()  # Offered, not taken yet, from the next byte on. At most MAX_CLIP_BYTES.
+        self._starts: list[int] = []  # Where the refused chunks begin.
+        self._trailing = 0
         self._confirmed = self._offered = self._index = 0
         self._state = "recording"
         self._reason = None
         self._busy = False
 
     def progress(self) -> LongAudioProgress:
-        end = self._offered // 2
+        end = (self._offered + self._trailing) // 2
         tail = SampleRange(self._confirmed, end)
         gaps = ()
         if self._reason is not None and self._confirmed < end:
@@ -1365,9 +1503,12 @@ class LongAudioSession:
                     if self._state == "recoverable"
                     else "Start a fresh session and replay from retry_from_sample")
             gaps = (AudioGap(self._confirmed, end, self._reason, hint),)
+        if self._parts and self._joined < len(self._parts):
+            self._text = _join_transcript([self._text, *self._parts[self._joined:]])
+            self._joined = len(self._parts)
         return LongAudioProgress(self._state, SampleRange(0, end), SampleRange(0, self._confirmed),
-                                 tail, self._index, gaps, _join_transcript(self._parts or ()),
-                                 self._confirmed, self._reason)
+                                 tail, self._index, gaps, self._text,
+                                 self._confirmed, self._reason, self._trailing)
 
     def _end(self, state: str, reason: str | None = None) -> None:
         self._state, self._reason = state, reason
@@ -1375,9 +1516,12 @@ class LongAudioSession:
         self._context = b""
         self._prompt = ""
         self._ids.clear()
+        self._recent = self._held = ()
+        self._refused.clear()
+        self._starts.clear()
         self._recognizer = self._on_segment = None
         if state == "cancelled":
-            self._parts = None
+            self._parts, self._text = None, ""
 
     def interrupt(self, reason: str, *, recoverable: bool = True) -> LongAudioProgress:
         """Host signal. Pause the source during downtime; never invent missing samples."""
@@ -1390,24 +1534,33 @@ class LongAudioSession:
 
     def _words(self, pcm: bytes) -> tuple[TimedWord, ...]:
         origin = self._confirmed - len(self._context) // 2
-        ids = set()
-        words = []
+        heard = []
         for word in self._recognizer.recognize(pcm, initial_prompt=self._prompt):
             if (not isinstance(word, TimedWord) or type(word.start_sample) is not int
                     or type(word.end_sample) is not int or not isinstance(word.text, str)
                     or not 0 <= word.start_sample < word.end_sample <= len(pcm) // 2
                     or (word.event_id is not None and not isinstance(word.event_id, str))):
-                raise ValueError("Invalid timed recognition result")
-            # The word's right edge owns the commit. Never de-duplicate by text.
-            start, end = origin + word.start_sample, origin + word.end_sample
-            if end <= self._confirmed:
-                continue
+                raise _InvalidRecognition("Invalid timed recognition result")
+            heard.append(replace(word, start_sample=origin + word.start_sample,
+                                 end_sample=origin + word.end_sample))
+        # The word's right edge owns the commit. Never de-duplicate by text alone.
+        words = [word for word in heard if word.end_sample > self._confirmed]
+        known = max((word.end_sample for word in (*self._recent, *self._held)), default=0)
+        if self._recent and any(word.start_sample < known for word in words):
+            # Words before the cut take part, so that each one uses up its own first reading.
+            near = sorted((word for word in heard if word.start_sample < known),
+                          key=lambda word: word.start_sample)
+            again = {id(near[at]) for at in _heard_again(self._recent, self._held, near)}
+            words = [word for word in words if id(word) not in again]
+        ids = set(self._ids)
+        fresh = []
+        for word in words:
             if word.event_id is not None:
-                if word.event_id in self._ids or word.event_id in ids:
+                if word.event_id in ids:
                     continue
                 ids.add(word.event_id)
-            words.append(replace(word, start_sample=max(self._confirmed, start), end_sample=end))
-        return tuple(sorted(words, key=lambda word: word.start_sample))
+            fresh.append(replace(word, start_sample=max(self._confirmed, word.start_sample)))
+        return tuple(sorted(fresh, key=lambda word: word.start_sample))
 
     def _commit(self, size: int, *, final: bool = False) -> None:
         start = self._confirmed
@@ -1420,26 +1573,40 @@ class LongAudioSession:
                 words = () if _quiet(new) else self._words(pcm)
             except Exception as error:
                 if self._state == "recording":
-                    self.interrupt(type(error).__name__, recoverable=isinstance(
-                        error, (ConnectionError, TimeoutError)))
+                    reason = ("invalid-engine-result" if isinstance(error, _InvalidRecognition)
+                              else type(error).__name__)
+                    self.interrupt(reason, recoverable=isinstance(error, (ConnectionError, TimeoutError)))
                 return
             if self._state != "recording":  # Reentrant cancellation wins over late results.
                 return
+            missed = [held for held in self._held if not any(
+                word.start_sample < held.end_sample and held.start_sample < word.end_sample for word in words)]
+            held = tuple(word for word in missed if word.start_sample >= start + size)
+            if missed:  # Heard once before the cut moved, and not by this window: keep the first reading.
+                words = tuple(sorted((*words, *(
+                    replace(word, end_sample=min(start + size, word.end_sample)) for word in missed
+                    if word.start_sample < start + size)), key=lambda word: word.start_sample))
             if forced and words:
                 cut = start + size
                 last = max(words, key=lambda word: (word.end_sample, word.start_sample))
                 if (cut - last.end_sample <= 320
                         and last.end_sample - last.start_sample >= 640
                         and last.start_sample > start + size // 2):
-                    size = last.start_sample - start
-                    words = tuple(word for word in words if word.end_sample <= last.start_sample)
+                    cut = last.start_sample
+                    size = cut - start
+                    held = (*held, *(word for word in words if word.start_sample >= cut))
+                    words = tuple(replace(word, end_sample=min(cut, word.end_sample))
+                                  for word in words if word.start_sample < cut)
                     pcm = pcm[:len(self._context) + size * 2]
             text = "".join(word.text for word in words).strip()
             result = SegmentResult(start, start + size, self._index, text, words)
             self._prompt = text[-160:]
             overlap = self.segmenter.overlap
             self._context = pcm[-2 * overlap:] if overlap else b""
-            self._ids = {word.event_id for word in words if word.event_id is not None}
+            known = start + size - overlap
+            self._recent = tuple(word for word in (*self._recent, *words) if word.end_sample > known)
+            self._ids = {word.event_id for word in (*self._recent, *words) if word.event_id is not None}
+            self._held = held
             del self._pending[:size * 2]
             # Stage before calling the sink: a synchronous pause must observe the
             # new cursor, and resume must not deliver this same segment again.
@@ -1457,6 +1624,7 @@ class LongAudioSession:
                     self._index = result.segment_index
                     if self._parts is not None and text:
                         self._parts.pop()
+                        self._text, self._joined = "", 0
                     raise
         except BaseException:
             if self._state in ("recording", "recoverable"):
@@ -1468,23 +1636,86 @@ class LongAudioSession:
     def _full(self) -> bool:
         return len(self._context) + len(self._pending) == self.segmenter.limit * 2
 
-    def feed(self, pcm: bytes | bytearray | memoryview) -> int:
+    def _next_byte(self) -> int:
+        return 2 * self._confirmed + len(self._pending)
+
+    def _offer(self, data: bytes | memoryview) -> int:
+        """Count audio that waits for a later feed, once. Return its place in the refused audio.
+
+        The host may offer a refused chunk again, or a longer one that starts with it.
+        Everything else is new audio.
+        """
+        waiting, size, position = self._refused, len(data), self._next_byte()
+        if not waiting:
+            self._offered = max(self._offered, position + size)
+        # False when more is missing than `waiting` can hold or ever saw.
+        whole = self._offered - position <= (len(waiting) or size)
+        for at in self._starts:
+            rest = len(waiting) - at
+            if waiting.startswith(data[:rest], at) and (whole or size <= rest):
+                self._offered = max(self._offered, position + at + size)
+                break
+        else:
+            at, rest = len(waiting), 0
+            if waiting:
+                self._offered += size
+            if whole and size and at < MAX_CLIP_BYTES:
+                self._starts.append(at)
+                del self._starts[1:-255]  # A replay begins at the first one, a retry at a recent one.
+        if whole:
+            waiting += data[rest:][:MAX_CLIP_BYTES - len(waiting)]
+        return at
+
+    def _taken(self, at: int, size: int) -> None:
+        del self._refused[at:at + size]
+        moved = {start if start <= at else max(at, start - size) for start in self._starts}
+        self._starts = sorted(start for start in moved if start < len(self._refused))
+
+    def feed(self, pcm: bytes | bytearray | memoryview, *, start_sample: int | None = None) -> int:
         """Return bytes consumed. Stop on a short return, or on a non-recording state.
 
-        While paused, at most one outstanding suffix may be offered: the host
-        must retain it and any subsequent capture until ready to replay.
+        While paused, or after a short return, the host must keep what was not
+        consumed and offer it again. Audio that never comes back is a gap in
+        finish(). The session finds out by comparing the bytes: the same chunk, or a
+        longer one that starts with it, is a repeat, and other audio is new. Two equal
+        chunks, for example digital silence, look like one.
+
+        start_sample is the exact answer: the position of pcm[0] in the recording.
+        Audio that was already fed is dropped and counts as consumed. Audio after a
+        missing part is refused until the missing part arrives.
         """
+        if start_sample is not None and (type(start_sample) is not int or start_sample < 0):
+            raise ValueError("Expected start_sample to be a non-negative integer")
         if self._busy or self._state not in ("recording", "recoverable"):
             return 0
         try:
-            source = memoryview(_pcm_buffer(pcm)).cast("B")
+            data = _pcm_buffer(pcm)
+            if isinstance(data, memoryview):
+                with data:
+                    data = data.tobytes()
         except (ValueError, BufferError, TypeError) as error:
             self._end("failed", "invalid-pcm")
-            raise InvalidAudioError("Expected contiguous PCM bytes") from error
-        self._offered = max(self._offered, 2 * self._confirmed + len(self._pending) + len(source))
-        if self._state == "recoverable":
-            return 0
+            raise InvalidAudioError("Expected bytes-like PCM chunks") from error
+        source = memoryview(data)
         pos = 0
+        at = None
+        if start_sample is not None:
+            self._refused.clear()
+            self._starts.clear()
+            self._offered = max(self._offered, 2 * start_sample + len(source))
+            ahead = start_sample - self._next_byte() // 2
+            if self._state == "recoverable" or ahead > 0:
+                return 0
+            pos = min(-2 * ahead, len(source))
+            if 0 < pos < len(source) and len(self._pending) % 2:
+                self._pending.pop()  # Half a sample. It comes again as a whole one.
+        elif self._state == "recoverable":
+            self._offer(source)
+            return 0
+        elif self._refused:
+            at = self._offer(source)
+        else:
+            self._offered = max(self._offered, self._next_byte() + len(source))
         while pos < len(source) and self._state == "recording":
             room = 2 * self.segmenter.limit - len(self._context) - len(self._pending)
             take = min(room, len(source) - pos)
@@ -1492,6 +1723,10 @@ class LongAudioSession:
             pos += take
             if self._full():
                 self._commit(self.segmenter.split(self._pending))
+        if at is not None:
+            self._taken(at, pos)
+        elif pos < len(source) and self._state == "recoverable" and start_sample is None:
+            self._offer(source[pos:])
         return pos
 
     def resume(self) -> LongAudioProgress:
@@ -1501,12 +1736,23 @@ class LongAudioSession:
                 self._commit(self.segmenter.split(self._pending))
         return self.progress()
 
-    def finish(self) -> LongAudioProgress:
-        """Wait for the last commit. Never turn a failed/paused stream into success."""
+    def finish(self, *, end_sample: int | None = None) -> LongAudioProgress:
+        """Wait for the last commit. Never turn a failed/paused stream into success.
+
+        "completed" means that the confirmed range reaches the end of the recording.
+        end_sample is that end when the source knows it. A session that got no audio
+        cannot tell an empty recording from a source that never started: it stays
+        recoverable, as in TypeScript, unless end_sample=0 confirms it.
+        """
+        if end_sample is not None and (type(end_sample) is not int or end_sample < 0):
+            raise ValueError("Expected end_sample to be a non-negative integer")
+        if self._state in ("recording", "recoverable"):
+            self._offered = max(self._offered, 2 * (end_sample or 0))
         if self._state == "recording" and not self._busy:
-            if self._offered > self._confirmed * 2 + len(self._pending):
+            if self._offered > self._next_byte() or (not self._offered and end_sample is None):
                 return self.interrupt("missing-input")
             if len(self._pending) % 2:
+                self._trailing = 1
                 self._end("failed", "incomplete-sample")
             elif self._pending:
                 self._commit(len(self._pending) // 2, final=True)
@@ -1521,14 +1767,18 @@ class LongAudioSession:
 
     def close(self) -> None:
         self.cancel()
-        self._parts = None
+        self._parts, self._text = None, ""
 
 
 def transcribe_long_audio(path: str | Path, recognizer: SegmentRecognizer | None = None, *,
                           segment_seconds: float = 30, overlap_seconds: float = 1,
                           resample: bool = False, collect_text: bool = True,
                           on_segment: Callable[[SegmentResult], None] | None = None) -> LongAudioProgress:
-    """Validate first. On engine failure report the entire unread file tail too."""
+    """Validate first. On engine failure report the entire unread file tail too.
+
+    The session ends with this call. "recoverable" means that the same file can
+    succeed later: call again, or feed a new LongAudioSession from retry_from_sample.
+    """
     with open(path, "rb") as fp:
         info = _wav_info(fp, resample=resample)
         _, size, rate, channels = info
@@ -1547,9 +1797,79 @@ def transcribe_long_audio(path: str | Path, recognizer: SegmentRecognizer | None
                 if block is None:
                     break
                 session.feed(block)
-            return session.finish()
+            result = session.finish()
+            if result.state == "recoverable":
+                hint = ("Call transcribe_long_audio again, or replay the file from retry_from_sample "
+                        "in a new LongAudioSession")
+                result = replace(result, gaps=tuple(replace(gap, retry_hint=hint) for gap in result.gaps))
+            return result
         finally:
             session.close()
+
+
+def _without_folders(text: str) -> str:
+    """Keep file names, not the folders before them: error lines end up in logs."""
+    return re.sub(r"(?:[A-Za-z]:|~)?[\\/](?:[^\\/:*?\"'<>|\n]+[\\/])+", "", text)
+
+
+class _CommandError(Exception):
+    """One line for the user: what is wrong and what helps."""
+
+
+def _load_whisper(model: str, language: str | None) -> FasterWhisperRecognizer:
+    try:
+        # Whisper knows languages, not regions: "en-US" is "en".
+        return FasterWhisperRecognizer(model, language=re.split("[-_]", language)[0].lower() if language else None)
+    except ImportError:
+        raise _CommandError("Speech recognizer dependency unavailable. "
+                            'Fix: pip install "faster-whisper>=1.2.1,<2"') from None
+    except Exception:
+        name = re.split(r"[\\/]", model.rstrip("\\/"))[-1]
+        raise _CommandError(f"Cannot load the faster-whisper model {name!r}. Fix: download it first, with its "
+                            "tokenizer.json, or give its folder with --model") from None
+
+
+def _transcribe_command(args: argparse.Namespace) -> None:
+    whisper = args.recognizer == "faster-whisper"
+    if not whisper and (args.language or "en").lower().replace("_", "-") not in ("en", "en-us"):
+        raise _CommandError("The bundled PocketSphinx model supports English only. "
+                            "Fix: use --long --recognizer faster-whisper for other languages")
+    if not args.long and (whisper or args.resample):
+        raise _CommandError("Use --long for alternate models or formats")
+    if args.long:
+        try:
+            AudioSegmenter(args.segment_seconds, args.overlap_seconds)
+        except ValueError as error:
+            raise _CommandError(f"{error}. Fix: change --segment-seconds or --overlap-seconds") from None
+    try:
+        if not args.long:
+            print(json.dumps({"text": transcribe(args.wav)}, ensure_ascii=False))
+            return
+        engine = _load_whisper(args.model, args.language) if whisper else None
+        result = transcribe_long_audio(args.wav, engine, segment_seconds=args.segment_seconds,
+                                       overlap_seconds=args.overlap_seconds, resample=args.resample)
+    except InvalidAudioError as error:
+        fix = ("use --long --resample" if str(error).startswith("Expected mono 16 kHz") else
+               "use --long" if "five minutes" in str(error) else "save it as a 16-bit PCM WAV file")
+        raise _CommandError(f"{args.wav.name}: {error}. Fix: {fix}") from None
+    except ImportError:
+        raise _CommandError("Speech recognizer dependency unavailable. "
+                            'Fix: pip install "pocketsphinx>=5.0.4,<6"') from None
+    except OSError as error:
+        raise _CommandError(f"Cannot read {args.wav.name}: {error.strerror or type(error).__name__}. "
+                            "Fix: check the path and the permission") from None
+    except RuntimeError as error:
+        raise _CommandError(f"Speech recognizer failed: {_without_folders(str(error))}. "
+                            "Fix: install its model again, or use another --recognizer") from None
+    except ValueError:
+        raise _CommandError("Speech recognizer failed: it refused the audio. Fix: use another --recognizer") from None
+    if args.json:
+        print(json.dumps(asdict(result), ensure_ascii=False))
+    if result.state != "completed":
+        raise _CommandError(f"Incomplete transcription: {result.reason}; retry at sample {result.retry_from_sample}. "
+                            "Fix: run the command again; if it stops at the same place, use another --recognizer")
+    if not args.json:
+        print(result.text)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -1562,7 +1882,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--overlap-seconds", type=float, default=1)
     parser.add_argument("--recognizer", choices=("pocketsphinx", "faster-whisper"), default="pocketsphinx")
     parser.add_argument("--model", default="base", help="local faster-whisper directory or cache name")
-    parser.add_argument("--language", help="language code, e.g. zh or en (Whisper: auto if omitted)")
+    parser.add_argument("--language", help="language code, e.g. en-US, or zh with faster-whisper (auto if omitted)")
     parser.add_argument("--resample", action="store_true", help="downmix and linearly resample PCM16")
     parser.add_argument("--json", action="store_true", help="include progress in long-mode output")
     args = parser.parse_args(argv)
@@ -1572,30 +1892,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(json.dumps(default_pocketsphinx_capabilities().to_dict(), ensure_ascii=False))
         return
     try:
-        if not args.long:
-            if args.recognizer != "pocketsphinx" or args.resample or args.language not in (None, "en"):
-                parser.error("Use --long for alternate models or formats")
-            print(json.dumps({"text": transcribe(args.wav)}, ensure_ascii=False))
-            return
-        engine = None
-        if args.recognizer == "faster-whisper":
-            engine = FasterWhisperRecognizer(args.model, language=args.language)
-        elif args.language not in (None, "en"):
-            parser.error("The bundled PocketSphinx model supports English only")
-        result = transcribe_long_audio(args.wav, engine, segment_seconds=args.segment_seconds,
-                                       overlap_seconds=args.overlap_seconds, resample=args.resample)
-        if args.json:
-            print(json.dumps(asdict(result), ensure_ascii=False))
-        if result.state != "completed":
-            parser.error(f"Incomplete transcription: {result.reason}; retry at sample {result.retry_from_sample}")
-        if not args.json:
-            print(result.text)
-    except (ValueError, OSError, EOFError, wave.Error) as error:
-        parser.error(str(error) or "Invalid WAV")
-    except ImportError as error:
-        parser.error(f"Speech recognizer dependency unavailable: {error}")
-    except RuntimeError as error:
-        parser.error(f"Speech recognizer failed: {error}")
+        _transcribe_command(args)
+    except _CommandError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":
