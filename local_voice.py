@@ -1426,6 +1426,9 @@ class LongAudioSession:
             if self._state != "recording":  # Reentrant cancellation wins over late results.
                 return
             if forced and words:
+                # Shorten a forced cut before a trailing word touching the seam to avoid
+                # split-word fragments; adjacent words can still drop or repeat if an
+                # engine shifts word boundary timestamps between passes.
                 cut = start + size
                 last = max(words, key=lambda word: (word.end_sample, word.start_sample))
                 if (cut - last.end_sample <= 320
