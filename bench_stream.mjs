@@ -33,31 +33,33 @@ function parseIntArg(prefix, envName, fallback) {
   return fallback
 }
 
-// Handle internal cold-start subprocess probe before importing anything else.
-if (args.includes("--_cold-probe")) {
-  const t0 = scriptEntryMs
-  const current = await import("./dist/index.js")
-  const recordingId = "cold-probe-rec"
-  const session = current.createVoiceSession({ recordingId })
-  assert.equal(session.push({ type: "ready", recordingId }).status, "accepted")
-  assert.equal(
-    session.push({
-      type: "transcript",
-      recordingId,
-      segmentId: "seg-1",
-      revision: 0,
-      text: "open",
-      isFinal: false,
-    }).status,
-    "accepted",
-  )
-  const firstBatch = session.drain(1)
-  assert.equal(firstBatch.length, 1)
-  assert.equal(firstBatch[0].text, "open")
-  const tFirst = performance.now()
+function measureConsumerTrial(api, recordingId, simulatedAudioSeconds, coldEntryMs = null) {
+  let tTerminal = null
+  let terminalEvent = null
+  const consumer = api.createHeadlessTranscriptConsumer({
+    recordingId,
+    onTerminal: term => {
+      tTerminal = performance.now()
+      terminalEvent = term
+    },
+  })
+  assert.equal(consumer.push({ type: "ready", recordingId }).status, "accepted")
+
+  const tFirstVoiced = performance.now()
+  const firstRes = consumer.push({
+    type: "transcript",
+    recordingId,
+    segmentId: "seg-1",
+    revision: 0,
+    text: "open",
+    isFinal: false,
+  })
+  assert.equal(firstRes.status, "accepted")
+  assert.equal(consumer.interimText(), "open")
+  const tFirstInterim = performance.now()
 
   for (let rev = 1; rev < 50; rev++) {
-    const res = session.push({
+    const res = consumer.push({
       type: "transcript",
       recordingId,
       segmentId: "seg-1",
@@ -65,47 +67,46 @@ if (args.includes("--_cold-probe")) {
       text: `open local voice rev ${rev}`,
       isFinal: false,
     })
-    if (res.status === "backpressure") {
-      session.drain()
-      assert.equal(
-        session.push({
-          type: "transcript",
-          recordingId,
-          segmentId: "seg-1",
-          revision: rev,
-          text: `open local voice rev ${rev}`,
-          isFinal: false,
-        }).status,
-        "accepted",
-      )
-    } else {
-      assert.equal(res.status, "accepted")
-    }
+    assert.equal(res.status, "accepted")
   }
+  const finalText = "请打开 Open Local Voice v2 测试 16 kHz"
   assert.equal(
-    session.push({
+    consumer.push({
       type: "transcript",
       recordingId,
       segmentId: "seg-1",
       revision: 50,
-      text: "请打开 Open Local Voice v2 测试 16 kHz",
+      text: finalText,
       isFinal: true,
     }).status,
     "accepted",
   )
-  const tStop = performance.now()
-  assert.equal(session.push({ type: "end", recordingId }).status, "accepted")
-  const drained = session.drain()
-  assert.equal(drained.at(-1)?.isFinal, true)
-  const tFinal = performance.now()
-  console.log(
-    JSON.stringify({
-      childFirstTextMs: tFirst - t0,
-      stopToFinalMs: tFinal - tStop,
-      childTotalMs: tFinal - t0,
-      peakHeapUsedBytes: process.memoryUsage().heapUsed,
-    }),
-  )
+  assert.equal(consumer.confirmedSegments().length, 0)
+
+  const tStopCall = performance.now()
+  consumer.stop()
+  assert.notEqual(tTerminal, null)
+  assert.equal(terminalEvent?.status, "end")
+  assert.equal(consumer.confirmedSegments().length, 1)
+  assert.equal(consumer.confirmedText(), finalText)
+
+  const originMs = coldEntryMs ?? tFirstVoiced
+  return {
+    firstVoicedToFirstTextMs: Math.max(0, tFirstInterim - originMs),
+    stopToFinalMs: Math.max(0, tTerminal - tStopCall),
+    rtfProxy: Math.max(0, ((tTerminal - originMs) / 1000) / simulatedAudioSeconds),
+    peakHeapUsedBytes: process.memoryUsage().heapUsed,
+    eventCallbacksVerified: true,
+  }
+}
+
+// Handle internal cold-start subprocess probe before importing anything else.
+// Measures strictly inside the fresh child process (excluding process exit/teardown).
+if (args.includes("--_cold-probe")) {
+  const simulatedAudioSeconds = 1.0
+  const current = await import("./dist/index.js")
+  const metrics = measureConsumerTrial(current, "cold-probe-rec", simulatedAudioSeconds, scriptEntryMs)
+  console.log(JSON.stringify(metrics))
   process.exit(0)
 }
 
@@ -152,80 +153,15 @@ function measureDistArtifactBytes() {
 }
 
 function runWarmLatencyTrial(trialId, simulatedAudioSeconds) {
-  const recordingId = `warm-rec-${trialId}`
-  const t0 = performance.now()
-  const session = current.createVoiceSession({ recordingId })
-  assert.equal(session.push({ type: "ready", recordingId }).status, "accepted")
-  assert.equal(
-    session.push({
-      type: "transcript",
-      recordingId,
-      segmentId: "seg-1",
-      revision: 0,
-      text: "open",
-      isFinal: false,
-    }).status,
-    "accepted",
-  )
-  const firstBatch = session.drain(1)
-  assert.equal(firstBatch.length, 1)
-  assert.equal(firstBatch[0].text, "open")
-  const tFirst = performance.now()
-
-  for (let rev = 1; rev < 50; rev++) {
-    const event = {
-      type: "transcript",
-      recordingId,
-      segmentId: "seg-1",
-      revision: rev,
-      text: `open local voice rev ${rev}`,
-      isFinal: false,
-    }
-    if (session.push(event).status === "backpressure") {
-      session.drain()
-      assert.equal(session.push(event).status, "accepted")
-    }
-  }
-  assert.equal(
-    session.push({
-      type: "transcript",
-      recordingId,
-      segmentId: "seg-1",
-      revision: 50,
-      text: "请打开 Open Local Voice v2 测试 16 kHz",
-      isFinal: true,
-    }).status,
-    "accepted",
-  )
-  const tStop = performance.now()
-  assert.equal(session.push({ type: "end", recordingId }).status, "accepted")
-  const drained = session.drain()
-  assert.equal(drained.at(-1)?.isFinal, true)
-  const tFinal = performance.now()
-  return {
-    firstVoicedToFirstTextMs: tFirst - t0,
-    stopToFinalMs: tFinal - tStop,
-    rtfProxy: ((tFinal - t0) / 1000) / simulatedAudioSeconds,
-    peakHeapUsedBytes: process.memoryUsage().heapUsed,
-  }
+  return measureConsumerTrial(current, `warm-rec-${trialId}`, simulatedAudioSeconds, null)
 }
 
-function runColdLatencySubprocess(simulatedAudioSeconds) {
-  const tParent0 = performance.now()
+function runColdLatencySubprocess() {
   const stdout = execFileSync(process.execPath, [scriptPath, "--_cold-probe"], {
     cwd: scriptDir,
     encoding: "utf8",
   })
-  const tParent1 = performance.now()
-  const child = JSON.parse(stdout)
-  const parentWallMs = tParent1 - tParent0
-  const spawnOverheadMs = Math.max(0, parentWallMs - child.childTotalMs)
-  return {
-    firstVoicedToFirstTextMs: spawnOverheadMs + child.childFirstTextMs,
-    stopToFinalMs: child.stopToFinalMs,
-    rtfProxy: (parentWallMs / 1000) / simulatedAudioSeconds,
-    peakHeapUsedBytes: child.peakHeapUsedBytes,
-  }
+  return JSON.parse(stdout)
 }
 
 function runColdWarmLatency() {
@@ -235,7 +171,7 @@ function runColdWarmLatency() {
   const simulatedAudioSeconds = 1.0
 
   for (let i = 0; i < warmup; i++) {
-    runColdLatencySubprocess(simulatedAudioSeconds)
+    runColdLatencySubprocess()
     runWarmLatencyTrial(`warmup-${i}`, simulatedAudioSeconds)
   }
 
@@ -247,17 +183,19 @@ function runColdWarmLatency() {
   const warmRtf = []
   let coldPeakHeapBytes = 0
   let warmPeakHeapBytes = 0
+  let callbacksVerified = true
 
   for (let i = 0; i < trials; i++) {
     let cold
     let warm
     if (i % 2 === 0) {
-      cold = runColdLatencySubprocess(simulatedAudioSeconds)
+      cold = runColdLatencySubprocess()
       warm = runWarmLatencyTrial(i, simulatedAudioSeconds)
     } else {
       warm = runWarmLatencyTrial(i, simulatedAudioSeconds)
-      cold = runColdLatencySubprocess(simulatedAudioSeconds)
+      cold = runColdLatencySubprocess()
     }
+    callbacksVerified = callbacksVerified && !!cold.eventCallbacksVerified && !!warm.eventCallbacksVerified
     coldFirst.push(cold.firstVoicedToFirstTextMs)
     coldStop.push(cold.stopToFinalMs)
     coldRtf.push(cold.rtfProxy)
@@ -294,6 +232,8 @@ function runColdWarmLatency() {
   return {
     sampleOrigin: "synthetic",
     interleaved: true,
+    measurementBoundary: "in_process_consumer_callbacks_excluding_subprocess_teardown",
+    eventCallbacksVerified: callbacksVerified,
     warmup,
     trials,
     exploratory: trials < 20,
@@ -312,8 +252,12 @@ function runColdWarmLatency() {
     },
     warmBudgets,
     distArtifactBytes: measureDistArtifactBytes(),
-    note: "Measures synthetic Node 24 VoiceSession event-pipeline latency (interleaved cold subprocess vs warm in-process). Excludes acoustic ASR inference.",
+    note: "Measures synthetic Node 24 createHeadlessTranscriptConsumer event-pipeline latency (interleaved cold subprocess vs warm in-process, excluding subprocess exit teardown). Excludes acoustic ASR inference.",
   }
+}
+
+function eventSerializedBytes(event) {
+  return Buffer.byteLength(JSON.stringify(event), "utf8")
 }
 
 function runLifecycleCycles() {
@@ -332,6 +276,8 @@ function runLifecycleCycles() {
   const t0 = performance.now()
 
   let peakBufferedEvents = 0
+  let peakBufferedBytes = 0
+  let peakBufferedTextBytes = 0
   let duplicateFinals = 0
   let duplicateTerminals = 0
   let duplicateReleases = 0
@@ -342,6 +288,8 @@ function runLifecycleCycles() {
     const recordingId = `lifecycle-rec-${i}`
     let terminalCount = 0
     let releaseCount = 0
+    let bufferedBytes = 0
+    let bufferedTextBytes = 0
 
     const session = router.register(recordingId, {
       onReleaseDevice: () => {
@@ -355,19 +303,34 @@ function runLifecycleCycles() {
       },
     })
 
+    const trackAccepted = event => {
+      bufferedBytes += eventSerializedBytes(event)
+      bufferedTextBytes += Buffer.byteLength(event.text, "utf8")
+      peakBufferedBytes = Math.max(peakBufferedBytes, bufferedBytes)
+      peakBufferedTextBytes = Math.max(peakBufferedTextBytes, bufferedTextBytes)
+    }
+
+    const drainAndUntrack = () => {
+      const drained = session.drainEvents()
+      for (const ev of drained) {
+        bufferedBytes = Math.max(0, bufferedBytes - eventSerializedBytes(ev))
+        bufferedTextBytes = Math.max(0, bufferedTextBytes - Buffer.byteLength(ev.text, "utf8"))
+      }
+      return drained
+    }
+
     assert.equal(router.push({ type: "ready", recordingId }).status, "accepted")
     for (let rev = 0; rev < 3; rev++) {
-      assert.equal(
-        router.push({
-          type: "transcript",
-          recordingId,
-          segmentId: "seg-0",
-          revision: rev,
-          text: `partial ${rev}`,
-          isFinal: false,
-        }).status,
-        "accepted",
-      )
+      const ev = {
+        type: "transcript",
+        recordingId,
+        segmentId: "seg-0",
+        revision: rev,
+        text: `partial ${rev}`,
+        isFinal: false,
+      }
+      assert.equal(router.push(ev).status, "accepted")
+      trackAccepted(ev)
     }
 
     if (mode === "end") {
@@ -380,23 +343,30 @@ function runLifecycleCycles() {
         isFinal: true,
       }
       assert.equal(router.push(finalEvent).status, "accepted")
+      trackAccepted(finalEvent)
       const dupRes = router.push(finalEvent)
       if (dupRes.status !== "ignored" || dupRes.reason !== "stale-or-duplicate") {
         duplicateFinals++
       }
       assert.equal(router.push({ type: "end", recordingId }).status, "accepted")
-      const drained = session.drainEvents()
+      const drained = drainAndUntrack()
+      assert.equal(bufferedBytes, 0)
       const finals = drained.filter(e => e.isFinal)
       if (finals.length !== 1) duplicateFinals++
     } else if (mode === "cancel") {
       session.cancel("user-cancelled")
+      bufferedBytes = 0
+      bufferedTextBytes = 0
       assert.equal(session.drainEvents().length, 0)
     } else if (mode === "revoke") {
       session.revoke("permission-revoked")
+      bufferedBytes = 0
+      bufferedTextBytes = 0
       assert.equal(session.drainEvents().length, 0)
     } else if (mode === "error") {
       assert.equal(router.push({ type: "error", recordingId, code: "aborted" }).status, "accepted")
-      session.drainEvents()
+      drainAndUntrack()
+      assert.equal(bufferedBytes, 0)
     } else if (mode === "release-fault") {
       let threw = false
       try {
@@ -404,6 +374,8 @@ function runLifecycleCycles() {
       } catch {
         threw = true
       }
+      bufferedBytes = 0
+      bufferedTextBytes = 0
       assert.equal(threw, true)
       assert.equal(session.stats().releaseStatus, "failed")
     }
@@ -460,6 +432,8 @@ function runLifecycleCycles() {
     duplicateTerminals,
     duplicateReleases,
     peakBufferedEvents,
+    peakBufferedBytes,
+    peakBufferedTextBytes,
     forcedGC: !!global.gc,
     heapBeforeBytes,
     heapAfterBytes,
@@ -488,6 +462,8 @@ function runReplay30m() {
   const t0 = performance.now()
 
   let peakBufferedEvents = 0
+  let peakBufferedBytes = 0
+  let peakBufferedTextBytes = 0
   let peakHeapUsedBytes = heapBeforeBytes
   let backpressureEvents = 0
   let acceptedTranscriptEvents = 0
@@ -499,6 +475,8 @@ function runReplay30m() {
   for (let segIdx = 0; segIdx < segments; segIdx++) {
     const recordingId = `replay-30m-seg-${segIdx}`
     let terminalCount = 0
+    let bufferedBytes = 0
+    let bufferedTextBytes = 0
     const committedSegmentIds = new Set()
     const session = router.register(recordingId, {
       maxSegments: 4096,
@@ -511,6 +489,8 @@ function runReplay30m() {
 
     const consumeDrained = () => {
       for (const ev of session.drainEvents()) {
+        bufferedBytes = Math.max(0, bufferedBytes - eventSerializedBytes(ev))
+        bufferedTextBytes = Math.max(0, bufferedTextBytes - Buffer.byteLength(ev.text, "utf8"))
         if (ev.isFinal) {
           if (committedSegmentIds.has(ev.segmentId)) {
             duplicateCommits++
@@ -528,9 +508,14 @@ function runReplay30m() {
         backpressureEvents++
         peakBufferedEvents = Math.max(peakBufferedEvents, session.stats().peakBufferedEvents)
         consumeDrained()
+        assert.equal(bufferedBytes, 0)
         res = router.push(event)
       }
       assert.equal(res.status, "accepted")
+      bufferedBytes += eventSerializedBytes(event)
+      bufferedTextBytes += Buffer.byteLength(event.text, "utf8")
+      peakBufferedBytes = Math.max(peakBufferedBytes, bufferedBytes)
+      peakBufferedTextBytes = Math.max(peakBufferedTextBytes, bufferedTextBytes)
       acceptedTranscriptEvents++
     }
 
@@ -565,6 +550,7 @@ function runReplay30m() {
     assert.equal(router.push({ type: "end", recordingId }).status, "accepted")
     peakBufferedEvents = Math.max(peakBufferedEvents, session.stats().peakBufferedEvents)
     consumeDrained()
+    assert.equal(bufferedBytes, 0)
     assert.equal(session.stats().bufferedEvents, 0)
     assert.equal(terminalCount, 1)
     assert.equal(committedSegmentIds.size, utterancesPerRecording)
@@ -611,6 +597,8 @@ function runReplay30m() {
     lateCrossRecordingRejected,
     backpressureEvents,
     peakBufferedEvents,
+    peakBufferedBytes,
+    peakBufferedTextBytes,
     activeRecordingsAfter: stats.activeRecordings,
     cpuUserMs: Math.round((cpuDelta.user / 1000) * 1000) / 1000,
     cpuSysMs: Math.round((cpuDelta.system / 1000) * 1000) / 1000,
