@@ -467,7 +467,8 @@ class BenchLiveFakeSessionTests(unittest.TestCase):
     def test_importable_without_resource_module(self) -> None:
         code = (
             "import sys; sys.modules['resource'] = None; "
-            "import bench_live, bench_wer_cer; assert bench_live._max_rss_kib() == 0;"
+            # Linux still has a value then, from /proc. A Mac and Windows have none.
+            "import bench_live, bench_wer_cer; peak = bench_live._max_rss_kib(); assert type(peak) is int and peak >= 0;"
             # One set of rules on every system: a private copy for Windows still had the old ones.
             "assert bench_live.normalize_english_words('café') == ['café']"
         )
