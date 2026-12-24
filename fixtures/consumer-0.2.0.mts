@@ -10,9 +10,10 @@ import {
 } from "@phil8-li/open-local-voice-runtime"
 import { createPcmNormalizer, encodePcm16, type PcmChunk, type PcmNormalizer } from "@phil8-li/open-local-voice-runtime/pcm"
 
-const session = createLongAudioSession({ recordingId: "r" })
+const session = createLongAudioSession({ recordingId: "r", startIndex: 0, startSample: 0 })
 const gap: LongAudioGapEvent = { type: "gap", recordingId: "r", segmentIndex: 0, startSample: 0, endSample: 1, reason: "sleep" }
-const end: LongAudioEndEvent = { type: "end", recordingId: "r", state: "completed", endSample: 1 }
+const end: LongAudioEndEvent = { type: "end", recordingId: "r", state: "completed", endSample: 1, segments: 1 }
+export const uncounted: LongAudioEndEvent = { type: "end", recordingId: "r", state: "completed", endSample: 1 }
 const resume: LongAudioResumeEvent = { type: "resume", recordingId: "r" }
 export const events: LongAudioEvent[] = [gap, resume, end]
 const result = session.push(gap)

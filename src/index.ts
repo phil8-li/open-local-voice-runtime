@@ -646,6 +646,8 @@ export type LongAudioEndEvent = {
   recordingId: string
   state: "completed" | "cancelled" | "failed"
   endSample: number
+  /** All finals and gaps of the recording. With it, an end that overtook some of them waits for them. */
+  segments?: number
 }
 /** The producer goes on, after an `error` or in a new process, with the first sample that has no final. */
 export type LongAudioResumeEvent = { type: "resume"; recordingId: string }
@@ -668,7 +670,7 @@ export type LongAudioProgress = {
   /** Samples in all committed gaps, listed or not. A completed recording can have some. */
   gapSamples: number
   error: LongAudioError | null
-  /** Next unconfirmed index, initially zero. */
+  /** Next unconfirmed index, initially startIndex. */
   segmentIndex: number
   elapsedMs: number
   retryFromSample: number
@@ -697,6 +699,9 @@ export type LongAudioSessionOptions = {
   maxSegments?: number
   /** Set false and consume push().commits for memory independent of transcript length. */
   collectText?: boolean
+  /** Continue after stored commits: the last segmentIndex + 1, and the last endSample as startSample. */
+  startIndex?: number
+  startSample?: number
 }
 
 function isOffset(value: unknown): value is number {
@@ -802,8 +807,9 @@ function longAudioSnapshot(raw: unknown, sessionId: string): LongAudioSnapshot |
     if (type === "input") return { type, recordingId, endSample: endSample + 0 }
     if (type === "end") {
       const state = field(raw, "state")
+      const segments = safeField(raw, "segments")
       return state === "completed" || state === "cancelled" || state === "failed"
-        ? { type, recordingId, state, endSample: endSample + 0 } : null
+        ? { type, recordingId, state, endSample: endSample + 0, segments: isOffset(segments) ? segments : 0 } : null
     }
     if (type !== "transcript" && type !== "gap") return null
     const startSample = field(raw, "startSample")
@@ -838,18 +844,23 @@ function longAudioSnapshot(raw: unknown, sessionId: string): LongAudioSnapshot |
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export function createLongAudioSession({
-  recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true,
+  recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true, startIndex = 0, startSample = 0,
 }: LongAudioSessionOptions): LongAudioSession {
   if (!isId(recordingId)) throw new RangeError("Invalid recordingId")
   recordingId = wellFormed(recordingId)
   assertPositiveSafeInteger(maxSegments, "maxSegments")
   if (typeof collectText !== "boolean") throw new TypeError("Invalid collectText")
+  // Each index has a sample, so one without the other is a mistake.
+  if (!isOffset(startIndex) || !isOffset(startSample) || startSample < startIndex || (!startIndex && startSample)) {
+    throw new RangeError("Invalid startIndex")
+  }
   const pending = new Map<number, LongAudioSegment>()
   let status: LongAudioProgress["state"] = "recording"
   let error: LongAudioError | null = null
-  let input = 0
-  let confirmed = 0
-  let next = 0
+  let ending: LongAudioEndEvent | null = null
+  let input = startSample + 0
+  let confirmed = input
+  let next = startIndex + 0
   let gapSamples = 0
   let finals = transcriptJoiner()
   const gaps: LongAudioGap[] = []
@@ -913,6 +924,15 @@ export function createLongAudioSession({
     }
   }
 
+  function end(event: LongAudioEndEvent): void {
+    // It overtook finals.
+    ending = next < event.segments! && confirmed < event.endSample ? event : null
+    if (ending) return
+    if (event.state === "completed") complete(true)
+    else if (event.state === "cancelled") cancel()
+    else interrupt("producer-failed", "Replay the audio in a new recording", false)
+  }
+
   function push(raw: unknown): LongAudioPushResult {
     if (terminal()) return { status: "ignored", reason: "terminal" }
     const event = longAudioSnapshot(raw, recordingId)
@@ -937,9 +957,7 @@ export function createLongAudioSession({
     if (event.type === "end") {
       if (event.state === "completed" && status !== "recording") return { status: "ignored", reason: "paused" }
       input = Math.max(input, event.endSample)
-      if (event.state === "completed") complete(true)
-      else if (event.state === "cancelled") cancel()
-      else interrupt("producer-failed", "Replay the audio in a new recording", false)
+      end(event)
       return { status: "accepted", commits: [] }
     }
     if (status !== "recording") return { status: "ignored", reason: "paused" }
@@ -971,6 +989,7 @@ export function createLongAudioSession({
       else if (collectText) finals.add(head.text)
       commits.push(head)
     }
+    if (ending) end(ending)
     return { status: "accepted", commits }
   }
 

@@ -2054,6 +2054,102 @@ test("0.1.0 never calls a recording with a gap complete", async (t) => {
   assert.ok(completed > 50, String(completed))
 })
 
+test("an end waits for the finals that it overtook", () => {
+  const end = (state, segments = 3) => ({ type: "end", recordingId: "long", state, endSample: 48000, segments, gaps: 1 })
+  const texts = ({ commits }) => commits.map((commit) => commit.text)
+  const last = { completed: "check check", cancelled: "", failed: "check check" }
+  for (const state of ["completed", "cancelled", "failed"]) {
+    for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+      for (let before = 0; before <= 3; before++) { // How many of them arrive before the end.
+        const s = longSession(3)
+        const seen = []
+        for (const [at, index] of order.entries()) {
+          if (at === before) {
+            assert.deepEqual(s.push(end(state)), { status: "accepted", commits: [] })
+            assert.deepEqual([s.state().state, s.state().error], ["recording", null])
+          }
+          seen.push(...texts(s.push(index === 1 ? gap(1) : longSegment(index))))
+        }
+        if (before === 3) s.push(end(state))
+        assert.deepEqual(seen, ["check", "", "check"])
+        assert.deepEqual([s.state().state, s.state().finalText], [state, last[state]])
+        assert.equal(s.push(end(state)).reason, "terminal")
+      }
+    }
+  }
+
+  for (const state of ["completed", "cancelled", "failed"]) { // A final that never comes is named, not hidden.
+    const s = longSession(3)
+    s.push(longSegment(0))
+    s.push(end(state))
+    s.push(longSegment(2))
+    const { state: now, segmentIndex, retryFromSample, error } = s.finish()
+    assert.deepEqual([now, segmentIndex, retryFromSample, error.reason], ["recoverable", 1, 16000, "missing-final"])
+    s.resume() // The end still counts after the replay.
+    assert.deepEqual([...texts(s.push(gap(1))), ...texts(s.push(longSegment(2)))], ["", "check"])
+    assert.equal(s.state().state, state)
+  }
+
+  let s = longSession(3) // In a pause the finals are refused, so the end waits for the replay.
+  s.push(longSegment(0))
+  s.push({ type: "error", recordingId: "long", reason: "network", recoverable: true, retryHint: "replay" })
+  assert.equal(s.push(end("cancelled")).status, "accepted")
+  assert.equal(s.state().state, "recoverable")
+  s.push({ type: "resume", recordingId: "long" })
+  s.push(gap(1))
+  assert.deepEqual(texts(s.push(longSegment(2))), ["check"])
+  assert.equal(s.state().state, "cancelled")
+
+  s = longSession(3)
+  s.push(end("completed"))
+  assert.equal(s.cancel().state, "cancelled") // The host does not have to wait.
+
+  for (const segments of [undefined, null, -1, 1.5, "3", NaN]) { // No usable count: the end acts at once, as before.
+    const states = ["completed", "cancelled", "failed"].map((state) => {
+      const s = longSession(3)
+      s.push(longSegment(0))
+      assert.equal(s.push({ ...end(state), segments }).status, "accepted")
+      return s.state().state
+    })
+    assert.deepEqual(states, ["recoverable", "cancelled", "failed"])
+  }
+})
+
+test("a session continues at a stored cursor", () => {
+  const options = { recordingId: "long", maxSegments: 4 }
+  const events = Array.from({ length: 5003 }, (_, i) => i === 5001 ? gap(i) : longSegment(i))
+  const end = { type: "end", recordingId: "long", state: "completed", endSample: 5003 * 16000, segments: 5003, gaps: 1 }
+  const whole = createLongAudioSession({ ...options, collectText: false })
+  const rest = createLongAudioSession({ ...options, startIndex: 5000, startSample: 5000 * 16000 })
+  assert.deepEqual(rest.state().confirmedRange, { startSample: 0, endSample: 5000 * 16000 })
+  assert.deepEqual([rest.state().segmentIndex, rest.state().retryFromSample, rest.state().elapsedMs], [5000, 5000 * 16000, 5000 * 1000])
+  for (const [i, event] of events.entries()) {
+    const input = { type: "input", recordingId: "long", endSample: event.endSample }
+    whole.push(input)
+    const expected = whole.push(event)
+    if (i === 10) assert.equal(rest.push(event).reason, "stale-or-duplicate") // A producer that repeats its journal.
+    if (i < 5000) continue
+    rest.push(input)
+    assert.deepEqual(rest.push(event), expected)
+  }
+  const before = rest.state()
+  assert.deepEqual({ ...before, finalText: "" }, whole.state())
+  assert.equal(before.finalText, "check check") // Only what came after the cursor.
+  rest.push(end)
+  assert.equal(rest.state().state, "completed")
+
+  const pruned = createLongAudioSession({ recordingId: "long" }) // Without the cursor it waits for index 0 for ever.
+  pruned.push({ type: "input", recordingId: "long", endSample: 5001 * 16000 })
+  assert.equal(pruned.push(longSegment(5000)).status, "backpressure")
+
+  assert.equal(createLongAudioSession({ recordingId: "long", startIndex: 2, startSample: 32000 }).finish().state, "completed")
+  for (const bad of [{ startIndex: 5 }, { startSample: 5 }, { startIndex: 5, startSample: 4 }, { startIndex: -1, startSample: 5 },
+    { startIndex: 1.5, startSample: 5 }, { startIndex: NaN, startSample: 5 }, { startIndex: "1", startSample: 5 },
+    { startIndex: 1, startSample: Infinity }, { startIndex: 1, startSample: 2 ** 53 }, { startIndex: null, startSample: 5 }]) {
+    assert.throws(() => createLongAudioSession({ recordingId: "long", ...bad }), RangeError, JSON.stringify(bad))
+  }
+})
+
 test("an event that is not accepted changes nothing", () => {
   const pick = lehmer(20261225)
   const refused = {}

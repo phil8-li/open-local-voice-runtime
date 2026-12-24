@@ -199,6 +199,8 @@ export type LongAudioEndEvent = {
     recordingId: string;
     state: "completed" | "cancelled" | "failed";
     endSample: number;
+    /** All finals and gaps of the recording. With it, an end that overtook some of them waits for them. */
+    segments?: number;
 };
 /** The producer goes on, after an `error` or in a new process, with the first sample that has no final. */
 export type LongAudioResumeEvent = {
@@ -224,7 +226,7 @@ export type LongAudioProgress = {
     /** Samples in all committed gaps, listed or not. A completed recording can have some. */
     gapSamples: number;
     error: LongAudioError | null;
-    /** Next unconfirmed index, initially zero. */
+    /** Next unconfirmed index, initially startIndex. */
     segmentIndex: number;
     elapsedMs: number;
     retryFromSample: number;
@@ -257,6 +259,9 @@ export type LongAudioSessionOptions = {
     maxSegments?: number;
     /** Set false and consume push().commits for memory independent of transcript length. */
     collectText?: boolean;
+    /** Continue after stored commits: the last segmentIndex + 1, and the last endSample as startSample. */
+    startIndex?: number;
+    startSample?: number;
 };
 /** Join finals. No space between two CJK characters; one space at every other border. */
 export declare function joinTranscript(parts: Iterable<string>): string;
@@ -268,7 +273,7 @@ export declare function joinTranscript(parts: Iterable<string>): string;
  * says so with a `resume` event. Its `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
-export declare function createLongAudioSession({ recordingId, maxSegments, collectText, }: LongAudioSessionOptions): LongAudioSession;
+export declare function createLongAudioSession({ recordingId, maxSegments, collectText, startIndex, startSample, }: LongAudioSessionOptions): LongAudioSession;
 export type VoiceCapabilityStatus = "available" | "unavailable";
 export type VoiceCapabilityDetail = {
     readonly status: VoiceCapabilityStatus;

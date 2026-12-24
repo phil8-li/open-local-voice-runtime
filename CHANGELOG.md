@@ -14,6 +14,7 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 - `WireEncoder`, which makes the lines for a receiver from the events of a session.
 - `LongAudioSession.feed(start_sample=)` and `finish(end_sample=)`, for sources that count samples, and `LongAudioProgress.trailing_bytes`.
 - TypeScript: `gap`, `resume` and `end` events, `gapSamples`, `stableText`, `joinTranscript`, and optional segment fields in `createLongAudioSession`.
+- TypeScript: an `end` event with `segments` waits in `createLongAudioSession` for finals that it overtook. `startIndex` and `startSample` continue a session behind the commits that a host stored.
 - TypeScript: `@phil8-li/open-local-voice-runtime/pcm`, which gives the same samples as the Python converter.
 - `onOverflow` and `join` for `createHeadlessTranscriptConsumer`, `replayVoiceStreamEvents` and `replay_voice_stream_events`. Their results have `droppedSegments` when finals were refused: the text is then incomplete.
 - `bench_live.py`, `bench_runtime.py` and `bench_web.mjs`, and the commands `npm run test:smoke`, `test:regression`, `test:integration`, `test:compatibility`, `test:performance`, `test:stress` and `test:soak`.
@@ -35,7 +36,7 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
 ### Changed
 
-- `dist/index.js` grew from 8,810 to 11,273 bytes with gzip.
+- `dist/index.js` grew from 8,810 to 11,452 bytes with gzip.
 - CI installs only packages whose hashes are in `requirements/ci.txt`, and never builds one from source. Its own wheel is installed by its hash too.
 
 ## 0.1.0

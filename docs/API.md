@@ -256,7 +256,7 @@ One JSON object for each line. `createLongAudioSession` reads all of them.
 | `transcript` | `segmentIndex`, `revision`, `startSample`, `endSample`, `text`, `isFinal`. Partial: `stableText`. Final: `kind`, `forced`, `revised`, and `levelDbfs` and `words` when known. Both: `language` when known |
 | `gap` | `segmentIndex`, `startSample`, `endSample`, `reason` |
 | `error` | `reason` (a [code](TROUBLESHOOTING.md#error-codes)), `detail`, `recoverable`, `retryFromSample`, `retryHint` |
-| `end` | `state`, `endSample`, `segments`, `gaps` |
+| `end` | `state`, `endSample`, `segments` (all finals and gaps of the recording, also those of earlier runs), `gaps` |
 
 ## Clips and events with `local_voice`
 
@@ -393,14 +393,14 @@ session.push({ type: "transcript", recordingId, segmentIndex: 0, revision: 0,
 console.log(session.finish().finalText) // check
 ```
 
-`createLongAudioSession({ recordingId, maxSegments = 4096, collectText = true })` returns a `LongAudioSession`. [examples/long.mjs](../examples/long.mjs) shows an error and a resume.
+`createLongAudioSession({ recordingId, maxSegments = 4096, collectText = true, startIndex = 0, startSample = 0 })` returns a `LongAudioSession`. [examples/long.mjs](../examples/long.mjs) shows an error and a resume.
 
 - `push(raw)` takes a `LongAudioEvent` or its JSON. It returns a `LongAudioPushResult`: `accepted` with ordered `commits`, `ignored` with a `reason`, or `backpressure`.
 - An index is a number from 0, without holes, and each index owns one range. Silence needs an empty final. A final that comes too early waits for the ones before it, at most `maxSegments` of them; above that `push` says `backpressure`, so send it again later.
 - `state()` returns a `LongAudioProgress`: `state`, `inputRange`, `confirmedRange`, `pendingTail`, `gaps`, `gapSamples`, `error`, `segmentIndex`, `elapsedMs`, `retryFromSample`, `partialText`, `stableText`, `finalText`. `stableText` is the start of `partialText` that later partials keep.
 - `finish()` completes only when every sample has a final or a gap. `resume()` continues after a recoverable `error`: send again from `retryFromSample`. A `resume` event of the producer does the same, so a host of `local-voice-live` or `WireEncoder` calls nothing. `cancel()` ends it.
 - One session can read several runs of a producer, for example of `local-voice-live stream --journal` that was killed and started again. It refuses what it has with `stale-or-duplicate`, and that is no error. After an `end`, make a new session.
-- The reason `invalid` also stands for a transcript whose `endSample` is above the last `input`: report the audio first.
+- The reason `invalid` also stands for a transcript whose `endSample` is above the last `input`, because the session cannot tell a late `input` from a wrong position. The final is then not kept: push it again after the `input`. If your transport can change the order, push `{type:"input", recordingId, endSample}` with the `endSample` of each transcript or gap before it. A lower `input` than the last one does nothing.
 - `finalText` grows with the recording. With `collectText: false` it stays empty: store `commits` yourself.
 - Types: `LongAudioSessionOptions`, `LongAudioSegment`, `LongAudioGapEvent`, `LongAudioResumeEvent`, `LongAudioEndEvent`, `LongAudioRange`, `LongAudioWord`, `LongAudioGap`, `LongAudioError`.
 
@@ -409,6 +409,7 @@ console.log(session.finish().finalText) // check
 - `{type:"gap", recordingId, segmentIndex, startSample, endSample, reason}` stands for audio without a transcript. It arrives in `commits` with `text: ""`, `kind: "gap"` and `reason`, so code that reads `commit.text` still works.
 - `{type:"resume", recordingId}` says that the producer goes on with the first sample that has no final. It ends the pause after a recoverable `error`, and drops partial text of a producer that is gone.
 - `{type:"end", recordingId, state, endSample}` does the work of `finish()` or `cancel()`. In a pause, `completed` is `ignored` with the reason `paused` and changes nothing, so it must come again after the pause. The state `failed` ends with the error `producer-failed`. If `endSample` is above what arrived, the session stays `recoverable` and shows the missing tail.
+- An `end` can also have `segments`, the number of all finals and gaps of the recording, as `local-voice-live` and `WireEncoder` write it. If some of them have not arrived, the `end` is `accepted` and waits: `state` stays as it was until the last one is here. If the transport closes first, call `finish()`: the session is then `recoverable`, and `segmentIndex` is the first one that is missing. `cancel()` does not wait.
 
 **A recording with gaps can be `completed`.** Check `gaps` too. The list keeps the first 1,000 gaps and joins those that touch with the same reason; `gapSamples` counts all of them.
 
@@ -430,6 +431,18 @@ for (const event of lines) {
 }
 console.log(session.state().retryFromSample) // Continue the capture here.
 ```
+
+If you store the text yourself, keep the last commit instead of all events, and start behind it:
+
+```ts
+import { createLongAudioSession } from "@phil8-li/open-local-voice-runtime"
+
+const last = { segmentIndex: 4999, endSample: 80_000_000 } // From your storage.
+const session = createLongAudioSession({ recordingId: "note-42", startIndex: last.segmentIndex + 1, startSample: last.endSample })
+console.log(session.state().segmentIndex) // 5000
+```
+
+Earlier events are then `stale-or-duplicate`. `finalText`, `gaps` and `gapSamples` hold only what comes after the start. Give both options or none: one alone throws `RangeError`.
 
 ### Convert captured audio
 

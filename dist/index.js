@@ -614,8 +614,9 @@ function longAudioSnapshot(raw, sessionId) {
             return { type, recordingId, endSample: endSample + 0 };
         if (type === "end") {
             const state = field(raw, "state");
+            const segments = safeField(raw, "segments");
             return state === "completed" || state === "cancelled" || state === "failed"
-                ? { type, recordingId, state, endSample: endSample + 0 } : null;
+                ? { type, recordingId, state, endSample: endSample + 0, segments: isOffset(segments) ? segments : 0 } : null;
         }
         if (type !== "transcript" && type !== "gap")
             return null;
@@ -655,19 +656,24 @@ function longAudioSnapshot(raw, sessionId) {
  * says so with a `resume` event. Its `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
-export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true, }) {
+export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true, startIndex = 0, startSample = 0, }) {
     if (!isId(recordingId))
         throw new RangeError("Invalid recordingId");
     recordingId = wellFormed(recordingId);
     assertPositiveSafeInteger(maxSegments, "maxSegments");
     if (typeof collectText !== "boolean")
         throw new TypeError("Invalid collectText");
+    // Each index has a sample, so one without the other is a mistake.
+    if (!isOffset(startIndex) || !isOffset(startSample) || startSample < startIndex || (!startIndex && startSample)) {
+        throw new RangeError("Invalid startIndex");
+    }
     const pending = new Map();
     let status = "recording";
     let error = null;
-    let input = 0;
-    let confirmed = 0;
-    let next = 0;
+    let ending = null;
+    let input = startSample + 0;
+    let confirmed = input;
+    let next = startIndex + 0;
     let gapSamples = 0;
     let finals = transcriptJoiner();
     const gaps = [];
@@ -728,6 +734,18 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             error = null;
         }
     }
+    function end(event) {
+        // It overtook finals.
+        ending = next < event.segments && confirmed < event.endSample ? event : null;
+        if (ending)
+            return;
+        if (event.state === "completed")
+            complete(true);
+        else if (event.state === "cancelled")
+            cancel();
+        else
+            interrupt("producer-failed", "Replay the audio in a new recording", false);
+    }
     function push(raw) {
         if (terminal())
             return { status: "ignored", reason: "terminal" };
@@ -758,12 +776,7 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             if (event.state === "completed" && status !== "recording")
                 return { status: "ignored", reason: "paused" };
             input = Math.max(input, event.endSample);
-            if (event.state === "completed")
-                complete(true);
-            else if (event.state === "cancelled")
-                cancel();
-            else
-                interrupt("producer-failed", "Replay the audio in a new recording", false);
+            end(event);
             return { status: "accepted", commits: [] };
         }
         if (status !== "recording")
@@ -803,6 +816,8 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
                 finals.add(head.text);
             commits.push(head);
         }
+        if (ending)
+            end(ending);
         return { status: "accepted", commits };
     }
     return {
