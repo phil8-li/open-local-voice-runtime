@@ -74,7 +74,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (485 tests)
+## Run full repository verification (491 tests)
 
 ```sh
 npm ci

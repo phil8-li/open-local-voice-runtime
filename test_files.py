@@ -1144,6 +1144,7 @@ class InterruptTests(unittest.TestCase):
             self.skipTest("Only the main thread hears Ctrl+C")
         source, end = os.pipe()
         limit = threading.Timer(30, os.close, (end,))  # The read ends then, and the test fails and does not hang.
+        self.addCleanup(lambda: limit.cancel() if limit.finished.is_set() else (limit.cancel(), os.close(end)))
         with open(source, "rb") as stream, _Interrupt(2) as interrupt:
             limit.start()
             os.write(end, b"abc")
@@ -1153,8 +1154,6 @@ class InterruptTests(unittest.TestCase):
             self.assertEqual(interrupt.read(stream.read1, 4096), b"")
             press.join()
             self.assertTrue(interrupt.stopped)
-        limit.cancel()
-        os.close(end)
 
     def test_all_calls_share_one_thread_and_an_error_arrives(self) -> None:
         """One thread for each chunk took more than twice the CPU time."""
