@@ -46,9 +46,12 @@ export type VoiceStreamTranscriptReducerOptions = {
 };
 export type VoiceStreamTranscriptReducer = (event: VoiceTranscriptEvent) => VoiceTranscript | null;
 export type VoiceSessionTerminalStatus = "end" | "error" | "cancelled" | "revoked";
-export type VoiceSessionTerminalEvent = {
+export type VoiceSessionTerminalEvent = 
+/** droppedSegments: see VoiceTranscriptOptions. Only the headless consumer sets it. */
+{
     status: "end";
     recordingId?: string;
+    droppedSegments?: number;
 } | {
     status: "error";
     code: VoiceErrorCode;
@@ -160,6 +163,9 @@ export type LongAudioError = {
     retryHint: string;
 };
 export type LongAudioGap = LongAudioRange & LongAudioError;
+export type LongAudioWord = LongAudioRange & {
+    text: string;
+};
 export type LongAudioSegment = LongAudioRange & {
     type: "transcript";
     recordingId: string;
@@ -167,12 +173,45 @@ export type LongAudioSegment = LongAudioRange & {
     revision: number;
     text: string;
     isFinal: boolean;
+    /** "gap" commits hold no text: `reason` says why the audio was never recognized. */
+    kind?: "speech" | "silence" | "gap";
+    /** Start of `text` that later partials keep. The final can still differ: see `revised`. */
+    stableText?: string;
+    language?: string;
+    reason?: string;
+    /** Cut at the length limit, not at a pause. */
+    forced?: boolean;
+    /** The final does not start with the last stable text. */
+    revised?: boolean;
+    /** Peak level of the range. On a silence commit it shows how loud the skipped audio was. */
+    levelDbfs?: number;
+    words?: LongAudioWord[];
+};
+/** Audio that was never captured or never recognized. It takes one index, like a final. */
+export type LongAudioGapEvent = LongAudioRange & {
+    type: "gap";
+    recordingId: string;
+    segmentIndex: number;
+    reason: string;
+};
+export type LongAudioEndEvent = {
+    type: "end";
+    recordingId: string;
+    state: "completed" | "cancelled" | "failed";
+    endSample: number;
+    /** All finals and gaps of the recording. With it, an end that overtook some of them waits for them. */
+    segments?: number;
+};
+/** The producer goes on, after an `error` or in a new process, with the first sample that has no final. */
+export type LongAudioResumeEvent = {
+    type: "resume";
+    recordingId: string;
 };
 export type LongAudioEvent = {
     type: "input";
     recordingId: string;
     endSample: number;
-} | LongAudioSegment | ({
+} | LongAudioResumeEvent | LongAudioSegment | LongAudioGapEvent | LongAudioEndEvent | ({
     type: "error";
     recordingId: string;
 } & LongAudioError);
@@ -182,13 +221,18 @@ export type LongAudioProgress = {
     inputRange: LongAudioRange;
     confirmedRange: LongAudioRange;
     pendingTail: LongAudioRange;
+    /** The first 1,000 committed gaps, then the tail that an error left open. */
     gaps: LongAudioGap[];
+    /** Samples in all committed gaps, listed or not. A completed recording can have some. */
+    gapSamples: number;
     error: LongAudioError | null;
-    /** Next unconfirmed index, initially zero. */
+    /** Next unconfirmed index, initially startIndex. */
     segmentIndex: number;
     elapsedMs: number;
     retryFromSample: number;
     partialText: string;
+    /** Start of partialText that will not change before the final. */
+    stableText: string;
     finalText: string;
 };
 export type LongAudioPushResult = {
@@ -215,14 +259,21 @@ export type LongAudioSessionOptions = {
     maxSegments?: number;
     /** Set false and consume push().commits for memory independent of transcript length. */
     collectText?: boolean;
+    /** Continue after stored commits: the last segmentIndex + 1, and the last endSample as startSample. */
+    startIndex?: number;
+    startSample?: number;
 };
+/** Join finals. No space between two CJK characters; one space at every other border. */
+export declare function joinTranscript(parts: Iterable<string>): string;
 /**
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
- * contiguous range; even silence needs an empty final. Only the confirmed prefix
- * is durable. After a recoverable error replay from retryFromSample on resume.
+ * contiguous range; even silence needs an empty final, and audio that was never
+ * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
+ * error replay from retryFromSample on resume(). A producer that sends again itself
+ * says so with a `resume` event. Its `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
-export declare function createLongAudioSession({ recordingId, maxSegments, collectText, }: LongAudioSessionOptions): LongAudioSession;
+export declare function createLongAudioSession({ recordingId, maxSegments, collectText, startIndex, startSample, }: LongAudioSessionOptions): LongAudioSession;
 export type VoiceCapabilityStatus = "available" | "unavailable";
 export type VoiceCapabilityDetail = {
     readonly status: VoiceCapabilityStatus;
@@ -258,7 +309,17 @@ export type VoiceConfirmedSegment = {
     recordingId?: string;
     timestamps?: VoiceTranscriptTimestamps;
 };
-export type VoiceStreamReplayOptions = {
+export type VoiceTranscriptOptions = {
+    /**
+     * What happens to a new segment above maxSegments. "drop" (default) refuses it, and the result has
+     * `droppedSegments`, the number of refused finals: the text is then incomplete, also with status "end".
+     * "throw" throws an Error.
+     */
+    onOverflow?: "drop" | "throw";
+    /** How finals become one text. "space" (default): one space between all. "script": the rule of joinTranscript. */
+    join?: "space" | "script";
+};
+export type VoiceStreamReplayOptions = VoiceTranscriptOptions & {
     recordingId?: string;
     maxSegments?: number;
     abortAfterEventIndex?: number;
@@ -271,6 +332,8 @@ export type VoiceStreamReplayResult = {
     confirmedSegments: VoiceConfirmedSegment[];
     confirmedText: string;
     rejectedCounts: VoiceSessionStats["rejections"];
+    /** Finals refused at maxSegments. Present only when there are some, and then the text is incomplete. */
+    droppedSegments?: number;
 };
 export type HeadlessTranscriptConsumer = {
     push(rawOrEvent: unknown): VoiceSessionPushResult;
@@ -281,8 +344,11 @@ export type HeadlessTranscriptConsumer = {
     confirmedText(): string;
     confirmedSegments(): VoiceConfirmedSegment[];
     state(): VoiceSessionState;
-    stats(): VoiceSessionStats;
+    /** droppedSegments counts the finals refused so far. */
+    stats(): VoiceSessionStats & {
+        droppedSegments?: number;
+    };
 };
-export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionOptions): HeadlessTranscriptConsumer;
+export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionOptions & VoiceTranscriptOptions): HeadlessTranscriptConsumer;
 export declare function replayVoiceStreamEvents(events: Iterable<unknown>, options?: VoiceStreamReplayOptions): VoiceStreamReplayResult;
 export {};

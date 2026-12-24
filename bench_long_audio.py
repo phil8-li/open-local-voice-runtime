@@ -91,7 +91,7 @@ def score(rows, hypotheses, samples=0, seams=()):
 class CommitLedger:
     """Check the new-sample ledger independently from text accuracy.
 
-    Each timestamped word goes exactly once to the utterance containing its
+    Each timestamped word goes once to the utterance containing its
     midpoint. Split intervening quiet gaps (or overlaps) at their midpoint.
     This counts hallucinations in quiet gaps, and can penalize timing errors.
     """

@@ -1,0 +1,44 @@
+# Changelog
+
+Upgrade notes and the way back: [migration](docs/MIGRATION.md).
+
+## 0.2.0
+
+### Added
+
+- `local_voice_runtime`: live sessions with partial text and fast finals on any engine that transcribes clips. Named gaps, retries, cancellation, a shared engine host with timeouts, and an optional process for the engine.
+- A crash-safe journal and an optional audio spool. Both are off by default.
+- Engines for Mandarin, English and mixed speech: Qwen3-ASR on Apple silicon, faster-whisper on any processor. Neural speech detection, with a fallback that needs no package.
+- `PcmNormalizer` and `open_audio`: any rate from 8 to 192 kHz, 16-bit, 24-bit, 32-bit and float samples, RF64 and BW64, and repair of unfinished files.
+- The command `local-voice-live` with `doctor`, `transcribe` and `stream`. The first Ctrl+C completes the text, and the second one stops at once. `--memory-mb` sets the largest model. `--on-engine-error gap` names an utterance that cannot be decoded and goes on. `stream --spool` keeps the audio without final text for the next run, and `--start-sample` names the audio that no run received. A second run with the same journal names the position where it goes on. Languages work in each spelling: `en-US`, `en_US`, `EN`, `English` or `Mandarin`.
+- `WireEncoder`, which makes the lines for a receiver from the events of a session.
+- `LongAudioSession.feed(start_sample=)` and `finish(end_sample=)`, for sources that count samples, and `LongAudioProgress.trailing_bytes`.
+- TypeScript: `gap`, `resume` and `end` events, `gapSamples`, `stableText`, `joinTranscript`, and optional segment fields in `createLongAudioSession`.
+- TypeScript: an `end` event with `segments` waits in `createLongAudioSession` for finals that it overtook. `startIndex` and `startSample` continue a session behind the commits that a host stored.
+- TypeScript: `@phil8-li/open-local-voice-runtime/pcm`, which gives the same samples as the Python converter.
+- `onOverflow` and `join` for `createHeadlessTranscriptConsumer`, `replayVoiceStreamEvents` and `replay_voice_stream_events`. Their results have `droppedSegments` when finals were refused: the text is then incomplete.
+- `bench_live.py`, `bench_runtime.py` and `bench_web.mjs`, and the commands `npm run test:smoke`, `test:regression`, `test:integration`, `test:compatibility`, `test:performance`, `test:stress` and `test:soak`.
+- Examples: `live.py`, `live_view.mjs` and `browser-capture/`.
+
+### Fixed
+
+- Finals in Chinese and Japanese join without a space, in `LongAudioProgress.text` and in `finalText`.
+- `LongAudioSession` repeats fewer words at a forced cut. In a model with 650,987 words whose times move by up to 150 ms between two passes, it wrote 194 twice, where 0.1.0 wrote 5,904. [What can still happen](docs/LIMITATIONS.md#the-older-clip-tools).
+- `LongAudioSession` no longer says `completed` when refused audio never came back, or when no audio arrived.
+- A recording with lost audio can finish. Its gap stays visible.
+- A release callback that raises no longer costs the finished text of a `DecodeSession`.
+- `iter_wav_pcm(resample=True)` refuses rates below 4,000 Hz, which multiplied the audio by up to 16,000.
+- `local-voice --language en-US` works. Error lines name a fix, and file names without their folders.
+- A lone half of a surrogate pair becomes U+FFFD in every transcript, except in what `parseVoiceStreamEvent` and `createVoiceSession` return.
+- `probeVoiceProviderCapabilities` treats `pocketsphinx_en_us` as the default engine and never reports hotwords or timestamps for it, as Python does.
+- Event numbers of `-0` become `0`, as in Python. In `createLongAudioSession` this includes `levelDbfs` and word times.
+- `bench_wer_cer.py` counts words with accents as whole words, loads a model once for each manifest, and names its `tokenizer_version`, now 2.
+
+### Changed
+
+- `dist/index.js` grew from 8,810 to 11,452 bytes with gzip.
+- CI installs only packages whose hashes are in `requirements/ci.txt`, and never builds one from source. Its own wheel is installed by its hash too.
+
+## 0.1.0
+
+Offline WAV and PCM decoding with PocketSphinx, bounded streaming sessions, segmented long recordings, TypeScript event sessions and router, replay parity, error-rate evaluation.

@@ -325,5 +325,132 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(session.finish(), result)
 
 
+    def test_seam_fragment_500_random_tracks_and_oracle(self):
+        import random
+        from local_voice import _is_cjk, _join_transcript
+        from local_voice_runtime.contracts import is_cjk, join_transcript
+
+        # 1. Compare _is_cjk / _join_transcript with contracts across the entire BMP (0..0xFFFF)
+        for cp in range(0x10000):
+            ch = chr(cp)
+            self.assertEqual(_is_cjk(ch), is_cjk(ch), f"BMP mismatch at U+{cp:04X}")
+        for parts in (
+            ["你好", "世界"],
+            ["你好", "world"],
+            ["hello", "世界"],
+            ["안녕", "하세요"],
+            ["東京", "タワー"],
+            ["hello", "", "world"],
+            ["", "你好", "", "吗"],
+        ):
+            self.assertEqual(_join_transcript(parts), join_transcript(parts))
+
+        # 2. Verify CJK join in LongAudioSession.progress().text
+        class ZhEngine:
+            def recognize(self, pcm, *, initial_prompt):
+                end = len(pcm) // 2
+                return [TimedWord(end - 2, end, "你好")]
+
+        s_zh = LongAudioSession(ZhEngine(), segment_seconds=5)
+        s_zh.feed(SECOND * 9)
+        self.assertEqual(s_zh.finish().text, "你好你好")
+
+        # 3. 500 random word tracks with forced cuts: 0 fragments, 0 lost words, exact tiling
+        def make_indexed_pcm(total_samples):
+            pairs = total_samples // 2
+            vals = []
+            for k in range(pairs):
+                vals.append(0x2000 | ((k >> 12) & 0x0FFF))
+                vals.append(0x1000 | (k & 0x0FFF))
+            return struct.pack(f"<{len(vals)}h", *vals)
+
+        def decode_origin(pcm):
+            a, b, c = struct.unpack_from("<hhh", pcm, 0)
+            if a & 0x2000:
+                return (((a & 0x0FFF) << 12) | (b & 0x0FFF)) * 2
+            return (((b & 0x0FFF) << 12) | (c & 0x0FFF)) * 2 - 1
+
+        class TrackEngine:
+            def __init__(self, track):
+                self.track = track
+                self.windows = []
+
+            def recognize(self, pcm, *, initial_prompt):
+                origin = decode_origin(pcm)
+                end = origin + len(pcm) // 2
+                self.windows.append((origin, end))
+                out = []
+                for ws, we, wtext in self.track:
+                    a, b = max(ws, origin), min(we, end)
+                    if b <= a:
+                        continue
+                    if b < we:
+                        # Word cut at window right edge -> emit fragment if >= 40 ms audible
+                        if b - a >= 640:
+                            frag = " FRAG_" + wtext.strip()
+                            out.append(TimedWord(a - origin, b - origin, frag))
+                    else:
+                        out.append(TimedWord(a - origin, b - origin, wtext))
+                return out
+
+        total_samples = 12 * SAMPLE_RATE
+        indexed_pcm = make_indexed_pcm(total_samples)
+        rng = random.Random(2026)
+
+        for trial in range(500):
+            track = []
+            pos = rng.randint(1600, 4800)
+            word_idx = 0
+            while pos < total_samples - 8000:
+                dur = rng.randint(2400, 7200)  # 150..450 ms
+                # Force at least one word to straddle the 5 s cut (80000) in most trials
+                if trial < 350 and pos < 80000 < pos + dur + 3200:
+                    pos = rng.randint(80000 - dur + 800, 80000 - 800)
+                if pos + dur >= total_samples:
+                    break
+                track.append((pos, pos + dur, f" w{word_idx}"))
+                word_idx += 1
+                pos += dur + rng.randint(800, 3200)
+
+            expected_text = " ".join(w[2].strip() for w in track)
+            commits = []
+            engine = TrackEngine(track)
+            session = LongAudioSession(engine, segment_seconds=5, overlap_seconds=1, on_segment=commits.append)
+            session.feed(indexed_pcm)
+            res = session.finish()
+
+            self.assertEqual(res.state, "completed", f"trial={trial}")
+            self.assertNotIn("FRAG_", res.text, f"seam fragment leaked in trial={trial}: {res.text}")
+            self.assertEqual(res.text, expected_text, f"word lost or duplicated in trial={trial}")
+            cursor = 0
+            for idx, seg in enumerate(commits):
+                self.assertEqual((seg.segment_index, seg.start_sample), (idx, cursor))
+                self.assertGreater(seg.end_sample, seg.start_sample)
+                cursor = seg.end_sample
+            self.assertEqual(cursor, total_samples)
+            # Verify _context of segment k+1 starts at seg[k].end_sample - overlap
+            for k in range(len(commits) - 1):
+                expected_win_start = max(0, commits[k].end_sample - SAMPLE_RATE)
+                self.assertEqual(engine.windows[k + 1][0], expected_win_start)
+
+        # 4. Oracle check: when no word ends within 20 ms of a forced cut, segment ranges match un-shortened cuts
+        safe_track = [
+            (10000, 14000, " alpha"),
+            (50000, 54000, " beta"),
+            (90000, 94000, " gamma"),
+            (160000, 164000, " delta"),
+        ]
+        safe_commits = []
+        s_safe = LongAudioSession(TrackEngine(safe_track), segment_seconds=5, overlap_seconds=1,
+                                  on_segment=safe_commits.append)
+        s_safe.feed(indexed_pcm)
+        r_safe = s_safe.finish()
+        self.assertEqual(r_safe.text, "alpha beta gamma delta")
+        self.assertEqual(
+            [(c.start_sample, c.end_sample) for c in safe_commits],
+            [(0, 80000), (80000, 144000), (144000, 192000)],
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

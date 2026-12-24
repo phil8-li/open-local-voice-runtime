@@ -1544,5 +1544,15 @@ class WireTests(unittest.TestCase):
         self.assertEqual(result["rejectedCounts"]["terminal"], 2)
 
 
+    def test_standalone_module_never_imports_runtime_package(self):
+        source = Path(voice.__file__).read_text("utf-8")
+        self.assertNotIn("local_voice_runtime", source)
+        # replay_voice_stream_events keeps its single-space join for host-defined segments
+        cjk1 = dict(self.event, segmentId="c1", revision=1, text="你好", isFinal=True)
+        cjk2 = dict(self.event, segmentId="c2", revision=1, text="世界", isFinal=True)
+        res = voice.replay_voice_stream_events([{"type": "ready"}, cjk1, cjk2, {"type": "end"}])
+        self.assertEqual(res["confirmedText"], "你好 世界")
+
+
 if __name__ == "__main__":
     unittest.main()
