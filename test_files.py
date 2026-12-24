@@ -1006,18 +1006,23 @@ class RealStreamTests(unittest.TestCase):
         self.crashed()
         self.assertEqual(self.stream(pcm, "--journal", self.folder, "--start-sample", "16000")[2], "")
 
-    def test_a_closed_standard_error_does_not_end_a_second_run(self) -> None:
-        class Closed(io.StringIO):
-            def write(self, _text: str) -> int:
-                raise BrokenPipeError
-
+    def test_a_message_that_nobody_reads_does_not_end_a_second_run(self) -> None:
+        """The stream kept the line that failed, and wrote it again when the engine process started."""
         self.crashed()
-        with (
-            patch("local_voice_runtime.engines.select_engine", return_value=HeardEngine),
-            patch("local_voice_runtime.vad.select_vad", EnergyVad),
-        ):
-            options = ["stream", "--journal", self.folder]
-            self.assertEqual(main(options, stdin=io.BytesIO(bytes(32_000)), stdout=io.StringIO(), stderr=Closed()), EXIT_OK)
+        script = (
+            "import sys; from test_files import HeardEngine;"
+            "import local_voice_runtime.engines as engines, local_voice_runtime.__main__ as command;"
+            "engines.select_engine = lambda *_, **__: HeardEngine;"
+            "import local_voice_runtime.vad as vad; vad.select_vad = lambda *_: vad.EnergyVad();"
+            f"sys.exit(command.main(['stream', '--spool', '--journal', {self.folder!r}]))"
+        )
+        reader, writer = os.pipe()
+        os.close(reader)
+        self.addCleanup(os.close, writer)
+        done = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parent, input=bytes(32_001),
+                              stdout=subprocess.PIPE, stderr=writer, timeout=60)
+        end = json.loads(done.stdout.splitlines()[-1])
+        self.assertEqual((done.returncode, end["state"], end["endSample"]), (EXIT_OK, "completed", 64_000))
 
     def test_a_start_position_names_the_audio_that_nobody_kept(self) -> None:
         self.crashed()

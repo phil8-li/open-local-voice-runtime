@@ -7,6 +7,7 @@ from collections.abc import Iterable, Sequence
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import platform
 import shlex
@@ -57,9 +58,15 @@ def _write_text(stream: TextIO, text: str) -> None:
 def _notice(err: TextIO, text: str) -> None:
     """Say something that must not end the work, also when nobody reads the messages."""
     try:
-        err.write(text)
-        err.flush()
-    except (AttributeError, OSError, ValueError):  # Without a standard error, the stream is None.
+        descriptor = err.fileno()
+    except (AttributeError, OSError, ValueError):  # None without a standard error, or a stream in memory.
+        descriptor = None
+    try:
+        if descriptor is not None:  # A stream keeps a line that failed, and the start of the engine process writes it again.
+            os.write(descriptor, text.encode())
+        elif err is not None:
+            err.write(text)
+    except (OSError, ValueError):
         pass
 
 
@@ -607,12 +614,9 @@ def _cmd_stream(
                     refused = True
                     stop_requested.set()
             if interrupt.stopped.is_set():
-                err.write("Stopped. Writing the rest of the text; press Ctrl+C again to drop it.\n")
-                err.flush()
+                _notice(err, "Stopped. Writing the rest of the text; press Ctrl+C again to drop it.\n")
             if carry:
-                err.write(
-                    f"warning: dropped {len(carry)} trailing incomplete PCM byte(s) at end of stream\n"
-                )
+                _notice(err, f"warning: dropped {len(carry)} trailing incomplete PCM byte(s) at end of stream\n")
             if not stop_requested.is_set():
                 refused = not all(map(_feed, normalizer.flush()))
             if refused and spool is not None and session.stats()["state"] in ("loading", "recording"):
