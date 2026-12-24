@@ -569,6 +569,7 @@ def _cmd_stream(
     store: Journal | None = None
     spool: Spool | None = None
     engine_host: Any = None
+    grace = 5.0  # Seconds that a running request gets at the end.
     emit_lock = threading.Lock()  # Two threads write: this one for `input`, the session for its events.
     # With a journal, a receiver may have heard an earlier process of this recording.
     encoder = WireEncoder(recording_id, continued=args.journal is not None)
@@ -664,6 +665,7 @@ def _cmd_stream(
                 session._abandon("failed", False)
             report = interrupt.call(session.finish)
     except KeyboardInterrupt:
+        grace = 0.0  # Nobody needs its answer.
         return _report_interrupt(_continue_stream_command(args), args, err=err)
     except JournalError as error:
         err.write(f"{error.code}: offset={error.offset}\n")
@@ -679,7 +681,7 @@ def _cmd_stream(
         return EXIT_BAD_INPUT
     finally:
         if engine_host is not None:
-            engine_host.close()
+            engine_host.close(grace)
         if spool is not None:
             spool.close()
         if store is not None:

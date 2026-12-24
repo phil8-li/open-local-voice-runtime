@@ -1179,9 +1179,12 @@ class InterruptTests(unittest.TestCase):
             process.send_signal(signal.SIGINT)
             assert process.stderr is not None
             self.assertIn(b"press Ctrl+C again", process.stderr.readline())
+            time.sleep(0.5)  # The engine has the rest of the text now, and never answers.
+            begin = time.monotonic()
             process.send_signal(signal.SIGINT)
             _, err = process.communicate(timeout=60)
         self.assertEqual(process.returncode, EXIT_INTERRUPTED, err)
+        self.assertLess(time.monotonic() - begin, 4, "It waited for the request that hangs")
         self.assertIn(b"Continue: local-voice-live stream", err)
         self.assertNotIn(b"Traceback", err)
 
