@@ -62,6 +62,14 @@ class NormalizerAndScriptTests(unittest.TestCase):
         )
         self.assertEqual(normalize_eval_text("twenty euros", "en"), "€20")
 
+    def test_a_number_word_before_a_full_stop_is_a_number(self) -> None:
+        self.assertEqual(normalize_eval_text("at nine. Bring twenty-one.", "en"), "at 9. Bring 21.")
+        self.assertEqual(normalize_eval_text("version 3.5. Then U.S. dates", "en"), "version 3.5. Then U.S. dates")
+        self.assertEqual(
+            _tokenize_normalized("It starts at nine. Bring it.", "en"),
+            _tokenize_normalized("it starts at 9 bring it", "en"),
+        )
+
     def test_chinese_numbers_percent_currency(self) -> None:
         self.assertEqual(normalize_eval_text("二十", "zh"), "20")
         self.assertEqual(normalize_eval_text("一百二十三", "zh"), "123")

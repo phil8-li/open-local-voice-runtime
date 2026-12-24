@@ -438,7 +438,8 @@ def _replace_en_numbers(text: str) -> str:
         text,
         flags=re.IGNORECASE,
     )
-    tokens = re.findall(r"[A-Za-z0-9'.]+|[^A-Za-z0-9'.]+", text)
+    # A dot inside a word belongs to it ("3.5"). A dot after it ends the sentence ("at nine.").
+    tokens = re.findall(r"[A-Za-z0-9']+(?:\.[A-Za-z0-9']+)*|[^A-Za-z0-9']+", text)
     out: list[str] = []
     i = 0
     while i < len(tokens):
