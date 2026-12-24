@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import random
 import struct
@@ -16,7 +15,6 @@ from unittest.mock import patch
 from local_voice import InvalidAudioError, SAMPLE_RATE, iter_wav_pcm
 import local_voice_runtime.audio as audio_mod
 from local_voice_runtime.audio import (
-    AudioChunk,
     PcmNormalizer,
     _fir_table,
     open_audio,

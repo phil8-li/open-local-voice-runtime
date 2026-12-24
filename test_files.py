@@ -534,6 +534,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(payload["text"], "你好世界")
             self.assertEqual(len(payload["segments"]), 2)
 
+        # A cached model above the default budget: the fix names an option that this command has
+        needs_memory = EngineError("engine-unavailable", "too large", "increase memory_mb to at least 2160")
+        with patch("local_voice_runtime.engines.select_engine", side_effect=needs_memory) as select:
+            err = io.StringIO()
+            rc = main(["transcribe", str(wav_path), "--memory-mb", "2000"], stdout=io.StringIO(), stderr=err)
+            self.assertEqual((rc, select.call_args.kwargs["memory_mb"]), (EXIT_BAD_INPUT, 2000))
+            self.assertIn("Fix: add --memory-mb 2160\n", err.getvalue())
+
         # No engine -> exit 2 with exact install command on stderr
         mods_unavail, _ = _make_fake_modules(engine_unavailable=True)
         with _installed(mods_unavail):

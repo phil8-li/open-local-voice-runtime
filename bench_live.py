@@ -13,8 +13,7 @@ file name.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 import json
 import math
 from pathlib import Path
@@ -24,7 +23,7 @@ import struct
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Sequence
 import unicodedata
 
 from bench_wer_cer import (

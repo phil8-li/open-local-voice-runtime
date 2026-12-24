@@ -51,7 +51,7 @@ Check `gaps` before you treat a completed recording as complete text.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `language` | `None` | A language code, or detection by the engine |
+| `language` | `None` | A language code such as `en`, `en-US` or `zh`, or detection by the engine |
 | `phrases` | `()` | Names and terms for engines that support them. At most 64 and 1,024 characters |
 | `partials` | `True` | `False` saves engine time when nobody watches |
 | `endpoint_ms` | `500` | Silence that ends an utterance |
@@ -121,13 +121,16 @@ local-voice-live transcribe FILE [--format text|json|srt|vtt] [--repair] [--on-e
 local-voice-live stream [--rate 16000] [--channels 1] [--sample-format s16|s24|s32|f32]
 ```
 
-`transcribe` and `stream` also take `--engine`, `--model`, `--language`, `--phrase` (repeat it), `--journal DIR` and `--recording-id ID`. `python -m local_voice_runtime` is the same command. `stream` reads PCM from standard input and writes one [event](#wire-format) for each line. Messages go to standard error and never hold transcript text.
+`transcribe` and `stream` also take `--engine`, `--model`, `--language`, `--phrase` (repeat it), `--memory-mb N` (the largest model to load; default a quarter of the memory), `--journal DIR` and `--recording-id ID`. `python -m local_voice_runtime` is the same command. `stream` reads PCM from standard input and writes one [event](#wire-format) for each line. Messages go to standard error and never hold transcript text.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Complete. Gaps are possible: read `gaps` in the JSON output or the `end` event |
 | 2 | Bad input, or no engine. The message names the fix |
 | 3 | Incomplete. The message names the command that continues it |
+| 130 | Stopped by Ctrl+C |
+
+The first Ctrl+C ends the input of `stream`: speech that was already heard still becomes text, and a complete result exits with 0. A second Ctrl+C stops at once.
 
 ### Wire format
 

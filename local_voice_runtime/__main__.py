@@ -17,7 +17,7 @@ from typing import Any, BinaryIO, TextIO
 
 from local_voice import InvalidAudioError
 
-from .audio import PcmNormalizer, SampleFormat
+from .audio import PcmNormalizer
 from .contracts import (
     Commit,
     EngineError,
@@ -52,6 +52,11 @@ def _write_text(stream: TextIO, text: str) -> None:
             buf.flush()
         else:
             stream.write(text.encode("ascii", "backslashreplace").decode("ascii"))
+
+
+def _fix(hint: str) -> str:
+    """The hint of select_engine, with the option of this command in place of its argument."""
+    return hint.replace("increase memory_mb to at least", "add --memory-mb").replace("memory_mb", "--memory-mb")
 
 
 def _report_gaps(commits: Iterable[Commit], *, err: TextIO) -> None:
@@ -134,6 +139,8 @@ def _continue_transcribe_command(args: argparse.Namespace) -> str:
         parts.extend(["--language", args.language])
     for phrase in args.phrase:
         parts.extend(["--phrase", phrase])
+    if args.memory_mb is not None:
+        parts.extend(["--memory-mb", str(args.memory_mb)])
     journal_dir = args.journal if args.journal is not None else "JOURNAL_DIR"
     parts.extend(["--journal", journal_dir])
     if args.recording_id is not None:
@@ -163,6 +170,8 @@ def _continue_stream_command(args: argparse.Namespace) -> str:
         parts.extend(["--language", args.language])
     for phrase in args.phrase:
         parts.extend(["--phrase", phrase])
+    if args.memory_mb is not None:
+        parts.extend(["--memory-mb", str(args.memory_mb)])
     journal_dir = args.journal if args.journal is not None else "JOURNAL_DIR"
     parts.extend(["--journal", journal_dir])
     if args.recording_id != "stream":
@@ -275,7 +284,7 @@ def _cmd_doctor(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
             line += f" ({s.reason})"
         _write_text(out, line + "\n")
         if not s.available and s.install:
-            _write_text(out, f"    install: {s.install}\n")
+            _write_text(out, f"    Fix: {_fix(s.install)}\n")
     return EXIT_OK
 
 
@@ -288,11 +297,12 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
             model=args.model,
             language=args.language,
             phrases=bool(args.phrase),
+            memory_mb=args.memory_mb,
         )
     except EngineError as error:
         err.write(f"{error.code}: {error.detail}\n")
         if error.hint:
-            err.write(f"Fix: {error.hint}\n")
+            err.write(f"Fix: {_fix(error.hint)}\n")
         return EXIT_BAD_INPUT
     except ValueError as error:
         err.write(f"invalid-options: {error}\n")
@@ -405,7 +415,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
     if report.problem is not None and report.problem.code == "engine-unavailable":
         err.write(f"{report.problem.code}: {report.problem.detail}\n")
         if report.problem.hint:
-            err.write(f"Fix: {report.problem.hint}\n")
+            err.write(f"Fix: {_fix(report.problem.hint)}\n")
         return EXIT_BAD_INPUT
 
     reason = report.problem.code if report.problem is not None else report.state
@@ -479,11 +489,12 @@ def _cmd_stream(
             model=args.model,
             language=args.language,
             phrases=bool(args.phrase),
+            memory_mb=args.memory_mb,
         )
     except EngineError as error:
         err.write(f"{error.code}: {error.detail}\n")
         if error.hint:
-            err.write(f"Fix: {error.hint}\n")
+            err.write(f"Fix: {_fix(error.hint)}\n")
         return EXIT_BAD_INPUT
     except ValueError as error:
         err.write(f"invalid-options: {error}\n")
@@ -619,7 +630,7 @@ def _cmd_stream(
     if report.problem is not None and report.problem.code == "engine-unavailable":
         err.write(f"{report.problem.code}: {report.problem.detail}\n")
         if report.problem.hint:
-            err.write(f"Fix: {report.problem.hint}\n")
+            err.write(f"Fix: {_fix(report.problem.hint)}\n")
         return EXIT_BAD_INPUT
 
     reason = report.problem.code if report.problem is not None else report.state
@@ -646,6 +657,12 @@ def _add_engine_flags(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         help="Domain phrase hint (repeatable)",
+    )
+    parser.add_argument(
+        "--memory-mb",
+        type=int,
+        default=None,
+        help="Largest model to load, in MB (default: a quarter of the memory)",
     )
 
 

@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-from local_voice_runtime.contracts import Commit, End, SAMPLE_RATE, TimedWord, to_wire
+from local_voice_runtime.contracts import Commit, End, SAMPLE_RATE, TimedWord
 import local_voice_runtime.journal as journal_mod
 from local_voice_runtime.journal import (
     Journal,

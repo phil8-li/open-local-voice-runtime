@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
-import importlib.util
 import io
 import json
 import os
