@@ -6,7 +6,7 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
 ### Fixed
 
-- Ctrl+C could come in the middle of a lock of the session. The command `local-voice-live` then waited forever, or ended with `RuntimeError: release unlocked lock`: about 1 time in 60 in a test on a busy computer. It concerned the second Ctrl+C of `stream` and each Ctrl+C of `transcribe`. A journal lost nothing. Now the key only leaves a mark, and the command stops at the next safe place, within a tenth of a second. If even the end waits for something, another Ctrl+C after one second ends the process.
+- Ctrl+C could come in the middle of a lock of the session. The command `local-voice-live` then waited forever, or ended with `RuntimeError: release unlocked lock`: in 2 of 460 runs of a test on a busy computer. It concerned the second Ctrl+C of `stream` and each Ctrl+C of `transcribe`. A journal lost nothing. Now the key only leaves a mark, and the command stops at the next safe place. 520 runs of the same test had no fault. A request that the engine does not answer no longer holds the end for 5 seconds. If even the end waits for something, another Ctrl+C after one second ends the process.
 
 ## 0.2.0
 
