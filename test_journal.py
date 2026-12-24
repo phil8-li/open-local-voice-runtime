@@ -490,6 +490,10 @@ class SpoolAndPurgeTests(unittest.TestCase):
                 journal.append(Commit(0, 16000, 0, "speech", text=name))
                 spool.write(16000, b"\1\2" * 100)
                 paths[name] = (journal.path, spool.directory)
+        past = time.time() - 7200  # The clock of Windows moves in steps, so "just now" is no safe age.
+        for journal_path, folder in paths.values():
+            for path in (journal_path, *folder.iterdir(), folder):
+                os.utime(path, (past, past))
         real = Path.unlink
 
         def unlink(path: Path, *args: object, **options: object) -> None:
@@ -503,7 +507,7 @@ class SpoolAndPurgeTests(unittest.TestCase):
             patch.object(journal_mod.sys, "platform", "win32"),
             patch.object(journal_mod, "msvcrt", types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=lambda *_: None), create=True),
         ):
-            removed = purge(self.dir, older_than_s=0)
+            removed = purge(self.dir, older_than_s=3600)
         self.assertEqual(removed, sorted((*paths["free"], *paths["free too"])))
         self.assertTrue(all(path.exists() for path in paths["used"]))
 
