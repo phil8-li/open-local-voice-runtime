@@ -9,7 +9,9 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,6 +24,7 @@ from local_voice import InvalidAudioError
 from local_voice_runtime.__main__ import (
     EXIT_BAD_INPUT,
     EXIT_INCOMPLETE,
+    EXIT_INTERRUPTED,
     EXIT_OK,
     main,
 )
@@ -889,6 +892,76 @@ class CliTests(unittest.TestCase):
             rc4 = main(["transcribe", str(secret_missing)], stdout=out4, stderr=err4)
         self.assertEqual(rc4, EXIT_BAD_INPUT)
         self.assertNotIn("secret_missing_name", err4.getvalue())
+
+
+class HeardEngine:
+    """For a child process, so it lives at module level. It hears one word, or never answers."""
+
+    info = EngineInfo("heard")
+
+    def __init__(self, hangs: bool = False) -> None:
+        self.hangs = hangs
+
+    def run(self, request: RecognitionRequest) -> Recognition:
+        if self.hangs and any(request.pcm):  # The warm-up request is silence.
+            time.sleep(60)
+        return Recognition("heard" if any(request.pcm) else "")
+
+    def close(self) -> None:
+        pass
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows cannot send Ctrl+C to one child process")
+class InterruptTests(unittest.TestCase):
+    """The usual way to stop `recorder | local-voice-live stream` lost all speech that had no final text yet."""
+
+    def stream(self, hangs: bool, journal: str) -> subprocess.Popen[bytes]:
+        script = (
+            "import sys; from functools import partial; from test_files import HeardEngine;"
+            "import local_voice_runtime.engines as engines, local_voice_runtime.__main__ as command;"
+            f"engines.select_engine = lambda *_, **__: partial(HeardEngine, {hangs});"
+            f"sys.exit(command.main(['stream', '--journal', {journal!r}]))"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", script],
+            cwd=Path(__file__).resolve().parent,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(process.kill)
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(_tone(2.0, 16000, amp=8000))  # No pause, so no text is final. The pipe stays open.
+        process.stdin.flush()
+        for line in process.stdout:
+            if json.loads(line).get("endSample", 0) >= 31_000:
+                break
+        return process
+
+    def test_the_first_ctrl_c_writes_the_rest_of_the_text(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            process = self.stream(False, folder)
+            time.sleep(0.2)  # Now it waits in the read.
+            process.send_signal(signal.SIGINT)
+            out, err = process.communicate(timeout=60)
+        events = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual(process.returncode, EXIT_OK, err)
+        self.assertEqual([e["text"] for e in events if e.get("isFinal")], ["heard"])
+        self.assertEqual((events[-1]["type"], events[-1]["state"]), ("end", "completed"))
+        self.assertNotIn(b"Traceback", err)
+
+    def test_the_second_ctrl_c_stops_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            process = self.stream(True, folder)
+            time.sleep(0.2)
+            process.send_signal(signal.SIGINT)
+            assert process.stderr is not None
+            self.assertIn(b"press Ctrl+C again", process.stderr.readline())
+            process.send_signal(signal.SIGINT)
+            _, err = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, EXIT_INTERRUPTED, err)
+        self.assertIn(b"Continue: local-voice-live stream", err)
+        self.assertNotIn(b"Traceback", err)
 
 
 class RealLiveIntegrationTest(unittest.TestCase):

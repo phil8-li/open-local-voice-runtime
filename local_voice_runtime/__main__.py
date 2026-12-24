@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import platform
 import shlex
+import signal
 import sys
 import threading
 from typing import Any, BinaryIO, TextIO
@@ -34,6 +35,8 @@ from .journal import Journal, JournalError
 EXIT_OK = 0
 EXIT_BAD_INPUT = 2
 EXIT_INCOMPLETE = 3
+EXIT_INTERRUPTED = 130  # What a shell reports for a program that Ctrl+C ended.
+_VAD_KINDS = {"SileroVad": "neural (SileroVad)", "EnergyVad": "loudness only (EnergyVad)"}
 _SAMPLE_WIDTHS: dict[str, int] = {"s16": 2, "s24": 3, "s32": 4, "f32": 4}
 
 
@@ -167,6 +170,48 @@ def _continue_stream_command(args: argparse.Namespace) -> str:
     return " ".join(shlex.quote(p) for p in parts)
 
 
+class _Interrupt:
+    """The first Ctrl+C ends the input, so speech that was already heard still becomes text. A second one stops at once."""
+
+    def __init__(self) -> None:
+        self._previous: Any = None
+        self.stopped = threading.Event()
+        self.reading = False
+
+    def __enter__(self) -> _Interrupt:
+        if threading.current_thread() is threading.main_thread():  # Only this thread can set a handler.
+            self._previous = signal.signal(signal.SIGINT, self._handle)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._previous is not None:
+            signal.signal(signal.SIGINT, self._previous)
+
+    def _handle(self, *_: object) -> None:
+        if self.stopped.is_set():
+            raise KeyboardInterrupt
+        self.stopped.set()
+        if self.reading:  # Python repeats a read that a signal interrupted, unless the handler raises.
+            raise KeyboardInterrupt
+
+    def read(self, read_chunk: Any, size: int) -> bytes:
+        """No bytes means the end, by the source or by Ctrl+C."""
+        try:
+            self.reading = not self.stopped.is_set()
+            data = read_chunk(size) if self.reading else b""
+            self.reading = False
+        except KeyboardInterrupt:
+            self.reading, data = False, b""
+        return data
+
+
+def _report_interrupt(command: str, args: argparse.Namespace, *, err: TextIO) -> int:
+    err.write("Stopped before the end.\n")
+    if args.journal is not None:
+        err.write(f"Continue: {command}\n")
+    return EXIT_INTERRUPTED
+
+
 def _cmd_doctor(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     from . import engines
 
@@ -218,7 +263,8 @@ def _cmd_doctor(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
 
     _write_text(
         out,
-        f"Python {payload['python']} ({payload['machine']}), numpy={'yes' if has_numpy else 'no'}, vad={vad_name}\n",
+        f"Python {payload['python']} ({payload['machine']}), numpy: {'yes' if has_numpy else 'no'}\n"
+        f"Speech detector: {_VAD_KINDS.get(vad_name, vad_name)}\n",
     )
     for s in statuses:
         state = "available" if s.available else "unavailable"
@@ -246,7 +292,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
     except EngineError as error:
         err.write(f"{error.code}: {error.detail}\n")
         if error.hint:
-            err.write(f"Install: {error.hint}\n")
+            err.write(f"Fix: {error.hint}\n")
         return EXIT_BAD_INPUT
     except ValueError as error:
         err.write(f"invalid-options: {error}\n")
@@ -316,6 +362,8 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
             repair=args.repair,
             on_engine_error=args.on_engine_error,
         )
+    except KeyboardInterrupt:
+        return _report_interrupt(_continue_transcribe_command(args), args, err=err)
     except JournalError as error:
         err.write(f"{error.code}: offset={error.offset}\n")
         return EXIT_BAD_INPUT
@@ -357,7 +405,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
     if report.problem is not None and report.problem.code == "engine-unavailable":
         err.write(f"{report.problem.code}: {report.problem.detail}\n")
         if report.problem.hint:
-            err.write(f"Install: {report.problem.hint}\n")
+            err.write(f"Fix: {report.problem.hint}\n")
         return EXIT_BAD_INPUT
 
     reason = report.problem.code if report.problem is not None else report.state
@@ -435,7 +483,7 @@ def _cmd_stream(
     except EngineError as error:
         err.write(f"{error.code}: {error.detail}\n")
         if error.hint:
-            err.write(f"Install: {error.hint}\n")
+            err.write(f"Fix: {error.hint}\n")
         return EXIT_BAD_INPUT
     except ValueError as error:
         err.write(f"invalid-options: {error}\n")
@@ -499,7 +547,7 @@ def _cmd_stream(
         carry = b""
 
         engine_host = host.EngineHost(factory, isolation="process")
-        with live.LiveSession(
+        with _Interrupt() as interrupt, live.LiveSession(
             engine_host,
             options=options,
             recording_id=recording_id,
@@ -507,7 +555,7 @@ def _cmd_stream(
             store=store,
         ) as session:
             while not stop_requested.is_set():
-                raw = read_chunk(4096)
+                raw = interrupt.read(read_chunk, 4096)
                 if not raw:
                     break
                 if carry:
@@ -528,6 +576,9 @@ def _cmd_stream(
                     ):
                         stop_requested.set()
                         break
+            if interrupt.stopped.is_set():
+                err.write("Stopped. Writing the rest of the text; press Ctrl+C again to drop it.\n")
+                err.flush()
             if carry:
                 err.write(
                     f"warning: dropped {len(carry)} trailing incomplete PCM byte(s) at end of stream\n"
@@ -542,6 +593,8 @@ def _cmd_stream(
                     ):
                         break
             report = session.finish()
+    except KeyboardInterrupt:
+        return _report_interrupt(_continue_stream_command(args), args, err=err)
     except JournalError as error:
         err.write(f"{error.code}: offset={error.offset}\n")
         return EXIT_BAD_INPUT
@@ -566,7 +619,7 @@ def _cmd_stream(
     if report.problem is not None and report.problem.code == "engine-unavailable":
         err.write(f"{report.problem.code}: {report.problem.detail}\n")
         if report.problem.hint:
-            err.write(f"Install: {report.problem.hint}\n")
+            err.write(f"Fix: {report.problem.hint}\n")
         return EXIT_BAD_INPUT
 
     reason = report.problem.code if report.problem is not None else report.state

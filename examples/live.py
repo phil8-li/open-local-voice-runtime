@@ -140,10 +140,13 @@ def main() -> int:
         print(f"Engine: {loaded.name}", file=sys.stderr)
         session = LiveSession(host, vad=vad, on_event=show)
         try:
-            for pcm in chunks:
-                # A file can wait for room. A microphone cannot: use timeout=0 and overflow="gap" there.
-                if not session.feed(pcm, timeout=None):
-                    break
+            try:
+                for pcm in chunks:
+                    # A file can wait for room. A microphone cannot: use timeout=0 and overflow="gap" there.
+                    if not session.feed(pcm, timeout=None):
+                        break
+            except KeyboardInterrupt:
+                pass  # Ctrl+C ends the recording. What was heard still becomes text.
             report = session.finish()
         finally:
             session.cancel()  # Changes nothing after a complete finish.
