@@ -31,5 +31,5 @@
 - Author: Haoyang (Phil) Li (phil8-li)
 - Tests: 491 passing (417 Python + 74 Node 24 TypeScript)
 - npm package: `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
-- Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/ce9a4c04713db140528ecaa598133b1175a8ae7c
+- Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e
 - Core invariant: Late finals from cancelled recording A never affect recording B; `onReleaseDevice` runs once before `onTerminal`.

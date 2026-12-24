@@ -95,7 +95,7 @@ A file arrives faster than speech, so here you see mostly finals. From a microph
 ## Receive the events in TypeScript
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/ce9a4c04713db140528ecaa598133b1175a8ae7c
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e
 ```
 
 ```ts

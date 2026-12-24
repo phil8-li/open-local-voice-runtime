@@ -26,8 +26,8 @@
   "licenseName": "MIT",
   "codeRepository": "https://github.com/phil8-li/open-local-voice-runtime",
   "issuesUrl": "https://github.com/phil8-li/open-local-voice-runtime/issues",
-  "pinnedSha": "ce9a4c04713db140528ecaa598133b1175a8ae7c",
-  "downloadUrl": "https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/ce9a4c04713db140528ecaa598133b1175a8ae7c",
+  "pinnedSha": "209969835eaf08ac7134340f484bc2208cb7af8e",
+  "downloadUrl": "https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e",
   "owner": {
     "type": "Person",
     "name": "Haoyang (Phil) Li",
