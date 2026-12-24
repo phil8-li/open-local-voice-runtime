@@ -162,6 +162,8 @@ def _follow_parent() -> None:
 def _child(connection: Any, factory: EngineFactory, warmup: bool) -> None:
     threading.Thread(target=_follow_parent, daemon=True).start()
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C reaches the whole group; the parent decides.
+    if hasattr(signal, "pthread_sigmask"):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})  # Blocked by the parent until this line.
     try:
         os.dup2(2, 1)  # A model that prints must not write into the output of the host.
     except OSError:
@@ -207,9 +209,18 @@ class _ProcessWorker:
         self._process = context.Process(
             target=_child, args=(child, factory, warmup), name="local-voice-engine", daemon=True
         )
+        mask = None
+        if hasattr(signal, "pthread_sigmask"):  # Not on Windows.
+            # The child inherits the mask. Without it, a Ctrl-C while Python starts there would end the engine.
+            from multiprocessing import resource_tracker
+
+            resource_tracker.ensure_running()  # Its own start unblocks the signal again.
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
         try:
             self._process.start()
         finally:
+            if mask is not None:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             child.close()  # The only open copy is in the child, so its death ends the connection.
 
     def load(self) -> Loaded:

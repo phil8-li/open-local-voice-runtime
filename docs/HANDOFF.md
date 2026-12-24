@@ -2,7 +2,7 @@
 
 For the person who maintains this next. [AGENTS.md](../AGENTS.md) has the map, the rules, and the steps for a feature and a release.
 
-## State of 0.2.0
+## State of 0.2.1
 
 New: the live runtime in `local_voice_runtime/`, the command `local-voice-live`, `gap` and `end` events, the `./pcm` entry, hashed installs in CI. Everything of 0.1.0 still works.
 

@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
+from functools import partial
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
+from queue import SimpleQueue
 import shlex
 import signal
 import sys
 import threading
-from typing import Any, BinaryIO, TextIO
+from time import monotonic
+from typing import Any, BinaryIO, TextIO, TypeVar
 
 from local_voice import InvalidAudioError
 
@@ -30,7 +34,7 @@ from .contracts import (
     join_transcript,
     to_wire,
 )
-from .files import SKIPPABLE, transcribe_file
+from .files import SKIPPABLE, _transcribe
 from .journal import Journal, JournalError, Spool
 
 EXIT_OK = 0
@@ -38,6 +42,7 @@ EXIT_BAD_INPUT = 2
 EXIT_INCOMPLETE = 3
 EXIT_INTERRUPTED = 130  # What a shell reports for a program that Ctrl+C ended.
 _VAD_KINDS = {"SileroVad": "neural (SileroVad)", "EnergyVad": "loudness only (EnergyVad)"}
+_T = TypeVar("_T")
 _SAMPLE_WIDTHS: dict[str, int] = {"s16": 2, "s24": 3, "s32": 4, "f32": 4}
 
 
@@ -200,12 +205,23 @@ def _continue_stream_command(args: argparse.Namespace) -> str:
 
 
 class _Interrupt:
-    """The first Ctrl+C ends the input, so speech that was already heard still becomes text. A second one stops at once."""
+    """Ctrl+C for a command with a session. Press number `limit` stops at once, and `stopped` tells the earlier ones.
 
-    def __init__(self) -> None:
+    The handler does not raise in the middle of a call: the exception can come between two steps of a lock. The lock
+    then stays closed, and the end of the session waits for it forever. So `call` runs the call in another thread.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit, self._presses, self._asked, self._reading = limit, 0, 0.0, False
         self._previous: Any = None
-        self.stopped = threading.Event()
-        self.reading = False
+        self._thread: threading.Thread | None = None
+        self._todo: SimpleQueue[Callable[[], Any] | None] = SimpleQueue()
+        self._answer: tuple[Any, BaseException | None] = (None, None)
+        self._answered = threading.Event()
+
+    @property
+    def stopped(self) -> bool:
+        return self._presses > 0
 
     def __enter__(self) -> _Interrupt:
         if threading.current_thread() is threading.main_thread():  # Only this thread can set a handler.
@@ -213,25 +229,58 @@ class _Interrupt:
         return self
 
     def __exit__(self, *_: object) -> None:
+        self._todo.put(None)
         if self._previous is not None:
             signal.signal(signal.SIGINT, self._previous)
 
     def _handle(self, *_: object) -> None:
-        if self.stopped.is_set():
-            raise KeyboardInterrupt
-        self.stopped.set()
-        if self.reading:  # Python repeats a read that a signal interrupted, unless the handler raises.
+        self._presses += 1
+        if self._presses == self._limit:
+            self._asked = monotonic()
+        elif self._presses > self._limit and monotonic() - self._asked > 1:
+            os._exit(EXIT_INTERRUPTED)  # The end itself waits for something. A journal survives this.
+        if self._reading:  # Python repeats a read that a signal interrupted, unless the handler raises.
             raise KeyboardInterrupt
 
     def read(self, read_chunk: Any, size: int) -> bytes:
         """No bytes means the end, by the source or by Ctrl+C."""
+        data = b""
         try:
-            self.reading = not self.stopped.is_set()
-            data = read_chunk(size) if self.reading else b""
-            self.reading = False
+            self._reading = True
+            if not self._presses:
+                data = read_chunk(size)
+            self._reading = False
         except KeyboardInterrupt:
-            self.reading, data = False, b""
+            self._reading = False
         return data
+
+    def call(self, work: Callable[..., _T], *args: Any, **options: Any) -> _T:
+        """The result of `work`. Raises KeyboardInterrupt here, in the thread that waits, when Ctrl+C stops at once."""
+        self._check()
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="local-voice-calls", daemon=True)
+            self._thread.start()
+        self._todo.put(partial(work, *args, **options))
+        # An event and not a queue: before Python 3.13, SimpleQueue.get(timeout) waits forever when a signal comes near its end.
+        while not self._answered.wait(0.05):
+            self._check()
+        self._answered.clear()
+        result, error = self._answer
+        if error is not None:
+            raise error
+        return result
+
+    def _run(self) -> None:
+        for work in iter(self._todo.get, None):
+            try:
+                self._answer = (work(), None)
+            except BaseException as error:
+                self._answer = (None, error)
+            self._answered.set()
+
+    def _check(self) -> None:
+        if self._presses >= self._limit:
+            raise KeyboardInterrupt
 
 
 _LIVE_SOURCE = "If the recorder went on, add --start-sample with its position, so that the missing audio becomes a gap."
@@ -313,7 +362,7 @@ def _cmd_doctor(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     return EXIT_OK
 
 
-def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
+def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO, interrupt: _Interrupt) -> int:
     from . import engines
 
     try:
@@ -384,7 +433,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
             if isinstance(event, Commit):
                 all_commits.append(event)
 
-        report = transcribe_file(
+        report = _transcribe(
             args.file,
             factory,
             options=options,
@@ -392,6 +441,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
             on_event=_on_event,
             repair=args.repair,
             on_engine_error=args.on_engine_error,
+            call=interrupt.call,
         )
     except KeyboardInterrupt:
         return _report_interrupt(_continue_transcribe_command(args), args, err=err)
@@ -494,6 +544,7 @@ def _cmd_stream(
     stdin: BinaryIO,
     out: TextIO,
     err: TextIO,
+    interrupt: _Interrupt,
 ) -> int:
     from . import engines, host, live
 
@@ -578,7 +629,7 @@ def _cmd_stream(
         carry = b""
 
         engine_host = host.EngineHost(factory, isolation="process")
-        with _Interrupt() as interrupt, live.LiveSession(
+        with live.LiveSession(
             engine_host,
             options=options,
             recording_id=recording_id,
@@ -610,19 +661,19 @@ def _cmd_stream(
                     raw = raw[:-rem]
                 if not raw:
                     continue
-                if not all(map(_feed, normalizer.push(raw))):
+                if not all(interrupt.call(_feed, chunk) for chunk in normalizer.push(raw)):
                     refused = True
                     stop_requested.set()
-            if interrupt.stopped.is_set():
+            if interrupt.stopped:
                 _notice(err, "Stopped. Writing the rest of the text; press Ctrl+C again to drop it.\n")
             if carry:
                 _notice(err, f"warning: dropped {len(carry)} trailing incomplete PCM byte(s) at end of stream\n")
             if not stop_requested.is_set():
-                refused = not all(map(_feed, normalizer.flush()))
+                refused = not all(interrupt.call(_feed, chunk) for chunk in normalizer.flush())
             if refused and spool is not None and session.stats()["state"] in ("loading", "recording"):
                 # The spool is full or broken. A completed end would hide the audio that it refused.
                 session._abandon("failed", False)
-            report = session.finish()
+            report = interrupt.call(session.finish)
     except KeyboardInterrupt:
         return _report_interrupt(_continue_stream_command(args), args, err=err)
     except JournalError as error:
@@ -639,7 +690,10 @@ def _cmd_stream(
         return EXIT_BAD_INPUT
     finally:
         if engine_host is not None:
-            engine_host.close()
+            try:
+                interrupt.call(engine_host.close)
+            except KeyboardInterrupt:
+                engine_host.close(0)  # Nobody needs the answer that it waits for.
         if spool is not None:
             spool.close()
         if store is not None:
@@ -784,7 +838,7 @@ def main(
     if args.command == "doctor":
         return _cmd_doctor(args, out=out, err=err)
     if args.command == "transcribe":
-        return _cmd_transcribe(args, out=out, err=err)
+        return _with_interrupt(1, partial(_cmd_transcribe, args, out=out, err=err), out)
     if args.command == "stream":
         if stdin is not None:
             in_bin = stdin
@@ -793,8 +847,17 @@ def main(
         else:
             err.write("invalid-audio: standard input is closed or unavailable\n")
             return EXIT_BAD_INPUT
-        return _cmd_stream(args, stdin=in_bin, out=out, err=err)
+        return _with_interrupt(2, partial(_cmd_stream, args, stdin=in_bin, out=out, err=err), out)
     return EXIT_BAD_INPUT
+
+
+def _with_interrupt(limit: int, command: Callable[..., int], out: TextIO) -> int:
+    """To the last byte, because the end of the engine and a reader that takes nothing can wait too."""
+    with _Interrupt(limit) as interrupt:
+        code = command(interrupt=interrupt)
+        with suppress(OSError, ValueError):  # Python flushes again when it ends, and reports it.
+            out.flush()
+    return code
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import time
 from types import ModuleType
 import unittest
 from unittest.mock import patch
+import wave
 
 from local_voice import InvalidAudioError
 from local_voice_runtime.__main__ import (
@@ -28,6 +29,7 @@ from local_voice_runtime.__main__ import (
     EXIT_INTERRUPTED,
     EXIT_OK,
     main,
+    _Interrupt,
 )
 from local_voice_runtime.contracts import (
     Commit,
@@ -1059,17 +1061,20 @@ class RealStreamTests(unittest.TestCase):
 class InterruptTests(unittest.TestCase):
     """The usual way to stop `recorder | local-voice-live stream` lost all speech that had no final text yet."""
 
-    def stream(self, hangs: bool, journal: str) -> subprocess.Popen[bytes]:
-        script = (
+    @staticmethod
+    def script(hangs: bool, command: list[str]) -> str:
+        return (
             "import sys; from functools import partial; from test_files import HeardEngine;"
             "import local_voice_runtime.engines as engines, local_voice_runtime.__main__ as command;"
             f"engines.select_engine = lambda *_, **__: partial(HeardEngine, {hangs});"
             # A neural detector, where one is installed, rightly hears no speech in a tone.
             "import local_voice_runtime.vad as vad; vad.select_vad = lambda *_: vad.EnergyVad();"
-            f"sys.exit(command.main(['stream', '--journal', {journal!r}]))"
+            f"sys.exit(command.main({command!r}))"
         )
+
+    def stream(self, hangs: bool, journal: str) -> subprocess.Popen[bytes]:
         process = subprocess.Popen(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", self.script(hangs, ["stream", "--journal", journal])],
             cwd=Path(__file__).resolve().parent,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1099,6 +1104,128 @@ class InterruptTests(unittest.TestCase):
         self.assertEqual((events[-1]["type"], events[-1]["state"]), ("end", "completed"))
         self.assertNotIn(b"Traceback", err)
 
+    def test_a_press_never_raises_in_the_middle_of_a_call(self) -> None:
+        """An exception between two steps of a lock left it closed. The command then waited forever, or ended with a RuntimeError."""
+        begun, go_on = threading.Event(), threading.Event()
+
+        def work() -> str:
+            begun.set()
+            go_on.wait(30)
+            return "done"
+
+        with _Interrupt(2) as interrupt:
+            signal.raise_signal(signal.SIGINT)
+            self.assertTrue(interrupt.stopped)
+            self.assertEqual(interrupt.read(lambda size: b"more", 4), b"")
+            self.assertEqual(interrupt.call(lambda: "the rest"), "the rest")
+
+            def press() -> None:
+                if begun.wait(30):
+                    os.kill(os.getpid(), signal.SIGINT)
+
+            thread = threading.Thread(target=press, daemon=True)
+            thread.start()
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt.call(work)
+            thread.join(30)
+            go_on.set()
+            ran: list[int] = []
+            with self.assertRaises(KeyboardInterrupt):  # Nothing begins after the press that stops.
+                interrupt.call(ran.append, 1)
+            self.assertEqual(ran, [])
+
+        with _Interrupt(1) as interrupt:
+            signal.raise_signal(signal.SIGINT)  # No exception here: this thread could hold a lock.
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt.call(work)
+
+    def test_a_blocked_read_ends_and_keeps_what_it_has(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("Only the main thread hears Ctrl+C")
+        source, end = os.pipe()
+        limit = threading.Timer(30, os.close, (end,))  # The read ends then, and the test fails and does not hang.
+        self.addCleanup(lambda: limit.cancel() if limit.finished.is_set() else (limit.cancel(), os.close(end)))
+        with open(source, "rb") as stream, _Interrupt(2) as interrupt:
+            limit.start()
+            os.write(end, b"abc")
+            self.assertEqual(interrupt.read(stream.read1, 4096), b"abc")
+            press = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT))
+            press.start()
+            self.assertEqual(interrupt.read(stream.read1, 4096), b"")
+            press.join()
+            self.assertTrue(interrupt.stopped)
+
+    def test_all_calls_share_one_thread_and_an_error_arrives(self) -> None:
+        """One thread for each chunk took more than twice the CPU time."""
+        with _Interrupt(2) as interrupt:
+            self.assertEqual(len({interrupt.call(threading.get_ident) for _ in range(100)}), 1)
+            with self.assertRaises(BrokenPipeError):
+                interrupt.call(self.fail_with, BrokenPipeError())
+            self.assertEqual(interrupt.call(int, "7"), 7)
+
+    @staticmethod
+    def fail_with(error: Exception) -> None:
+        raise error
+
+    def test_a_press_ends_a_transcription_that_can_go_on(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            audio = Path(folder) / "a.wav"
+            with wave.open(str(audio), "wb") as file:
+                file.setparams((1, 2, 16000, 0, "NONE", ""))
+                file.writeframes(_tone(2.0, 16000, amp=8000))
+            command = ["transcribe", str(audio), "--journal", str(Path(folder) / "j"), "--recording-id", "r"]
+            process = subprocess.Popen(
+                [sys.executable, "-c", self.script(True, command)],
+                cwd=Path(__file__).resolve().parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )  # fmt: skip
+            self.addCleanup(process.kill)
+            until = time.monotonic() + 60
+            while time.monotonic() < until and not list(Path(folder).glob("j/**/*")):
+                time.sleep(0.05)
+            time.sleep(0.5)
+            process.send_signal(signal.SIGINT)
+            out, err = process.communicate(timeout=60)
+            again = subprocess.run(
+                [sys.executable, "-c", self.script(False, command)],
+                cwd=Path(__file__).resolve().parent, capture_output=True, timeout=60,
+            )  # fmt: skip
+        self.assertEqual((process.returncode, out), (EXIT_INTERRUPTED, b""), err)
+        self.assertIn(b"Continue: local-voice-live transcribe", err)
+        self.assertNotIn(b"Traceback", err)
+        self.assertEqual((again.returncode, again.stdout.split()), (EXIT_OK, [b"heard"]), again.stderr)
+
+    def test_a_press_at_the_end_does_not_wait_for_the_engine(self) -> None:
+        """After the last line the command closes the engine. Ctrl+C raised there, and left the journal open."""
+        with tempfile.TemporaryDirectory() as folder:
+            script = self.script(False, ["stream", "--journal", folder]).replace(
+                "sys.exit(", "import local_voice_runtime.host as host, time; close = host.EngineHost.close;"
+                "host.EngineHost.close = lambda self, timeout=5: (timeout and time.sleep(30), close(self, timeout));sys.exit("
+            )  # fmt: skip
+            process = subprocess.Popen(
+                [sys.executable, "-c", script], cwd=Path(__file__).resolve().parent,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )  # fmt: skip
+            self.addCleanup(process.kill)
+            limit = threading.Timer(60, process.kill)
+            limit.start()
+            self.addCleanup(limit.cancel)
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(_tone(1.0, 16000, amp=8000))
+            process.stdin.close()
+            process.stdin = None  # communicate() would flush it.
+            for line in process.stdout:
+                if json.loads(line)["type"] == "end":
+                    break
+            time.sleep(0.5)
+            begin = time.monotonic()
+            process.send_signal(signal.SIGINT)
+            time.sleep(0.2)
+            process.send_signal(signal.SIGINT)
+            _, err = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, EXIT_OK, err)
+        self.assertLess(time.monotonic() - begin, 10)
+        self.assertNotIn(b"Traceback", err)
+
     def test_the_second_ctrl_c_stops_at_once(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             process = self.stream(True, folder)
@@ -1106,9 +1233,12 @@ class InterruptTests(unittest.TestCase):
             process.send_signal(signal.SIGINT)
             assert process.stderr is not None
             self.assertIn(b"press Ctrl+C again", process.stderr.readline())
+            time.sleep(0.5)  # The engine has the rest of the text now, and never answers.
+            begin = time.monotonic()
             process.send_signal(signal.SIGINT)
             _, err = process.communicate(timeout=60)
         self.assertEqual(process.returncode, EXIT_INTERRUPTED, err)
+        self.assertLess(time.monotonic() - begin, 4, "It waited for the request that hangs")
         self.assertIn(b"Continue: local-voice-live stream", err)
         self.assertNotIn(b"Traceback", err)
 
