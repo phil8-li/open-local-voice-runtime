@@ -77,7 +77,7 @@ A range is `start_sample` and `end_sample`. `Event` is the union of the four. `C
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `language` | `None` | A language code such as `en`, `en-US` or `zh`, or an English name such as `Mandarin`. `select_engine` and the session accept the same spellings. `None`: the engine detects it |
+| `language` | `None` | A language code such as `en`, `en-US` or `zh`, or an English name such as `Mandarin` or `Chinese`. `select_engine`, the session and the engine read each spelling the same way, and refuse a language that the engine does not have. `None`: the engine detects it |
 | `phrases` | `()` | A tuple of names and terms for engines that support them. At most 64, with 1,024 characters together |
 | `partials` | `True` | `False` saves engine time when nobody watches |
 | `endpoint_ms` | `500` | Silence that ends an utterance. It ends earlier when speech and pause together reach `max_buffered_s` minus 2.5 s |

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 import importlib.util
+import json
 import os
 from pathlib import Path
 import pickle
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -32,6 +34,7 @@ from local_voice_runtime.engines import (
     probe_engines,
     select_engine,
 )
+from local_voice_runtime.live import LiveSession
 from local_voice_runtime.mlx_qwen import (
     QwenMlxEngine,
     parse_qwen_output,
@@ -512,6 +515,22 @@ class QwenAdapterTests(unittest.TestCase):
         self.assertEqual(ctx.exception.detail, "output-limit")
 
 
+    def test_the_model_gets_a_language_that_it_knows(self) -> None:
+        """An unknown name went into the prompt as it was, and came back as the language of the text."""
+        fast = _FakeFastQwenModel([3, 0], {3: "text"})
+        slow = _FakeFallbackQwenModel(_FakeGenerateOutput(text="text", language=[]))
+        for fake, sent in ((fast, lambda: fast.last_language), (slow, lambda: slow.last_kwargs["language"])):
+            engine, _ = self._make_engine(fake)
+            for language, code in (
+                ("Mandarin", "zh"), ("Farsi", "fa"), ("Chinese", "zh"), ("en_US", "en"), ("zh-yue", "yue"), (None, None),
+            ):
+                result = engine.run(RecognitionRequest(pcm=_pcm_seconds(1.0), start_sample=0, language=language))
+                self.assertEqual((sent(), result.language), (code, code), language)
+            with self.assertRaises(EngineError) as ctx:
+                engine.run(RecognitionRequest(pcm=_pcm_seconds(1.0), start_sample=0, language="klingon"))
+            self.assertEqual((ctx.exception.code, ctx.exception.detail), ("engine-unavailable", "language klingon not supported"))
+
+
 class EngineSelectionTableTests(unittest.TestCase):
     def _run_machine(
         self,
@@ -920,6 +939,48 @@ class EngineSelectionTableTests(unittest.TestCase):
             self.assertIn(eng_mod._whisper_language_code(name), codes)
             self.assertIn(eng_mod._normalize_iso(name), codes)
 
+    def test_selection_session_and_prompt_agree_on_each_language(self) -> None:
+        """`Mandarin` was a language for the session, unknown to selection, and no name that the model knows."""
+        qwen, whisper = "mlx-community/Qwen3-ASR-0.6B-8bit", "Systran/faster-whisper-small"
+        names = {*eng_mod._WHISPER_NAME_TO_ISO, *eng_mod._NAME_TO_ISO, *eng_mod.WHISPER_LANGUAGES, *eng_mod.QWEN_LANGUAGES}
+        spellings = {form for name in names for form in (name, name.title(), name.upper(), f" {name} ", f"{name}_XX")}
+        accepted = set()
+        for engine, repo, languages in (
+            ("qwen-mlx", qwen, eng_mod.QWEN_LANGUAGES), ("faster-whisper", whisper, eng_mod.WHISPER_LANGUAGES),
+        ):
+            for language in (*spellings, "zh-yue", "zh-Hant-TW", "none", "auto", "klingon"):
+                session = SimpleNamespace(_options=LiveOptions(language=language))
+                heard = LiveSession._refusal(session, EngineInfo(engine, languages=languages)) is None
+                with self.subTest(engine=engine, language=language):
+                    try:
+                        self._run_machine(
+                            apple_silicon=True,
+                            modules={"mlx_audio", "faster_whisper"},
+                            cached_repos={repo},
+                            ram_mb=16384,
+                            kwargs={"name": engine, "language": language},
+                        )
+                    except EngineError as error:
+                        self.assertIn("not supported", error.detail)
+                        self.assertFalse(heard)
+                        continue
+                    self.assertTrue(heard)
+                    if engine == "qwen-mlx":
+                        accepted.add(language)
+                        self.assertIn(eng_mod._normalize_iso(language), languages)
+        self.assertLessEqual({"Mandarin", "Farsi", "English", "zh_XX", "zh-yue"}, accepted)
+
+    def test_auto_keeps_the_best_engine_for_each_name_of_a_language(self) -> None:
+        for language in ("zh", "Chinese", "Mandarin", "fa", "Persian", "Farsi"):
+            factory = self._run_machine(
+                apple_silicon=True,
+                modules={"mlx_audio", "faster_whisper"},
+                cached_repos={"mlx-community/Qwen3-ASR-1.7B-8bit", "Systran/faster-whisper-medium"},
+                ram_mb=49152,
+                kwargs={"language": language},
+            )
+            self.assertIs(factory.func, eng_mod._build_qwen_mlx, language)
+
     def test_importable_without_unix_resource_module(self) -> None:
         code = (
             "import sys; sys.modules['resource'] = None; "
@@ -1089,6 +1150,14 @@ class RealEngineSmokeTests(unittest.TestCase):
         self.assertIsInstance(factory, partial)
         restored = pickle.loads(pickle.dumps(factory))
         self.assertIsInstance(restored, partial)
+
+    def test_the_installed_model_knows_each_language_code(self) -> None:
+        from mlx_audio.stt.models.qwen3_asr.qwen3_asr import normalize_language
+
+        snapshot = eng_mod._resolve_qwen_snapshot("mlx-community/Qwen3-ASR-0.6B-8bit")
+        assert snapshot is not None
+        known = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))["support_languages"]
+        self.assertEqual({normalize_language(code, known) for code in eng_mod.QWEN_LANGUAGES}, set(known))
 
     def test_qwen_06b_silence_and_memory_stats(self) -> None:
         prev = os.environ.get("HF_HUB_OFFLINE")

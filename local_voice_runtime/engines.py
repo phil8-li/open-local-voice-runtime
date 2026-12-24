@@ -161,7 +161,6 @@ _WHISPER_NAME_TO_ISO: dict[str, str] = {
     "croatian": "hr",
     "estonian": "et",
     "faroese": "fo",
-    "farsi": "fa",
     "filipino": "tl",
     "galician": "gl",
     "georgian": "ka",
@@ -184,7 +183,6 @@ _WHISPER_NAME_TO_ISO: dict[str, str] = {
     "malagasy": "mg",
     "malayalam": "ml",
     "maltese": "mt",
-    "mandarin": "zh",
     "maori": "mi",
     "marathi": "mr",
     "mongolian": "mn",
@@ -724,15 +722,15 @@ def _probe_qwen(
             reason="mlx-audio not installed",
             install=INSTALL_MLX,
         )
-    iso = _normalize_iso(language)
-    if iso is not None and iso not in QWEN_LANGUAGES:
+    codes = language_codes(language)  # The rule of a session, so that both give one answer.
+    if codes and not codes & set(QWEN_LANGUAGES):
         return EngineStatus(
             name="qwen-mlx",
             available=False,
             info=None,
             model=None,
             memory_mb=None,
-            reason=f"language {iso} not supported",
+            reason=f"language {_whisper_language_code(language)} not supported",
             install=INSTALL_WHISPER,
         )
 

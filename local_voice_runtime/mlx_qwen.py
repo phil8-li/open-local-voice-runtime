@@ -96,6 +96,9 @@ _NAME_TO_ISO: dict[str, str] = {
     "vietnamese": "vi",
     "cantonese": "yue",
     "chinese": "zh",
+    # The model does not know these two names, so it gets the code.
+    "farsi": "fa",
+    "mandarin": "zh",
 }
 
 _REQUIRED_PRIVATE_ATTRS = (
@@ -404,10 +407,14 @@ class QwenMlxEngine:
             raise EngineError("invalid-audio", "odd-pcm-bytes")
 
         system_prompt = validate_phrases(request.phrases)
-        if len(request.pcm) < _MIN_AUDIO_SAMPLES * 2:
-            return Recognition(
-                text="", words=(), language=_normalize_iso(request.language)
+        language = _normalize_iso(request.language)
+        if language is not None and language not in QWEN_LANGUAGES:
+            raise EngineError(
+                "engine-unavailable",
+                f"language {language} not supported",
             )
+        if len(request.pcm) < _MIN_AUDIO_SAMPLES * 2:
+            return Recognition(text="", words=(), language=language)
         if request.cancelled():
             return Recognition(text="", words=(), language=None)
 
@@ -455,7 +462,9 @@ class QwenMlxEngine:
         if request.cancelled():
             return Recognition(text="", words=(), language=None)
 
-        prompt_ids = m._build_prompt(num_audio, request.language, system_prompt)
+        prompt_ids = m._build_prompt(
+            num_audio, _normalize_iso(request.language), system_prompt
+        )
         embeds = m.model.embed_tokens(prompt_ids)
         ids_row = (
             prompt_ids[0].tolist()
@@ -519,7 +528,7 @@ class QwenMlxEngine:
         kwargs: dict[str, Any] = {
             "max_tokens": hard_limit + 1,
             "temperature": 0.0,
-            "language": request.language,
+            "language": _normalize_iso(request.language),
             "verbose": False,
         }
         if system_prompt is not None:
