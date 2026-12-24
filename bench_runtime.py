@@ -217,7 +217,9 @@ def kills(args) -> dict:
 def soak(args) -> dict:
     """Real speed, an engine process that dies every 5 minutes, and a capture that pauses every 7."""
     ledger, source, words, waits, seen, problems, dead, paused = Ledger(), recording(60), 0, [], [], [], 0, 0
-    host = EngineHost(SlowListener, isolation="process")
+    every = (300, 420) if args.minutes > 10 else (20, 28)
+    # A host gives up after max_restarts in 10 minutes. This run ends the engine on purpose, so allow each of those.
+    host = EngineHost(SlowListener, isolation="process", max_restarts=600 // every[0] + 1)
 
     def on_event(event) -> None:
         ledger.add(event)
@@ -226,7 +228,7 @@ def soak(args) -> dict:
             session.resume()
 
     session = LiveSession(host, vad=SoundDetector(), on_event=on_event)
-    every, begin, seconds = (300, 420) if args.minutes > 10 else (20, 28), time.monotonic(), round(60 * args.minutes)
+    begin, seconds = time.monotonic(), round(60 * args.minutes)
     for second in range(seconds):
         if second % every[0] == every[0] - 1 and host._worker is not None:
             host._worker.abort()
