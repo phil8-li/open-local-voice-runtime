@@ -652,7 +652,11 @@ class Journal:
 
 
 class Spool:
-    """Bounded disk copy of unconfirmed 16 kHz mono PCM16 audio. A file closes once it holds 10 s; one chunk is never split."""
+    """Bounded disk copy of unconfirmed 16 kHz mono PCM16 audio.
+
+    `max_seconds` counts audio without a commit. A file closes once it holds 10 s, one chunk is never split, and a file
+    goes when all of it has a commit. So the disk holds up to one file more than `max_seconds`.
+    """
 
     def __init__(
         self,
@@ -682,7 +686,7 @@ class Spool:
         self._cur_path: Path | None = None
 
         self._files: dict[int, tuple[Path, int]] = {}
-        self._total_bytes = 0
+        self._confirmed = 0  # Audio before this sample has a commit. It is still in a file, but it takes no room.
         self._scan_existing()
 
     def _scan_existing(self) -> None:
@@ -692,14 +696,13 @@ class Spool:
             if not entry.is_file() or entry.suffix != ".pcm":
                 continue
             stem = entry.stem
-            if len(stem) == 12 and stem.isdigit():
+            if len(stem) >= 12 and stem.isdigit():
                 start = int(stem)
                 try:
                     size = entry.stat().st_size
                 except OSError:
                     continue
                 self._files[start] = (entry, size)
-                self._total_bytes += size
 
     @property
     def directory(self) -> Path:
@@ -729,7 +732,6 @@ class Spool:
                 raise ValueError(
                     f"Spool segment at sample {start_sample} already holds data"
                 )
-            self._total_bytes -= prev[1]
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -763,6 +765,7 @@ class Spool:
         if not data:
             return
         end_sample = start_sample + len(data) // 2
+        waiting = 0
         for f_start, (_, f_size) in self._files.items():
             if f_size > 0:
                 f_end = f_start + (f_size // 2)
@@ -770,7 +773,8 @@ class Spool:
                     raise ValueError(
                         f"Spool range [{start_sample}, {end_sample}) overlaps existing [{f_start}, {f_end})"
                     )
-        if self._total_bytes + len(data) > self._max_bytes:
+                waiting += 2 * max(0, f_end - max(f_start, self._confirmed))
+        if waiting + len(data) > self._max_bytes:
             raise OSError(errno.ENOSPC, "Audio spool capacity exceeded")
 
         # One write for one chunk, so a refused chunk leaves nothing behind. A file can end after 10 s by one chunk.
@@ -797,7 +801,6 @@ class Spool:
                     pass
             raise
         self._cur_bytes += len(data)
-        self._total_bytes += len(data)
         self._files[self._cur_start] = (self._cur_path, self._cur_bytes)
         if self._cur_bytes >= SPOOL_FILE_BYTES:
             self._close_current()
@@ -806,7 +809,6 @@ class Spool:
         if self._closed:
             raise OSError(errno.EBADF, "Spool is closed")
         self._files.clear()
-        self._total_bytes = 0
         self._scan_existing()
         for start in sorted(self._files):
             path, _ = self._files[start]
@@ -823,20 +825,21 @@ class Spool:
             raise OSError(errno.EBADF, "Spool is closed")
         if type(sample) is not int or sample < 0:
             raise ValueError("Expected sample to be a non-negative integer")
+        self._confirmed = max(self._confirmed, sample)
         to_remove = [
             start
             for start, (_, size) in self._files.items()
             if start + (size // 2) <= sample
         ]
         for start in to_remove:
-            path, size = self._files.pop(start)
+            path, _ = self._files[start]
             if self._cur_start == start:
                 self._close_current()
             try:
                 path.unlink()
             except FileNotFoundError:
                 pass
-            self._total_bytes = max(0, self._total_bytes - size)
+            del self._files[start]  # Only now: a file that could not go is tried again with the next commit.
 
     def close(self) -> None:
         if not self._closed:
@@ -864,8 +867,26 @@ def _newest_mtime(paths: list[Path]) -> float:
     return newest
 
 
+def _delete(path: Path, removed: list[Path]) -> bool:
+    """False: another process has it open, so it is in use and stays."""
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            return False
+        removed.append(path)
+    else:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            return False
+        removed.append(path)
+    return True
+
+
 def purge(directory: str | Path, *, older_than_s: float) -> list[Path]:
-    """Delete closed journals and spools older than older_than_s. Skips open recordings."""
+    """Delete closed journals and spools older than older_than_s. Skips open recordings, and names what it deleted."""
     if (
         isinstance(older_than_s, bool)
         or not isinstance(older_than_s, (int, float))
@@ -910,23 +931,18 @@ def purge(directory: str | Path, *, older_than_s: float) -> list[Path]:
             if newest > cutoff:
                 continue
 
-            if (
-                sys.platform == "win32"
-            ):  # pragma: no cover - Windows requires close before unlink
+            if sys.platform == "win32":
+                # Windows deletes no open file, not even one of this process. Without the lock another process can open
+                # the journal now, so the journal goes first: when that fails, its audio must stay.
                 _unlock_fd(fd)
                 locked = False
                 os.close(fd)
                 fd = -1
-
-            if audio_dir.is_dir():
-                shutil.rmtree(audio_dir, ignore_errors=True)
-                if not audio_dir.exists():
-                    removed.append(audio_dir)
-            try:
-                entry.unlink()
-                removed.append(entry)
-            except FileNotFoundError:
-                pass
+                if _delete(entry, removed):
+                    _delete(audio_dir, removed)
+            else:
+                _delete(audio_dir, removed)
+                _delete(entry, removed)
         finally:
             if fd != -1:
                 if locked:
@@ -938,9 +954,7 @@ def purge(directory: str | Path, *, older_than_s: float) -> list[Path]:
         if not entry.is_dir() or entry.suffix != ".audio" or entry in seen_audio_dirs:
             continue
         if _newest_mtime([entry]) <= cutoff:
-            shutil.rmtree(entry, ignore_errors=True)
-            if not entry.exists():
-                removed.append(entry)
+            _delete(entry, removed)
 
     return sorted(removed)
 

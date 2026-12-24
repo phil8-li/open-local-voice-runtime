@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from math import isfinite
 from typing import Literal, Protocol, Union
 
 from local_voice import SAMPLE_RATE, SampleRange, TimedWord
@@ -15,6 +16,8 @@ from local_voice import SAMPLE_RATE, SampleRange, TimedWord
 MAX_UTTERANCE_SECONDS = 30
 MAX_BUFFERED_SECONDS = 600
 MAX_REASON_BYTES = 128
+MAX_PHRASES = 64
+MAX_PHRASE_CHARS = 1024  # Of all phrases together, without what an engine puts between them.
 
 CommitKind = Literal["speech", "silence", "gap"]
 EndState = Literal["completed", "cancelled", "failed"]
@@ -174,6 +177,14 @@ class AudioSpool(Protocol):
     def close(self) -> None: ...
 
 
+def check_phrases(phrases: object) -> None:
+    """The one rule for a session and for every engine, so that no utterance fails after the model loaded."""
+    if not isinstance(phrases, (tuple, list)) or not all(isinstance(phrase, str) for phrase in phrases):
+        raise ValueError("Expected phrases to be a tuple of strings")
+    if len(phrases) > MAX_PHRASES or sum(map(len, phrases)) > MAX_PHRASE_CHARS:
+        raise ValueError(f"Use at most {MAX_PHRASES} phrases and {MAX_PHRASE_CHARS} characters")
+
+
 @dataclass(frozen=True)
 class LiveOptions:
     language: str | None = None
@@ -201,6 +212,11 @@ class LiveOptions:
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value <= 10_000:
                 raise ValueError(f"Expected {name} to be an integer from 0 to 10000")
+        check_phrases(self.phrases)
+        if self.language is not None and not isinstance(self.language, str):
+            raise ValueError("Expected language to be a string such as en, en-US or English")
+        if isinstance(self.max_utterance_s, bool) or isinstance(self.max_buffered_s, bool):
+            raise ValueError("Expected seconds as numbers")
         if self.speculate_ms >= self.endpoint_ms:
             raise ValueError("speculate_ms must be below endpoint_ms")
         if not 1 <= self.max_utterance_s <= MAX_UTTERANCE_SECONDS:
@@ -239,7 +255,10 @@ def join_transcript(parts: Iterable[str]) -> str:
 
 
 def to_wire(event: Event, recording_id: str) -> dict[str, object]:
-    """Superset of the documented long-audio events: new keys and types are additive."""
+    """One event. A receiver needs more than the events of a session: send it what WireEncoder returns.
+
+    Superset of the documented long-audio events: new keys and types are additive.
+    """
     tag = {"recordingId": recording_id}
     if isinstance(event, Partial):
         text = event.stable + event.pending
@@ -310,6 +329,43 @@ def to_wire(event: Event, recording_id: str) -> dict[str, object]:
     }
 
 
+class WireEncoder:
+    """Turns the events of one recording into the lines that a receiver such as createLongAudioSession needs.
+
+    Two kinds of line are no event of a session. `input` says how much audio has arrived, and comes before the text of
+    that audio. `resume` says that the producer goes on after an `error`, because a receiver takes no text until then.
+    With `continued` it is also the first line: an earlier process may have sent partials that nobody will finish.
+    Then encode the stored commits first. A receiver drops the ones that it has.
+    """
+
+    def __init__(self, recording_id: str, *, continued: bool = False) -> None:
+        self._recording_id = recording_id
+        self._input = 0
+        self._new, self._paused = continued, False
+
+    def input(self, end_sample: int) -> list[dict[str, object]]:
+        """Audio up to end_sample was accepted. Optional: encode() reports what the text needs."""
+        lines: list[dict[str, object]] = [self._line("resume")] if self._new else []
+        self._new = False
+        if end_sample > self._input:
+            self._input = end_sample
+            lines.append({**self._line("input"), "endSample": end_sample})
+        return lines
+
+    def encode(self, event: Event) -> list[dict[str, object]]:
+        lines = self.input(0 if isinstance(event, Problem) else event.end_sample)
+        if isinstance(event, Problem):
+            self._paused = True
+        elif self._paused and not (isinstance(event, End) and event.state != "completed"):
+            self._paused = False
+            lines.append(self._line("resume"))
+        lines.append(to_wire(event, self._recording_id))
+        return lines
+
+    def _line(self, kind: str) -> dict[str, object]:
+        return {"type": kind, "recordingId": self._recording_id}
+
+
 def commit_from_wire(raw: dict[str, object]) -> Commit:
     """Inverse of to_wire for the two commit shapes. Raises KeyError, TypeError or ValueError when malformed."""
     start, end, index = raw["startSample"], raw["endSample"], raw["segmentIndex"]
@@ -322,17 +378,38 @@ def commit_from_wire(raw: dict[str, object]) -> Commit:
     ):
         raise ValueError("Invalid commit range")
     if raw["type"] == "gap":
-        return Commit(start, end, index, "gap", reason=str(raw["reason"]))
+        reason = raw["reason"]
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("Invalid gap reason")
+        return Commit(start, end, index, "gap", reason=reason)
     if (
         raw["type"] != "transcript"
         or raw["isFinal"] is not True
         or raw["kind"] not in ("speech", "silence")
     ):
         raise ValueError("Not a commit")
+    language, level = raw.get("language"), raw.get("levelDbfs")
     words = tuple(
         TimedWord(w["startSample"], w["endSample"], w["text"])
         for w in raw.get("words", ())
     )
+    if not (
+        type(raw["revision"]) is int
+        and raw["revision"] >= 0
+        and isinstance(raw["text"], str)
+        and type(raw["forced"]) is bool
+        and type(raw["revised"]) is bool
+        and (language is None or isinstance(language, str))
+        and (level is None or (type(level) in (int, float) and isfinite(level)))
+        and all(
+            type(word.start_sample) is int
+            and type(word.end_sample) is int
+            and 0 <= word.start_sample <= word.end_sample
+            and isinstance(word.text, str)
+            for word in words
+        )
+    ):
+        raise ValueError("Invalid commit field")
     return Commit(
         start,
         end,
@@ -341,11 +418,11 @@ def commit_from_wire(raw: dict[str, object]) -> Commit:
         raw["revision"],
         raw["text"],
         words,
-        raw.get("language"),
+        language,
         None,
-        bool(raw["forced"]),
-        bool(raw["revised"]),
-        raw.get("levelDbfs"),
+        raw["forced"],
+        raw["revised"],
+        level,
     )
 
 
@@ -375,6 +452,7 @@ __all__ = [
     "StoredRecording",
     "TimedWord",
     "Vad",
+    "WireEncoder",
     "commit_from_wire",
     "is_cjk",
     "join_transcript",

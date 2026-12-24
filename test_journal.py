@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -265,7 +264,7 @@ class JournalTests(unittest.TestCase):
                 Journal.open(self.dir, rec_id, fsync=False)
             self.assertEqual(ctx.exception.code, "journal-busy")
 
-        # Separate process holds lock; SIGKILL releases it immediately
+        # Separate process holds lock; its end releases it, however sudden that is
         script = (
             "import sys, time; "
             f"sys.path.insert(0, {str(REPO_ROOT)!r}); "
@@ -287,7 +286,7 @@ class JournalTests(unittest.TestCase):
             with self.assertRaises(JournalError) as ctx:
                 Journal.open(self.dir, rec_id, fsync=False)
             self.assertEqual(ctx.exception.code, "journal-busy")
-            os.kill(proc.pid, signal.SIGKILL)
+            proc.kill()  # SIGKILL, and TerminateProcess on Windows.
             proc.wait(timeout=5)
         finally:
             if proc.poll() is None:
@@ -300,6 +299,28 @@ class JournalTests(unittest.TestCase):
 
         with Journal.open(self.dir, rec_id, fsync=False) as j:
             self.assertEqual(j.stored.next_index, 0)
+
+    def test_a_commit_with_a_wrong_type_is_corrupt_although_its_checksum_fits(self) -> None:
+        """It passed open, and the session then died with a TypeError."""
+        good = {"type": "transcript", "recordingId": "types", "segmentIndex": 0, "startSample": 0, "endSample": 16000,
+                "revision": 0, "text": "a", "isFinal": True, "kind": "speech", "forced": False, "revised": False}
+        gap = {"type": "gap", "recordingId": "types", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "reason": "sleep"}
+        for number, (base, change) in enumerate((
+            (good, {}), (gap, {}), (good, {"text": 123, "revision": "bad"}), (good, {"revision": -1}), (good, {"revision": True}),
+            (good, {"forced": 1}), (good, {"language": 5}), (good, {"levelDbfs": "loud"}), (good, {"words": [{"text": "a"}]}),
+            (good, {"words": [{"text": "a", "startSample": 2, "endSample": 1}]}), (good, {"words": 5}), (gap, {"reason": 5}),
+        )):
+            with self.subTest(change=change):
+                folder = self.dir / str(number)
+                with Journal.open(folder, "types", fsync=False) as journal:
+                    path, header = journal.path, journal.path.read_bytes()
+                path.write_bytes(header + _encode_line({**base, **change}))
+                if not change:
+                    Journal.open(folder, "types", fsync=False).close()
+                    continue
+                with self.assertRaises(JournalError) as caught:
+                    Journal.open(folder, "types", fsync=False)
+                self.assertEqual((caught.exception.code, caught.exception.offset), ("journal-corrupt", len(header)))
 
     def test_non_contiguous_append_rejected(self) -> None:
         with Journal.open(self.dir, "invariants", fsync=False) as j:
@@ -368,6 +389,28 @@ class SpoolAndPurgeTests(unittest.TestCase):
             )
             # Capacity freed -> can write again!
             sp.write(2 * SPOOL_FILE_SAMPLES + 5 * SAMPLE_RATE, five_sec)
+
+    def test_the_limit_counts_audio_without_a_commit_also_inside_an_open_file(self) -> None:
+        second = b"\x01\x02" * SAMPLE_RATE
+        with Spool(self.dir, "small", max_seconds=2) as spool:
+            for n in range(0, 30, 2):
+                spool.write(n * SAMPLE_RATE, second)
+                spool.write(n * SAMPLE_RATE + SAMPLE_RATE, second)
+                with self.assertRaises(OSError):
+                    spool.write((n + 2) * SAMPLE_RATE, b"\0\0")
+                spool.discard_before((n + 2) * SAMPLE_RATE)
+                self.assertEqual(list(spool.pending()), [])
+        with Spool(self.dir, "open", max_seconds=2) as spool:
+            for n in range(30):  # One second always waits, so a file never closes before it holds 10 s.
+                spool.write(n * SAMPLE_RATE, second)
+                spool.discard_before(n * SAMPLE_RATE)
+                self.assertLessEqual(sum(len(pcm) for _, pcm in spool.pending()), SPOOL_FILE_BYTES + len(second))
+
+    def test_a_position_with_more_than_12_digits_is_found_again(self) -> None:
+        with Spool(self.dir, "years") as spool:
+            spool.write(10**12, b"\1\2")
+        with Spool(self.dir, "years") as spool:
+            self.assertEqual(list(spool.pending()), [(10**12, b"\1\2")])
 
     def test_a_refused_chunk_that_crosses_a_file_can_be_written_again(self) -> None:
         """The first part stayed on disk, so the next try of the same chunk raised ValueError into the host."""
@@ -439,6 +482,32 @@ class SpoolAndPurgeTests(unittest.TestCase):
         self.assertTrue(s_open.directory.exists())
         self.assertTrue(p2.exists())
 
+    def test_purge_leaves_a_recording_that_the_system_will_not_delete(self) -> None:
+        """Windows raises PermissionError for a file that is open elsewhere. purge then stopped in the middle."""
+        paths = {}
+        for name in ("free", "used", "free too"):
+            with Journal.open(self.dir, name, fsync=False) as journal, Spool(self.dir, name) as spool:
+                journal.append(Commit(0, 16000, 0, "speech", text=name))
+                spool.write(16000, b"\1\2" * 100)
+                paths[name] = (journal.path, spool.directory)
+        real = Path.unlink
+
+        def unlink(path: Path, *args: object, **options: object) -> None:
+            if path == paths["used"][0]:
+                raise PermissionError(errno.EACCES, "in use", str(path))
+            real(path, *args, **options)  # type: ignore[arg-type]
+
+        with (
+            patch.object(Path, "unlink", unlink),
+            # The order of Windows, where the lock must go before the file. Then the audio must outlive a journal in use.
+            patch.object(journal_mod.sys, "platform", "win32"),
+            patch.object(journal_mod, "msvcrt", types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=lambda *_: None), create=True),
+        ):
+            removed = purge(self.dir, older_than_s=0)
+        self.assertEqual(removed, sorted((*paths["free"], *paths["free too"])))
+        self.assertTrue(all(path.exists() for path in paths["used"]))
+
+    @unittest.skipIf(sys.platform == "win32", "Windows does not delete a file that is open, so this race cannot happen")
     def test_open_retries_when_purge_unlinks_before_lock(self) -> None:
         with Journal.open(self.dir, "old-race", fsync=False) as j:
             j.append(Commit(0, 16000, 0, "speech", text="one"))
@@ -531,6 +600,8 @@ class SpoolAndPurgeTests(unittest.TestCase):
             raw = real_read(fd, n)
             return raw.replace(b"\r\n", b"\n") if fd in text_fds else raw
 
+        if sys.platform == "win32":  # The real thing. With the made-up flag the real one is lost, and files get CR LF.
+            fake_o_binary, w_open, w_write, w_read = os.O_BINARY, real_open, real_write, real_read
         had_o_binary = hasattr(os, "O_BINARY")
         prev_o_binary = getattr(os, "O_BINARY", None)
         setattr(os, "O_BINARY", fake_o_binary)
@@ -548,6 +619,7 @@ class SpoolAndPurgeTests(unittest.TestCase):
                                 i * 16000, (i + 1) * 16000, i, "speech", text=f"t{i}"
                             )
                         )
+                self.assertNotIn(b"\r", j.path.read_bytes())
                 with Journal.open(sub, "rec", fsync=False) as j:
                     self.assertEqual(j.stored.next_index, 3)
                     self.assertEqual(j.stored.dropped_bytes, 0)
