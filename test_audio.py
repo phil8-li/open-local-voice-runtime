@@ -390,6 +390,24 @@ class ResamplerTests(unittest.TestCase):
         total2 = sum(len(c.pcm) // 2 for c in c2)
         self.assertEqual(norm2.next_sample, 33600 + total2)
 
+    def test_many_small_jumps_do_not_add_up_to_a_drift(self) -> None:
+        """Each jump rounded up to a whole sample, so 300 lost frames hid a real gap of 6 ms after them."""
+        for np_obj in {None, audio_mod._np}:
+            with self.subTest(numpy=np_obj is not None), patch.object(audio_mod, "_np", np_obj):
+                norm = PcmNormalizer(48000)
+                chunks = [chunk for at in range(0, 600, 2) for chunk in norm.push(b"\1\2", frame_index=at)]
+                chunks += norm.flush()
+                self.assertEqual(norm.next_sample, 200)
+                # Every second output sat in a lost frame. Each of these holes shows.
+                self.assertEqual([chunk.start_sample for chunk in chunks if chunk.pcm], list(range(0, 200, 2)))
+                self.assertEqual(norm.push(bytes(9600), frame_index=888)[0].start_sample, 296)
+                # A flush is no jump: the count goes on, and no sample comes twice.
+                norm = PcmNormalizer(44100)
+                for _ in range(500):
+                    norm.push(bytes(2))
+                    norm.flush()
+                self.assertEqual(norm.next_sample, math.ceil(500 * 16000 / 44100))
+
     def test_validation_limits(self) -> None:
         for bad_rate in (7999, 192001, 0, -16000, True):
             with self.assertRaises(InvalidAudioError):

@@ -300,7 +300,11 @@ def _as_bytes_view(data: bytes | bytearray | memoryview) -> memoryview:
 
 
 class PcmNormalizer:
-    """Convert interleaved PCM (s16/s24/s32/f32, 1..32 ch, 8..192 kHz) to mono 16 kHz PCM16."""
+    """Convert interleaved PCM (s16/s24/s32/f32, 1..32 ch, 8..192 kHz) to mono 16 kHz PCM16.
+
+    Output k always sits at input frame k * down / up, counted from the first frame of the stream. A flush or a
+    jump starts a new filter history, never a new count, so many small jumps cannot add up to a drift.
+    """
 
     def __init__(
         self,
@@ -332,18 +336,20 @@ class PcmNormalizer:
             self._half = spec.half
             self._spec = spec
 
-        self._reset_segment(self._origin_sample)
+        self._restart(0)
 
-    def _reset_segment(
-        self,
-        base_sample: int,
-        *,
-        leading_zeros: int | None = None,
-        buf_offset: int = 0,
-        start_k: int = 0,
+    def _output_at(self, frame: int) -> int:
+        """The first output at or after this input frame."""
+        return (frame * self._up + self._down - 1) // self._down
+
+    def _restart(self, frame: int) -> None:
+        """Go on at this input frame, with silence before it."""
+        self._rel_frame = frame
+        self._reset_buffer(self._output_at(frame), buf_offset=frame)
+
+    def _reset_buffer(
+        self, start_k: int, *, buf_offset: int, leading_zeros: int | None = None
     ) -> None:
-        self._base_sample = base_sample
-        self._in_frames = 0
         self._out_k = start_k
         self._buf_offset = buf_offset
         if self._half == 0:
@@ -360,7 +366,7 @@ class PcmNormalizer:
 
     @property
     def next_sample(self) -> int:
-        return self._base_sample + self._out_k
+        return self._origin_sample + self._out_k
 
     def _emit_ready_py(self, max_k: int) -> bytes:
         k = self._out_k
@@ -517,7 +523,6 @@ class PcmNormalizer:
             else:
                 mono = _decode_to_mono_py(raw, self.channels, self.sample_format)
                 pcm = _pack_s16_le(mono)
-            self._in_frames += num_frames
             self._out_k += num_frames
             return AudioChunk(start_out, pcm)
 
@@ -527,20 +532,17 @@ class PcmNormalizer:
             view = memoryview(raw)
             for pos in range(0, len(view), step_bytes):
                 part = view[pos : pos + step_bytes]
-                sub_frames = len(part) // self._frame_bytes
                 if _np is not None and self._buf_np is not None:
                     mono_np = _decode_to_mono_np(
                         part, self.channels, self.sample_format
                     ).astype(_np.float64)
                     self._buf_np = _np.concatenate((self._buf_np, mono_np))
-                    self._in_frames += sub_frames
                     part_pcm = self._emit_ready_np(self._max_ready_k())
                 else:
                     mono_py = _decode_to_mono_py(
                         part, self.channels, self.sample_format
                     )
                     self._buf_py.extend(mono_py)
-                    self._in_frames += sub_frames
                     part_pcm = self._emit_ready_py(self._max_ready_k())
                 if part_pcm:
                     out_parts.extend(part_pcm)
@@ -551,13 +553,11 @@ class PcmNormalizer:
                 _np.float64
             )
             self._buf_np = _np.concatenate((self._buf_np, mono_np))
-            self._in_frames += num_frames
             max_k = self._max_ready_k()
             pcm = self._emit_ready_np(max_k)
         else:
             mono_py = _decode_to_mono_py(raw, self.channels, self.sample_format)
             self._buf_py.extend(mono_py)
-            self._in_frames += num_frames
             max_k = self._max_ready_k()
             pcm = self._emit_ready_py(max_k)
 
@@ -602,13 +602,7 @@ class PcmNormalizer:
                 num_frames -= overlap_frames
             elif rel_first > self._rel_frame:
                 chunks.extend(self.flush())
-                jumped_start = (
-                    self._origin_sample
-                    + (rel_first * TARGET_RATE + self.rate - 1) // self.rate
-                )
-                new_start = max(self.next_sample, jumped_start)
-                self._reset_segment(new_start)
-                self._rel_frame = rel_first
+                self._restart(rel_first)
 
             chunk = self._push_frames(raw_bytes)
             if chunk is not None:
@@ -637,9 +631,9 @@ class PcmNormalizer:
     def flush(self) -> list[AudioChunk]:
         if self._byte_carry:
             raise InvalidAudioError("Incomplete PCM frame at end of stream")
-        if self.rate == TARGET_RATE or self._in_frames == 0:
+        if self.rate == TARGET_RATE:
             return []
-        total_out = (self._in_frames * TARGET_RATE + self.rate - 1) // self.rate
+        total_out = self._output_at(self._rel_frame)
         start_out = self.next_sample
         pcm = b""
         if self._out_k < total_out:
@@ -651,7 +645,7 @@ class PcmNormalizer:
             else:
                 self._buf_py.extend([0] * self._half)
                 pcm = self._emit_ready_py(total_out)
-        self._reset_segment(self.next_sample)
+        self._restart(self._rel_frame)
         return [AudioChunk(start_out, pcm)] if pcm else []
 
 
@@ -1060,9 +1054,7 @@ class AudioReader:
 
         file_pos = self._data_offset + src_pos * frame_bytes
         norm = PcmNormalizer(self.rate, self.channels, self.sample_format)
-        norm._reset_segment(
-            0, leading_zeros=leading_zeros, buf_offset=first_index, start_k=start
-        )
+        norm._reset_buffer(start, buf_offset=first_index, leading_zeros=leading_zeros)
 
         out_buf = bytearray()
         remaining = self._source_frames - src_pos
