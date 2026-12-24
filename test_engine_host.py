@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from local_voice_runtime import EngineError, EngineHost, EngineInfo, Recognition, RecognitionRequest
-from local_voice_runtime.host import _ProcessWorker
+from local_voice_runtime.host import _ProcessWorker, _never
 
 WAIT = 20
 
@@ -426,6 +426,16 @@ class ProcessHostTests(HostCase):
                 time.sleep(0)
             host.withdraw(job)
             self.assertEqual(ask(host, start=n)[1].get(timeout=WAIT).text.split()[2], str(n))
+
+    def test_a_late_withdrawal_of_an_earlier_job_does_not_revive_a_later_one(self):
+        worker = _ProcessWorker(ScriptEngine, False)
+        self.addCleanup(worker.kill)
+        request = RecognitionRequest(b"c\0", 0, cancelled=_never)  # Runs until it is cancelled.
+        for message in ((2, request), 2, 1):  # They wait in the pipe while the engine loads, so the child reads them together.
+            worker._connection.send(message)
+        self.assertEqual(worker.load(), EngineInfo("script"))
+        self.assertTrue(worker._connection.poll(WAIT), "still running")
+        self.assertEqual(worker._connection.recv(), Recognition("cut"))
 
     def test_a_result_that_cannot_be_pickled_is_a_failure(self):
         host = self.process_host()

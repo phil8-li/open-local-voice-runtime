@@ -176,7 +176,7 @@ def _child(connection: Any, factory: EngineFactory, warmup: bool) -> None:
         nonlocal withdrawn
         try:
             while connection.poll():
-                withdrawn = connection.recv()
+                withdrawn = max(withdrawn, connection.recv())  # A late one for an earlier job changes nothing.
         except (EOFError, OSError):
             return True  # The parent is gone.
         return withdrawn == job

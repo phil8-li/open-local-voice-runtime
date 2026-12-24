@@ -649,6 +649,16 @@ def _whisper_language_code(language: str | None) -> str | None:
     return parts[0]
 
 
+def language_codes(language: str | None) -> set[str]:
+    """Every code that a spelling can mean: `en_US`, `EN` or `English`. A session uses it to accept what select_engine
+    accepted. Empty: the engine detects the language."""
+    if language is None or not language.strip():
+        return set()
+    full = language.strip().lower().replace("_", "-")
+    codes = {full, full.split("-")[0], _normalize_iso(language), _whisper_language_code(language)}
+    return {code for code in codes if code}
+
+
 def _budget_download_hint(
     candidates: tuple[str, ...],
     budget_mb: int,

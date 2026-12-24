@@ -18,14 +18,15 @@ from typing import Any
 from .contracts import (
     EngineError,
     EngineInfo,
+    MAX_PHRASE_CHARS,
+    MAX_PHRASES,
     MAX_UTTERANCE_SECONDS,
     Recognition,
     RecognitionRequest,
     SAMPLE_RATE,
+    check_phrases,
 )
 
-MAX_PHRASES = 64
-MAX_PHRASE_CHARS = 1024
 _MIN_AUDIO_SAMPLES = 160  # 10 ms (one STFT hop); shorter fragments carry no speech.
 _DEFAULT_MLX_CACHE_LIMIT_BYTES = 128 * 1024 * 1024
 
@@ -172,22 +173,9 @@ def _has_text_repetition(text: str) -> bool:
 
 
 def validate_phrases(phrases: tuple[str, ...] | list[str]) -> str | None:
-    """Validate phrase count and total length and format for the system prompt."""
-    if len(phrases) > MAX_PHRASES:
-        raise ValueError(f"At most {MAX_PHRASES} phrases are allowed")
-    cleaned: list[str] = []
-    raw_chars = 0
-    for phrase in phrases:
-        if not isinstance(phrase, str):
-            raise ValueError("Each phrase must be a string")
-        raw_chars += len(phrase)
-        item = phrase.strip()
-        if item:
-            cleaned.append(item)
-    joined = ", ".join(cleaned)
-    if raw_chars > MAX_PHRASE_CHARS or len(joined) > MAX_PHRASE_CHARS:
-        raise ValueError(f"Phrases exceed the {MAX_PHRASE_CHARS}-character limit")
-    return joined or None
+    """Check the phrases with the rule of a session, and join them for the system prompt."""
+    check_phrases(phrases)
+    return ", ".join(filter(None, (phrase.strip() for phrase in phrases))) or None
 
 
 def parse_qwen_output(

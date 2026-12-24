@@ -8,14 +8,16 @@ import json
 import random
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 
 from local_voice import InvalidAudioError
 from local_voice_runtime import (
-    Commit, End, EngineError, EngineHost, EngineInfo, LiveOptions, LiveSession, Partial, Problem,
-    Recognition, RecognitionRequest, StoredRecording, TimedWord, commit_from_wire, join_transcript, to_wire,
+    Commit, End, EngineError, EngineHost, EngineInfo, Journal, LiveOptions, LiveSession, Partial, Problem,
+    Recognition, RecognitionRequest, Spool, StoredRecording, TimedWord, WireEncoder, commit_from_wire, join_transcript,
+    to_wire,
 )
 from local_voice_runtime.live import _Ring
 
@@ -482,6 +484,58 @@ class RecoveryTests(SessionCase):
                 self.assertEqual((report.state, report.text), ("cancelled", "") if end == "cancel" else ("completed", "5"))
                 self.assertEqual(spool.parts, [])
 
+    def test_a_small_spool_counts_only_audio_without_a_commit(self):
+        """The open file kept 10 s of stored audio, so a spool of 5 s refused everything after 5 s."""
+        phrase = tone(12_000, (0, 5)) + silence(9000)
+        with tempfile.TemporaryDirectory() as folder, Spool(folder, "recording", max_seconds=5) as spool:
+            session, events = self.session(store=MemoryStore(), spool=spool)
+            for n in range(12):
+                self.assertTrue(session.feed(phrase, timeout=None))
+                until(lambda: session.stats()["confirmed_sample"] >= 21_000 * n)
+            report = session.finish()
+            self.assertEqual((report.state, report.confirmed_sample, len(events)), ("completed", 252_000, report.commits + 1))
+            self.assertEqual(list(spool.pending()), [])
+
+    def test_a_crash_between_a_commit_and_its_release_does_not_fill_the_spool_for_ever(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with Journal.open(folder, "r", fsync=False) as store, Spool(folder, "r", max_seconds=5) as spool:
+                spool.write(0, tone(80_000, (0, 5)))
+                store.append(Commit(0, 80_000, 0, "speech", text="5"))  # And here the process died.
+            with Journal.open(folder, "r", fsync=False) as store, Spool(folder, "r", max_seconds=5) as spool:
+                session, _ = self.session(recording_id="r", store=store, spool=spool)
+                self.assertTrue(session.feed(tone(4000, (0, 6))))
+                report = session.finish()
+        self.assertEqual((report.state, report.text, report.problem), ("completed", "5 6", None))
+
+    def test_a_spool_problem_does_not_hide_the_one_that_needs_resume(self):
+        store, spool = MemoryStore(), MemorySpool()
+        store.failures, session_events = 1, []
+        session, events = self.session(store=store, spool=spool, on_event=session_events.append)
+        session.feed(tone(4000, (0, 5)) + silence(9000))
+        until(lambda: events)
+        spool.failing = True
+        self.assertFalse(session.feed(tone(4000, (0, 6))))
+        until(lambda: len(events) == 2)  # The host still hears why its chunk was refused.
+        problem = session.finish(0.01).problem
+        self.assertEqual((problem, problem.retry_from_sample), (events[0], 0))
+        self.assertIn("resume()", problem.hint)
+        session.resume()
+        self.assertEqual((session.finish().state, session.finish().text), ("completed", "5"))
+
+    def test_a_spool_that_still_fails_after_resume_is_named_again(self):
+        store, spool = MemoryStore(), MemorySpool()
+        store.failures = 1
+        session, events = self.session(store=store, spool=spool)
+        session.feed(tone(4000, (0, 5)) + silence(9000))
+        until(lambda: events)
+        spool.failing = True
+        self.assertFalse(session.feed(tone(4000)))
+        until(lambda: len(events) == 2)
+        session.resume()
+        self.assertFalse(session.feed(tone(4000)))
+        until(lambda: sum(isinstance(event, Problem) for event in events) == 3)
+        self.assertEqual(session.stats()["problem"], "storage-failed")
+
     def test_a_spool_that_raises_leaves_the_session_usable(self):
         spool = MemorySpool()
         session, _ = self.session(spool=spool)
@@ -815,12 +869,15 @@ class EndTests(SessionCase):
             session, events = self.session(English, options=LiveOptions(**options))
             self.assertEqual(session.finish().state, "failed")
             self.assertEqual([(type(e), getattr(e, "recoverable", None)) for e in events], [(Problem, False), (End, None)])
-        for language in ("en-US", "en_US", "EN"):  # select_engine takes all of them.
+        for language in ("en-US", "en_US", "EN", "English", " "):  # select_engine takes all of them.
             session, _ = self.session(English, options=LiveOptions(language=language))
             self.assertEqual(session.finish().state, "completed")
         for bad in ({"phrases": ("a",) * 65}, {"phrases": ("a" * 1025,)}):
             with self.assertRaises(ValueError):
                 LiveSession(Markers, vad=SoundVad(), options=LiveOptions(**bad))
+        for bad in ({"phrases": "word"}, {"phrases": (5,)}, {"language": 5}, {"max_utterance_s": True}):
+            with self.assertRaises(ValueError):  # Before the model loads, and not once for each utterance.
+                LiveOptions(**bad)
         for bad in ("", "x" * 129, 5, "\ud800"):
             with self.assertRaises(ValueError):
                 LiveSession(Markers, vad=SoundVad(), recording_id=bad)
@@ -881,11 +938,36 @@ class ContractTests(unittest.TestCase):
             for key in ("startSample", "endSample", "segmentIndex"):
                 with self.assertRaises(ValueError):
                     commit_from_wire({**wire, key: -1})
+            for key, value in {
+                "text": 123, "revision": "bad", "forced": 1, "revised": None, "language": 5, "levelDbfs": float("nan"),
+                "reason": "", "words": [{"text": "a", "startSample": 1.5, "endSample": 2}],
+            }.items():
+                if key in wire or (commit.kind != "gap" and key in ("language", "levelDbfs", "words")):
+                    with self.assertRaises((ValueError, TypeError), msg=key):
+                        commit_from_wire({**wire, key: value})
         partial_event = to_wire(Partial(0, 10, 0, 1, "one", " two"), "r")
         self.assertEqual((partial_event["text"], partial_event["stableText"], partial_event["isFinal"]),
                          ("one two", "one", False))
         with self.assertRaises(ValueError):
             commit_from_wire(partial_event)
+
+    def test_the_encoder_adds_what_a_receiver_needs(self):
+        def kinds(lines):
+            return [line["type"] for line in lines]
+
+        encoder = WireEncoder("r")
+        self.assertEqual(encoder.input(0), [])
+        self.assertEqual(encoder.encode(Partial(0, 10, 0, 0, "", "one"))[0], {"type": "input", "recordingId": "r", "endSample": 10})
+        self.assertEqual(kinds(encoder.encode(Partial(0, 9, 0, 1, "", "one"))), ["transcript"])
+        self.assertEqual(kinds(encoder.encode(Problem("storage-failed", "OSError", True, 0, "wait"))), ["error"])
+        self.assertEqual(kinds(encoder.input(20)), ["input"])  # A receiver takes that in a pause too.
+        self.assertEqual(kinds(encoder.encode(Commit(0, 20, 0, "speech", 2, "one"))), ["resume", "transcript"])
+        self.assertEqual(kinds(encoder.encode(Commit(20, 30, 1, "gap", reason="sleep"))), ["input", "gap"])
+        self.assertEqual(kinds(encoder.encode(End("completed", 30, 2, 1))), ["end"])
+        encoder.encode(Problem("engine-failed", "ValueError", True, 0, "wait"))
+        self.assertEqual(kinds(encoder.encode(End("failed", 30, 2, 1))), ["end"])  # Nothing goes on here.
+        self.assertEqual(kinds(WireEncoder("r", continued=True).encode(Commit(0, 20, 0, "silence"))),
+                         ["resume", "input", "transcript"])
 
     def test_join_transcript(self):
         for parts, text in ((("我们", "明天"), "我们明天"), (("好", "ok", "好"), "好 ok 好"), (("a", "", "b"), "a b"),

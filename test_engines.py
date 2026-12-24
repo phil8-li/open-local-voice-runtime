@@ -20,6 +20,7 @@ from local_voice import SAMPLE_RATE, TimedWord
 from local_voice_runtime.contracts import (
     EngineError,
     EngineInfo,
+    LiveOptions,
     Recognition,
     RecognitionRequest,
 )
@@ -442,6 +443,10 @@ class QwenAdapterTests(unittest.TestCase):
 
     def test_phrases_limits(self) -> None:
         self.assertEqual(validate_phrases(("alpha", " beta ")), "alpha, beta")
+        # A session accepts these, so an engine must too: what it puts between them does not count.
+        for most in (("a" * 512, "b" * 512), ("c" * 16,) * 64):
+            LiveOptions(phrases=most)
+            self.assertEqual(validate_phrases(most), ", ".join(most))
         with self.assertRaises(ValueError):
             validate_phrases(tuple(f"p{i}" for i in range(65)))
         with self.assertRaises(ValueError):
@@ -902,6 +907,18 @@ class EngineSelectionTableTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "engine-unavailable")
         self.assertIn("not supported", ctx.exception.detail)
+
+    def test_a_session_accepts_each_spelling_that_selection_accepts(self) -> None:
+        """A name loaded a model of several GB, and then the session refused it."""
+        for language, codes in {
+            "English": {"en"}, "en_US": {"en"}, "Filipino": {"fil", "tl"}, "Mandarin": {"zh"}, "zh-CN": {"zh"},
+        }.items():
+            self.assertLessEqual(codes, eng_mod.language_codes(language), language)
+        self.assertEqual(eng_mod.language_codes(None) | eng_mod.language_codes(" "), set())
+        for name in (*eng_mod._WHISPER_NAME_TO_ISO, *eng_mod._NAME_TO_ISO, *eng_mod.WHISPER_LANGUAGES, *eng_mod.QWEN_LANGUAGES):
+            codes = eng_mod.language_codes(name)
+            self.assertIn(eng_mod._whisper_language_code(name), codes)
+            self.assertIn(eng_mod._normalize_iso(name), codes)
 
     def test_importable_without_unix_resource_module(self) -> None:
         code = (

@@ -41,8 +41,6 @@ from .contracts import (
 from .core import HINTS, Action, Emit, LiveCore, Release, Store, Submit, Withdraw, fits
 from .host import QUEUE_FULL, EngineHost, check_timeout
 
-MAX_PHRASES = 64
-MAX_PHRASE_CHARACTERS = 1024
 MAX_RUNS = 1024  # Separate pieces of audio, or gaps, that wait at one time.
 FRAMES_PER_TURN = 16  # The pump looks for results between two batches of frames.
 QUEUE_RETRY_S = 0.02
@@ -140,11 +138,6 @@ class LiveSession:
             raise ValueError(
                 f"Expected a recording_id of 1 to {VOICE_STREAM_MAX_RECORDING_ID_LENGTH} bytes of UTF-8"
             )
-        if (
-            len(options.phrases) > MAX_PHRASES
-            or sum(map(len, options.phrases)) > MAX_PHRASE_CHARACTERS
-        ):
-            raise ValueError(f"Use at most {MAX_PHRASES} phrases and {MAX_PHRASE_CHARACTERS} characters")
         self._stored = store.stored if store is not None else StoredRecording(recording_id)
         if self._stored.ended:
             raise ValueError("This recording has ended. Use a new recording_id")
@@ -190,6 +183,8 @@ class LiveSession:
         for start, pcm in kept:
             self._place(start, memoryview(pcm).cast("B"), None)
         del kept
+        # A crash between a commit and its release leaves audio that no later commit would remove.
+        self._forget(self._confirmed)
 
         self._core: LiveCore | None = None
         self._skip_next = False
@@ -337,6 +332,7 @@ class LiveSession:
             if self._over or not self._blocked:
                 return
             self._blocked, self._problem = False, None
+            self._spool_failed = False  # If the spool still fails, the host hears it again.
             self._post("resume", skip_utterance)
 
     def finish(self, timeout: float | None = None) -> LiveReport:
@@ -581,7 +577,7 @@ class LiveSession:
         if self._core is None:
             refused = self._refusal(value)
             if refused is not None:
-                hint = "Choose another engine, or a language code such as en or zh"
+                hint = "Choose another engine, or a language that it declares, such as en or zh"
                 self._emit(Problem("engine-unavailable", refused, False, self._confirmed, hint))
                 self._stop("failed", False)
                 return
@@ -596,12 +592,13 @@ class LiveSession:
         self._run(self._core.on_resume(skip))
 
     def _refusal(self, info: EngineInfo) -> str | None:
-        options = self._options
-        if options.phrases and not info.phrases:
+        if self._options.phrases and not info.phrases:
             return "The engine does not use phrases"
-        if options.language is not None and info.languages is not None:
-            code = options.language.strip().lower().replace("_", "-")  # As select_engine reads it.
-            if not {code, code.split("-")[0]} & {language.lower() for language in info.languages}:
+        if self._options.language is not None and info.languages is not None:
+            from .engines import language_codes
+
+            codes = language_codes(self._options.language)
+            if codes and not codes & {language.lower() for language in info.languages}:
                 return "The engine does not declare this language"
         return None
 
@@ -684,7 +681,8 @@ class LiveSession:
     def _emit(self, event: Event, blocked: bool = False) -> None:
         with self._lock:
             if isinstance(event, Problem):
-                self._problem, self._blocked = event, self._blocked or blocked
+                if blocked or not self._blocked:  # What blocks the session names the retry position and the way on.
+                    self._problem, self._blocked = event, blocked
                 self._asking = True
             elif isinstance(event, Partial):
                 self._counts["partials"] += 1
