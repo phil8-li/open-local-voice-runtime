@@ -1837,8 +1837,12 @@ test("a producer that goes on says so, after an error and in a new process", () 
   s.push(longSegment(0))
   s.push(fault)
   assert.equal(s.push(longSegment(1)).reason, "paused")
-  assert.deepEqual(s.push(end), { status: "ignored", reason: "paused" }) // Not accepted: nothing ended.
-  assert.equal(s.state().state, "recoverable")
+  const paused = s.state()
+  for (const endSample of [32000, 64000]) {
+    assert.deepEqual(s.push({ ...end, endSample }), { status: "ignored", reason: "paused" }) // Not accepted: nothing ended.
+    assert.deepEqual(s.state(), paused) // It had moved the end of the input, so the recording could not complete.
+  }
+  assert.equal(paused.state, "recoverable")
   assert.deepEqual(s.push(JSON.stringify(resume)), { status: "accepted", commits: [] })
   assert.deepEqual([s.state().state, s.state().error], ["recording", null])
   assert.equal(s.push(longSegment(1)).commits.length, 1)
@@ -2048,6 +2052,29 @@ test("0.1.0 never calls a recording with a gap complete", async (t) => {
     assert.notEqual(a.state().state, "completed")
   }
   assert.ok(completed > 50, String(completed))
+})
+
+test("an event that is not accepted changes nothing", () => {
+  const pick = lehmer(20261225)
+  const refused = {}
+  for (let run = 0; run < 2000; run++) {
+    const s = createLongAudioSession({ recordingId: "long", maxSegments: 1 + pick(3) })
+    for (const [method, event] of randomStream(pick, true)) {
+      const events = [event]
+      if (!pick(6)) events.push({ type: "end", recordingId: "long", state: "completed", endSample: pick(30) })
+      if (!pick(9)) events.push({ type: "resume", recordingId: pick(3) ? "long" : "other" })
+      for (const event of events) {
+        const before = s.state()
+        const { status, reason = status } = method === "push" ? s.push(event) : (s[method](), { status: "accepted" })
+        if (status === "accepted") continue
+        refused[reason] = (refused[reason] ?? 0) + 1
+        assert.deepEqual(s.state(), before, reason)
+      }
+    }
+  }
+  assert.deepEqual(Object.keys(refused).sort(),
+    ["backpressure", "invalid", "paused", "recording-mismatch", "stale-or-duplicate", "terminal"])
+  assert.ok(Object.values(refused).every((count) => count > 50), JSON.stringify(refused))
 })
 
 test("strict hosts written for 0.1.0 and 0.2.0 compile", () => {

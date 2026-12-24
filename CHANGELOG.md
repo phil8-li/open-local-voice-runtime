@@ -35,7 +35,7 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
 ### Changed
 
-- `dist/index.js` grew from 8,810 to 11,274 bytes with gzip.
+- `dist/index.js` grew from 8,810 to 11,273 bytes with gzip.
 - CI installs only packages whose hashes are in `requirements/ci.txt`, and never builds one from source. Its own wheel is installed by its hash too.
 
 ## 0.1.0

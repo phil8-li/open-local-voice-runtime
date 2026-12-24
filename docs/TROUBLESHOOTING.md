@@ -35,7 +35,7 @@ Reasons of a gap: `discontinuity` (`start_sample` jumped), `overrun` (a full buf
 | Reason of `ignored` | What happened | Fix |
 | --- | --- | --- |
 | `invalid` | Broken JSON or fields, or a transcript whose `endSample` is above the last `input` | In Python send the lines of `WireEncoder`, not of `to_wire` |
-| `paused` | An `error` came, and nobody said that it goes on | A producer sends `resume`. Without one, call `resume()` and send again from `retryFromSample` |
+| `paused` | An `error` came, and nobody said that it goes on | A producer sends `resume`. Without one, call `resume()` and send again from `retryFromSample`, with the `end` |
 | `stale-or-duplicate` | You have it already. Normal after a producer started again | None |
 
 `session.error` holds the exception when the state is `failed`: your callback, the detector or the store raised it. Open the store again in a new session.

@@ -935,11 +935,9 @@ export function createLongAudioSession({
       return { status: "accepted", commits: [] }
     }
     if (event.type === "end") {
+      if (event.state === "completed" && status !== "recording") return { status: "ignored", reason: "paused" }
       input = Math.max(input, event.endSample)
-      if (event.state === "completed") {
-        if (status !== "recording") return { status: "ignored", reason: "paused" }
-        complete(true)
-      }
+      if (event.state === "completed") complete(true)
       else if (event.state === "cancelled") cancel()
       else interrupt("producer-failed", "Replay the audio in a new recording", false)
       return { status: "accepted", commits: [] }

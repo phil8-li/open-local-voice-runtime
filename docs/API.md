@@ -408,7 +408,7 @@ console.log(session.finish().finalText) // check
 
 - `{type:"gap", recordingId, segmentIndex, startSample, endSample, reason}` stands for audio without a transcript. It arrives in `commits` with `text: ""`, `kind: "gap"` and `reason`, so code that reads `commit.text` still works.
 - `{type:"resume", recordingId}` says that the producer goes on with the first sample that has no final. It ends the pause after a recoverable `error`, and drops partial text of a producer that is gone.
-- `{type:"end", recordingId, state, endSample}` does the work of `finish()` or `cancel()`. In a pause, `completed` is `ignored` with the reason `paused`. The state `failed` ends with the error `producer-failed`. If `endSample` is above what arrived, the session stays `recoverable` and shows the missing tail.
+- `{type:"end", recordingId, state, endSample}` does the work of `finish()` or `cancel()`. In a pause, `completed` is `ignored` with the reason `paused` and changes nothing, so it must come again after the pause. The state `failed` ends with the error `producer-failed`. If `endSample` is above what arrived, the session stays `recoverable` and shows the missing tail.
 
 **A recording with gaps can be `completed`.** Check `gaps` too. The list keeps the first 1,000 gaps and joins those that touch with the same reason; `gapSamples` counts all of them.
 
