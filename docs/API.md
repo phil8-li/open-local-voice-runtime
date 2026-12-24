@@ -15,15 +15,21 @@ Every position is an absolute sample offset on one 16 kHz mono timeline. Ranges 
 ### `LiveSession`
 
 ```python
-from local_voice_runtime import Commit, LiveSession, open_audio, select_engine
+import sys
+from local_voice_runtime import Commit, LiveSession, Problem, open_audio, select_engine
 
 def on_event(event):
     if isinstance(event, Commit) and event.kind == "speech":
         print(event.text)
+    elif isinstance(event, Problem):
+        print(f"{event.code}: {event.hint}", file=sys.stderr)
 
 with open_audio("meeting.wav") as audio, LiveSession(select_engine(), on_event=on_event) as session:
     for pcm in audio.read():
         session.feed(pcm, timeout=None)     # A capture callback calls feed(pcm) without timeout.
+report = session.finish()                   # The same report again: the block has ended the session.
+if report.state != "completed" or report.gaps:
+    raise SystemExit(f"Not all of the audio has text: {report.state}, {report.gaps} gaps")
 ```
 
 `LiveSession(engine, *, vad=None, options=LiveOptions(), recording_id="recording", on_event=None, store=None, spool=None)`. `engine` is a factory from `select_engine`, your own factory, or an `EngineHost` that several sessions share. The constructor does not wait for the model: audio is accepted at once.
@@ -49,6 +55,7 @@ Rules for the end:
 
 - `finish()` can return `recoverable`, because a problem or the timeout stopped it. Call `resume()` and `finish()` again, or open the store in a new session.
 - After `with`, a clean exit has called `finish()`. After an exception inside the block, or a problem that nobody resolved, the recording stays open in the store, so a new session can continue it.
+- **The block does not raise when the engine or the store failed.** The `Problem` arrives in `on_event`, and `finish()` after the block returns the report with the state `failed`. Check it.
 - `cancel()` is the one call that drops accepted audio.
 
 `LiveReport` has `state` (`completed`, `cancelled`, `failed` or `recoverable`), `end_sample`, `confirmed_sample`, `commits`, `gaps`, `text` and `problem`. **A recording can be `completed` and have gaps.** Check `gaps` before you treat the text as whole.
@@ -70,8 +77,8 @@ A range is `start_sample` and `end_sample`. `Event` is the union of the four. `C
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `language` | `None` | A language code such as `en`, `en-US` or `zh`. `None`: the engine detects it |
-| `phrases` | `()` | Names and terms for engines that support them. At most 64 and 1,024 characters |
+| `language` | `None` | A language code such as `en`, `en-US` or `zh`, or an English name such as `Mandarin`. `select_engine` and the session accept the same spellings. `None`: the engine detects it |
+| `phrases` | `()` | A tuple of names and terms for engines that support them. At most 64, with 1,024 characters together |
 | `partials` | `True` | `False` saves engine time when nobody watches |
 | `endpoint_ms` | `500` | Silence that ends an utterance. It ends earlier when speech and pause together reach `max_buffered_s` minus 2.5 s |
 | `speculate_ms` | `160` | Silence before the final decode starts, below `endpoint_ms`. `0` waits for the endpoint |
@@ -160,17 +167,22 @@ with Journal.open("recordings", "note-42") as journal, Spool("recordings", "note
          LiveSession(select_engine(), recording_id="note-42", store=journal, spool=spool) as session:
         for pcm in audio.read(start_sample=session.next_sample):
             session.feed(pcm, timeout=None)
+    report = session.finish()                                # What the block ended with.
+    if report.state != "completed":                          # The recording stays open: run this again.
+        raise SystemExit(f"{report.state}: {report.problem.hint if report.problem else session.error}")
 ```
 
 A commit reaches your callback only after the journal stored it. After a crash, open the same folder and recording ID: the session continues after the last commit. The spool also keeps the audio that had no commit yet. A recording that ended cannot continue: use a new recording ID.
+
+**A live source must say where it goes on.** After a restart `next_sample` is the end of what was kept. A file is read again from there, as above. A recorder went on while nothing listened, so pass its own position, `feed(pcm, start_sample=position)`: the audio in between becomes a gap named `discontinuity`. Without it the new audio follows directly on the old one. Then the loss is not named, and all later times are too early.
 
 | Name | What it does |
 | --- | --- |
 | `Journal.open(directory, recording_id, *, fsync=True)` | Opens or creates the file and takes its lock. Raises `JournalError` with `code` and `offset` |
 | `journal.stored` | A `StoredRecording`: `recording_id`, `confirmed_sample`, `next_index`, `ended`, `dropped_bytes` |
 | `journal.commits()`, `path`, `append`, `finish`, `close` | The stored commits, the file, and what a session calls |
-| `Spool(directory, recording_id, *, max_seconds=600)` | Audio without a commit, at most `max_seconds`. `directory`, `write`, `pending`, `discard_before`, `close` |
-| `local_voice_runtime.journal.purge(directory, *, older_than_s)` | Deletes older recordings that no process has open, and returns their paths. Nothing else deletes a journal |
+| `Spool(directory, recording_id, *, max_seconds=600)` | Audio without a commit, at most `max_seconds`. The disk holds up to 10 s more, because a file goes only when all of it has a commit. Make it at least as long as `max_buffered_s`: one long utterance or silence can fill a shorter one, and then nothing frees it. `directory`, `write`, `pending`, `discard_before`, `close` |
+| `local_voice_runtime.journal.purge(directory, *, older_than_s)` | Deletes older recordings that no process has open, and returns their paths. A recording that is in use stays, also when the system refuses to delete it. Nothing else deletes a journal |
 
 **The journal holds transcript text. The spool holds speech.** Both are off unless you pass them. Files are readable by the current user only (mode 0600), and they are not encrypted.
 
@@ -182,21 +194,47 @@ To store commits elsewhere, implement `CommitStore` (`stored`, `append`, `commit
 | --- | --- |
 | `join_transcript(parts)` | Joins finals: no space between two Chinese or Japanese characters, one space at every other border |
 | `is_cjk(char)` | True for characters of scripts without spaces between words |
-| `to_wire(event, recording_id)` | An event as a dictionary in the [wire format](#wire-format) |
+| `WireEncoder(recording_id, *, continued=False)` | Makes the [lines](#wire-format) that a receiver needs. `encode(event)` returns a list of dictionaries: the event, and before it an `input` or `resume` line when the receiver needs one. `input(end_sample)` reports audio that has no text yet |
+| `to_wire(event, recording_id)` | One event as a dictionary, for a log. **A receiver refuses the transcripts of `to_wire` alone**, because it never heard of their audio: use `WireEncoder` |
 | `commit_from_wire(raw)` | The reverse for a commit. Raises `KeyError`, `TypeError` or `ValueError` when it is malformed |
 | `SAMPLE_RATE`, `MAX_REASON_BYTES`, `SampleRange`, `TimedWord` | 16,000, 128, and the types that both Python modules share |
+
+Send the events of a session to a TypeScript receiver, or to any program that reads lines:
+
+```python
+from local_voice_runtime import Commit, WireEncoder
+
+encoder = WireEncoder("note-42")                                              # One for each recording.
+lines = encoder.encode(Commit(0, 16000, 0, "speech", text="hello"))           # In on_event: encoder.encode(event).
+print([line["type"] for line in lines])                                       # ['input', 'transcript']
+```
+
+Write each dictionary as one line of JSON.
+
+A new process that continues a recording for the same receiver makes `WireEncoder(recording_id, continued=True)` and encodes `journal.commits()` first. The receiver drops what it has.
 
 ### Command `local-voice-live`
 
 ```text
 local-voice-live doctor [--json]
-local-voice-live transcribe FILE [--format text|json|srt|vtt] [--repair] [--on-engine-error stop|gap]
-local-voice-live stream [--rate 16000] [--channels 1] [--sample-format s16|s24|s32|f32]
+local-voice-live transcribe FILE [--format text|json|srt|vtt] [--repair]
+local-voice-live stream [--rate 16000] [--channels 1] [--sample-format s16|s24|s32|f32] [--spool] [--start-sample N]
 ```
 
-`transcribe` and `stream` also take `--engine`, `--model`, `--language`, `--phrase` (repeat it), `--memory-mb N` (the largest model to load; default a quarter of the memory), `--journal DIR` and `--recording-id ID`. `python -m local_voice_runtime` is the same command.
+`transcribe` and `stream` also take `--engine`, `--model`, `--language`, `--phrase` (repeat it), `--memory-mb N` (the largest model to load; default a quarter of the memory), `--on-engine-error stop|gap`, `--journal DIR` and `--recording-id ID`. `python -m local_voice_runtime` is the same command.
+
+With `--on-engine-error gap`, an utterance that the engine cannot decode becomes a named gap and the text goes on. By default `transcribe` stops there, and `stream` stops when its buffer is full, at most a minute later.
 
 `stream` reads PCM from standard input, runs the engine in its own process and writes one [event](#wire-format) for each line. With a journal it first writes the stored commits. Messages go to standard error and never hold transcript text. `transcribe` names each gap there.
+
+To start `stream` again after a crash without a hidden loss:
+
+| Option | What it does |
+| --- | --- |
+| `--spool` | Keeps the audio without final text in the folder of `--journal`, and decodes it in the next run. **It stores speech** |
+| `--start-sample N` | Where the first sample of the input sits in the recording, in 16 kHz samples. A recorder that went on passes its own position, and the audio that nobody got becomes a gap. An earlier position repeats nothing |
+
+Without `--start-sample` the input follows directly on what was kept. The highest `endSample` that the new run writes before it reads is that position. If the recorder waited there, nothing is missing. **If it went on, the loss leaves no gap.**
 
 | Exit code | Meaning |
 | --- | --- |
@@ -214,6 +252,7 @@ One JSON object for each line. `createLongAudioSession` reads all of them.
 | Type | Fields after `type` and `recordingId` |
 | --- | --- |
 | `input` | `endSample`: audio received so far. It comes before the events of that audio |
+| `resume` | None. The producer goes on: after an `error`, and as the first line of a run with a journal. A receiver drops its partial text, and takes finals again |
 | `transcript` | `segmentIndex`, `revision`, `startSample`, `endSample`, `text`, `isFinal`. Partial: `stableText`. Final: `kind`, `forced`, `revised`, and `levelDbfs` and `words` when known. Both: `language` when known |
 | `gap` | `segmentIndex`, `startSample`, `endSample`, `reason` |
 | `error` | `reason` (a [code](TROUBLESHOOTING.md#error-codes)), `detail`, `recoverable`, `retryFromSample`, `retryHint` |
@@ -359,14 +398,17 @@ console.log(session.finish().finalText) // check
 - `push(raw)` takes a `LongAudioEvent` or its JSON. It returns a `LongAudioPushResult`: `accepted` with ordered `commits`, `ignored` with a `reason`, or `backpressure`.
 - An index is a number from 0, without holes, and each index owns one range. Silence needs an empty final. A final that comes too early waits for the ones before it, at most `maxSegments` of them; above that `push` says `backpressure`, so send it again later.
 - `state()` returns a `LongAudioProgress`: `state`, `inputRange`, `confirmedRange`, `pendingTail`, `gaps`, `gapSamples`, `error`, `segmentIndex`, `elapsedMs`, `retryFromSample`, `partialText`, `stableText`, `finalText`. `stableText` is the start of `partialText` that later partials keep.
-- `finish()` completes only when every sample has a final or a gap. `resume()` continues after a recoverable `error`: send again from `retryFromSample`. `cancel()` ends it.
+- `finish()` completes only when every sample has a final or a gap. `resume()` continues after a recoverable `error`: send again from `retryFromSample`. A `resume` event of the producer does the same, so a host of `local-voice-live` or `WireEncoder` calls nothing. `cancel()` ends it.
+- One session can read several runs of a producer, for example of `local-voice-live stream --journal` that was killed and started again. It refuses what it has with `stale-or-duplicate`, and that is no error. After an `end`, make a new session.
+- The reason `invalid` also stands for a transcript whose `endSample` is above the last `input`: report the audio first.
 - `finalText` grows with the recording. With `collectText: false` it stays empty: store `commits` yourself.
-- Types: `LongAudioSessionOptions`, `LongAudioSegment`, `LongAudioGapEvent`, `LongAudioEndEvent`, `LongAudioRange`, `LongAudioWord`, `LongAudioGap`, `LongAudioError`.
+- Types: `LongAudioSessionOptions`, `LongAudioSegment`, `LongAudioGapEvent`, `LongAudioResumeEvent`, `LongAudioEndEvent`, `LongAudioRange`, `LongAudioWord`, `LongAudioGap`, `LongAudioError`.
 
 ### Gaps, end and optional fields
 
 - `{type:"gap", recordingId, segmentIndex, startSample, endSample, reason}` stands for audio without a transcript. It arrives in `commits` with `text: ""`, `kind: "gap"` and `reason`, so code that reads `commit.text` still works.
-- `{type:"end", recordingId, state, endSample}` does the work of `finish()` or `cancel()`. The state `failed` ends with the error `producer-failed`. If `endSample` is above what arrived, the session stays `recoverable` and shows the missing tail.
+- `{type:"resume", recordingId}` says that the producer goes on with the first sample that has no final. It ends the pause after a recoverable `error`, and drops partial text of a producer that is gone.
+- `{type:"end", recordingId, state, endSample}` does the work of `finish()` or `cancel()`. In a pause, `completed` is `ignored` with the reason `paused`. The state `failed` ends with the error `producer-failed`. If `endSample` is above what arrived, the session stays `recoverable` and shows the missing tail.
 
 **A recording with gaps can be `completed`.** Check `gaps` too. The list keeps the first 1,000 gaps and joins those that touch with the same reason; `gapSamples` counts all of them.
 

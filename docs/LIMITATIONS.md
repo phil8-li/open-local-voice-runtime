@@ -7,6 +7,7 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 - **Real microphones.** No automated test records audio. Device changes, Bluetooth, sleep, background tabs and permission changes need the [device protocol](DEVICE_PROTOCOL.md). No result has been recorded yet.
 - **4 and 8 hours at real speed.** Accelerated runs prove the bookkeeping, not eight hours of a real device. The longest run at real speed is 62 minutes.
 - **Energy use, power loss, and a Mac with 8 GB.** Not measured.
+- **Names, dates, acronyms, code words, fast speech, and several speakers.** No recording set here is labeled for them, so nobody knows the error rate of these alone. Real background noise, such as a street or a café, was not tried either: the [noise values](PERFORMANCE.md#noise-and-quiet-speech) are for added white noise.
 - **Windows and Linux with an engine.** CI runs tests there, with no engine except PocketSphinx on Linux. [Compatibility](COMPATIBILITY.md) has the matrix.
 
 ## Audio
@@ -15,7 +16,7 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 - One utterance is at most 30 s, by default 20 s. A longer one is cut at its quietest point, which can still fall inside a word. `forced` marks the cut.
 - Overlapping speakers become one text. There are no speaker names, no noise removal and no punctuation repair.
 - Without `onnxruntime` the detector works on loudness only. Fans, music and keyboards can fool it.
-- **A source that sends no `start_sample` cannot learn that its capture lost audio.** The session puts the next chunk right after the last one.
+- **A source that sends no `start_sample` cannot learn that its capture lost audio.** The session puts the next chunk right after the last one. This includes a restart: see [storage](#storage).
 
 ## Text
 
@@ -28,9 +29,9 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 
 - A journal survives the end of the process. After a power loss, the last commits can be missing if the drive did not write its own cache.
 - Journals and spools are not encrypted, and nothing deletes them by itself.
-- Without a spool, a crash loses the audio after the last commit. At most this is the utterance in progress and what waits in the buffer.
+- **Without a spool, a crash loses the audio after the last commit, and what a recorder sent while nothing ran is lost with any option.** The next run cannot know how much that was. Tell it with `start_sample`, or `--start-sample` for `stream`: the loss then becomes a gap. If you do not, the recording can end as `completed` with 0 gaps, and all later times are too early.
 - One process writes a recording at a time.
-- Bounds: 1 MiB for one journal line; 10 minutes of audio in a spool by default. A full spool refuses audio with `storage-failed`.
+- Bounds: 1 MiB for one journal line; 10 minutes of audio in a spool by default. A full spool refuses audio with `storage-failed`. One long utterance or silence can fill a spool that is shorter than `max_buffered_s`, and then nothing frees it.
 
 ## Engine host
 

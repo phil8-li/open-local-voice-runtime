@@ -20,7 +20,7 @@ Nothing to convert: 0.1 stored no data. All its exports, flags and events still 
 | `probeVoiceProviderCapabilities` with `hotwords: true` or `timestamps: true` for `pocketsphinx`, `pocketsphinx-en-us` or `pocketsphinx_en_us` | Accepted | `unavailable`. Give your own adapter another name |
 | Error rates of accented words in `bench_wer_cer.py` | Accents dropped or split | Whole words. `tokenizer_version` is 2 |
 
-In TypeScript, `LongAudioEvent` has two more members, `gap` and `end`: an exhaustive `switch` needs two more cases. A recording can now be `completed` with gaps, but only when the producer sends `gap` events. Check `state().gaps`.
+In TypeScript, `LongAudioEvent` has three more members, `gap`, `resume` and `end`: an exhaustive `switch` needs three more cases. A recording can now be `completed` with gaps, but only when the producer sends `gap` events. Check `state().gaps`.
 
 `confirmedText` still puts one space between segments. Pass `join: "script"` for Chinese and Japanese.
 

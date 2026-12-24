@@ -9,7 +9,7 @@ The code is in `Problem.code`, in `EngineError.code` and `JournalError.code`, in
 | Code | What happened | What the host does |
 | --- | --- | --- |
 | `engine-unavailable` | No engine could start, the engine process died 4 times in 10 minutes, or the engine cannot do what the options ask | Run `doctor`, install what it names, then `resume()` or run the command again. When `recoverable` is false, change `language` or `phrases` and start a new session |
-| `engine-failed` | The engine failed twice on one utterance. `detail` has the type of the error, `output-limit` for text that repeats, or `process-died` | `resume()` to try again, or `resume(skip_utterance=True)` to record a gap and go on |
+| `engine-failed` | The engine failed twice on one utterance. `detail` has the type of the error, `output-limit` for text that repeats, or `process-died` | `resume()` to try again, or `resume(skip_utterance=True)` to record a gap and go on. For the command: `--on-engine-error gap` |
 | `engine-timeout` | One request took longer than the limit, 30 s by default | The same. If it repeats, use a smaller model or a higher `timeout_s` |
 | `engine-stalled` | A request that timed out still runs, so no new one can start | Wait and `resume()`. Use `EngineHost(..., isolation="process")` so that a hung call can be stopped |
 | `storage-failed` | The journal or the spool could not write, or the spool is full | Free disk space, then `resume()`. For the spool, feed again from `next_sample` |
@@ -30,6 +30,14 @@ The TypeScript session has three reasons of its own:
 
 Reasons of a gap: `discontinuity` (`start_sample` jumped), `overrun` (a full buffer with `overflow="gap"`), `engine-failed` (you skipped the utterance), and every reason that your host gave to `skip`.
 
+`push` can also refuse a single event:
+
+| Reason of `ignored` | What happened | Fix |
+| --- | --- | --- |
+| `invalid` | Broken JSON or fields, or a transcript whose `endSample` is above the last `input` | In Python send the lines of `WireEncoder`, not of `to_wire` |
+| `paused` | An `error` came, and nobody said that it goes on | A producer sends `resume`. Without one, call `resume()` and send again from `retryFromSample` |
+| `stale-or-duplicate` | You have it already. Normal after a producer started again | None |
+
 `session.error` holds the exception when the state is `failed`: your callback, the detector or the store raised it. Open the store again in a new session.
 
 ## Symptoms
@@ -47,6 +55,7 @@ Reasons of a gap: `discontinuity` (`start_sample` jumped), `overrun` (a full buf
 | Gaps with reason `overrun` | The same, with `overflow="gap"` | The same |
 | Gaps with reason `discontinuity` | The source skipped samples | Check the capture callback. In a browser, other work may block the page |
 | Partials change a lot | Normal for text after the stable part | Show `pending` in a lighter style, and insert commits only |
+| After a restart all times are too early, and no gap | The recorder went on while nothing listened, and the new run did not know | Pass `start_sample`, or `--start-sample` to `stream`. `--spool` keeps the audio that had arrived |
 | The final differs from the partial | `revised` is true: the engine had more context | Insert commits only |
 | Fan or music is taken for speech | The energy detector is in use | Install an extra with the neural detector. `doctor` names the detector |
 | A cut in the middle of a sentence | A pause longer than `endpoint_ms`, or 20 s without a pause | Raise `endpoint_ms`. `forced` marks a cut at the length limit |

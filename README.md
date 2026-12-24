@@ -1,13 +1,13 @@
 # Open Local Voice Runtime
 
-Live and long speech-to-text on engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, and an exact record of every audio sample, even after a crash.
+Live and long speech-to-text on engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, and an exact record of every audio sample that reached it. With a journal and a spool, that record survives a crash.
 
 [![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [Live site](https://phil8-li.github.io/open-local-voice-runtime/) · [Setup runbook](https://phil8-li.github.io/open-local-voice-runtime/setup.md) · [Compare](https://phil8-li.github.io/open-local-voice-runtime/compare/) · [llms.txt](https://phil8-li.github.io/open-local-voice-runtime/llms.txt) · [MIT License](LICENSE)
 
 For developers who build dictation, notes or captions and want the speech to stay on the device.
 
 - **Live text from any engine.** The engine only transcribes finished clips. The runtime adds partials, pauses, retries and cancellation.
-- **No silent loss.** Each sample is in a commit, in a named gap, or still buffered. A journal survives `kill -9`.
+- **No silent loss.** Each sample that you feed is in a commit, in a named gap, or still buffered. After `kill -9` a journal keeps the text and a spool keeps the audio without text. What was lost while nothing ran becomes a gap when you [say where the audio goes on](docs/API.md#crash-safety).
 - **Local.** No network calls, no telemetry, no transcript logs. It never downloads a model by itself.
 - **Small.** The Python core needs only the standard library. The TypeScript package has no dependencies.
 
@@ -57,18 +57,26 @@ You need Python 3.10 or later. 3.11 or 3.13 installs fastest, because PocketSphi
 ## Use it in Python
 
 ```python
-from local_voice_runtime import Commit, LiveSession, Partial, open_audio, select_engine
+import sys
+from local_voice_runtime import Commit, LiveSession, Partial, Problem, open_audio, select_engine
 
 def on_event(event):
     if isinstance(event, Partial):
         print("...", event.stable + event.pending)     # Preview only.
     elif isinstance(event, Commit) and event.kind == "speech":
         print(event.text)                              # Final. It never changes.
+    elif isinstance(event, Problem):
+        print(f"{event.code}: {event.hint}", file=sys.stderr)
 
 with open_audio("meeting.wav") as audio, LiveSession(select_engine(), on_event=on_event) as session:
     for pcm in audio.read():
         session.feed(pcm, timeout=None)
+report = session.finish()                              # The block has ended the session. This reads the result.
+if report.state != "completed" or report.gaps:
+    raise SystemExit(f"Not all of the audio has text: {report.state}, {report.gaps} gaps")
 ```
+
+**Check the result.** An engine that fails does not raise out of the block: it arrives as a `Problem`, and the state is then not `completed`.
 
 A file arrives faster than speech, so here you see mostly finals. From a microphone, call `session.feed(pcm, start_sample=position)` for each block. It returns at once, and it returns `False` when the buffer is full. `position` lets the session name audio that the capture lost.
 
@@ -124,7 +132,7 @@ console.log(session.state().state) // completed
 - An utterance is cut after 20 s, or 30 s at most. A recording has no length limit.
 - The buffer holds 60 s of audio by default, and 10 minutes at most.
 - On human speech, Qwen3-ASR 0.6B had 2.8% word errors in English and 3.2% character errors in Mandarin. Names, numbers and amounts need a check by a person.
-- On a busy Mac, 95% of the final texts came within 1.34 s after the speech. The target of 0.8 s is not reached yet.
+- On a very busy Mac the final text came 0.8 to 3.4 s after the end of the speech in the middle case, and up to 10.7 s for the slowest 5%. The target of 0.8 s for 95% is not reached. [All values](docs/PERFORMANCE.md#delay-of-live-text).
 - **Not verified:** real microphones, Bluetooth changes, sleep, and engines on Windows and Linux.
 
 More: [limitations](docs/LIMITATIONS.md), [performance](docs/PERFORMANCE.md), [compatibility](docs/COMPATIBILITY.md).

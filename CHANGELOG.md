@@ -10,9 +10,10 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 - A crash-safe journal and an optional audio spool. Both are off by default.
 - Engines for Mandarin, English and mixed speech: Qwen3-ASR on Apple silicon, faster-whisper on any processor. Neural speech detection, with a fallback that needs no package.
 - `PcmNormalizer` and `open_audio`: any rate from 8 to 192 kHz, 16-bit, 24-bit, 32-bit and float samples, RF64 and BW64, and repair of unfinished files.
-- The command `local-voice-live` with `doctor`, `transcribe` and `stream`. The first Ctrl+C completes the text, and the second one stops at once. `--memory-mb` sets the largest model. Language codes work in each spelling: `en-US`, `en_US`, `EN`.
+- The command `local-voice-live` with `doctor`, `transcribe` and `stream`. The first Ctrl+C completes the text, and the second one stops at once. `--memory-mb` sets the largest model. `--on-engine-error gap` names an utterance that cannot be decoded and goes on. `stream --spool` keeps the audio without final text for the next run, and `--start-sample` names the audio that no run received. Languages work in each spelling: `en-US`, `en_US`, `EN`, `English`.
+- `WireEncoder`, which makes the lines for a receiver from the events of a session.
 - `LongAudioSession.feed(start_sample=)` and `finish(end_sample=)`, for sources that count samples, and `LongAudioProgress.trailing_bytes`.
-- TypeScript: `gap` and `end` events, `gapSamples`, `stableText`, `joinTranscript`, and optional segment fields in `createLongAudioSession`.
+- TypeScript: `gap`, `resume` and `end` events, `gapSamples`, `stableText`, `joinTranscript`, and optional segment fields in `createLongAudioSession`.
 - TypeScript: `@phil8-li/open-local-voice-runtime/pcm`, which gives the same samples as the Python converter.
 - `onOverflow` and `join` for `createHeadlessTranscriptConsumer`, `replayVoiceStreamEvents` and `replay_voice_stream_events`. Their results have `droppedSegments` when finals were refused: the text is then incomplete.
 - `bench_live.py`, `bench_runtime.py` and `bench_web.mjs`, and the commands `npm run test:smoke`, `test:regression`, `test:integration`, `test:compatibility`, `test:performance`, `test:stress` and `test:soak`.
@@ -34,8 +35,8 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
 ### Changed
 
-- `dist/index.js` grew from 8,810 to 11,151 bytes with gzip.
-- CI installs only packages whose hashes are in `requirements/ci.txt`, and never builds one from source.
+- `dist/index.js` grew from 8,810 to 11,269 bytes with gzip.
+- CI installs only packages whose hashes are in `requirements/ci.txt`, and never builds one from source. Its own wheel is installed by its hash too.
 
 ## 0.1.0
 

@@ -11,7 +11,7 @@
 | TypeScript | Strict, with `exactOptionalPropertyTypes` | 5.9.3 | 5.9.3 |
 | macOS | 15 and later | 27.2, Apple silicon | macOS 15, Python 3.12, without packages |
 | Linux | Yes | Not tested | Ubuntu |
-| Windows | Audio, journal and state machine | Not tested | Those three test files, Python 3.12 |
+| Windows | Audio, journal and state machine | Not tested | Those three test files, Python 3.12: file locks, torn writes, the spool and `purge` run on real Windows files. Sessions, engines and the command do not run there |
 | Browsers | Current versions with ES modules. Capture needs `AudioWorklet` and a secure page | Headless Chromium, with synthetic audio | None |
 
 Not tested: Intel Macs, Firefox, Safari, mobile browsers, Electron, and any real microphone.
@@ -42,6 +42,7 @@ In all 0.x releases:
 | --- | --- | --- |
 | 0.1.0 | 0.2.0 | Works. No gaps or end events arrive, so call `finish()` |
 | 0.2.0, no gaps | 0.1.0 | Works. `end` is ignored, so call `finish()` |
+| 0.2.0 that went on after an `error`, or was started again | 0.1.0 | The `resume` line is ignored, and the recording ends as `recoverable`. The host calls `resume()` before the new lines, or makes a new session |
 | 0.2.0 with gaps | 0.1.0 | The gap is ignored, and the recording ends as `recoverable`. It is never reported as complete |
 
 `npm run test:compatibility` compares 5,000 random event streams with the 0.1.0 build, and `npm test` compiles strict hosts written for 0.1.0 and 0.2.0.

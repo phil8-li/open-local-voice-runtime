@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+from array import array
 import ast
 import contextlib
+import functools
 import io
+import os
 from pathlib import Path
 import re
+import tempfile
 import typing
 import unittest
+from unittest.mock import patch
+import wave
 
 import local_voice
 import local_voice_runtime
-from local_voice_runtime import contracts
+from local_voice_runtime import EnergyVad, EngineInfo, Recognition, contracts
 from local_voice_runtime.__main__ import _build_parser
 
 ROOT = Path(__file__).resolve().parent
@@ -86,7 +92,50 @@ class DocumentTests(unittest.TestCase):
             expected = re.findall(r"^\s*print\(.*\)\s+# (.+)$", sample, re.M)
             self.assertEqual(printed.getvalue().split("\n")[:-1], expected)
             ran += 1
-        self.assertEqual(ran, 3)
+        self.assertEqual(ran, 4)
+
+    def test_the_python_samples_with_an_engine_say_when_text_is_missing(self) -> None:
+        """They printed one text of three and ended with exit code 0, because nobody looked at the result."""
+        class Engine:
+            info = EngineInfo("sample")
+            fails = False
+
+            def run(self, request):
+                if self.fails and 24_000 < request.start_sample < 40_000:
+                    raise RuntimeError
+                return Recognition("heard" if any(request.pcm) else "")
+
+            def close(self):
+                pass
+
+        speech, pause = array("h", [8000, -8000] * 8000).tobytes(), bytes(32_000)
+        samples = [sample for page in ("README.md", "docs/API.md")
+                   for sample in re.findall(r"^```python\n(.*?)^```", read(page), re.M | re.S)
+                   if "LiveSession(select_engine()" in sample]
+        self.assertEqual(len(samples), 3)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        for sample in samples:
+            for fails in (False, True):
+                with self.subTest(sample=sample[:80], fails=fails), tempfile.TemporaryDirectory() as folder:
+                    os.chdir(folder)
+                    with wave.open("meeting.wav", "wb") as audio:
+                        audio.setparams((1, 2, 16_000, 0, "NONE", ""))
+                        audio.writeframes((speech + pause) * 3)
+                    out, err = io.StringIO(), io.StringIO()
+                    engine = type("Engine", (Engine,), {"fails": fails})
+                    with patch.object(local_voice_runtime, "select_engine", lambda: engine, create=True), \
+                            patch("local_voice_runtime.vad.select_vad", EnergyVad), \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        run = functools.partial(exec, compile(sample, "sample", "exec"), {"__name__": "sample"})
+                        if fails:
+                            with self.assertRaises(SystemExit) as stopped:
+                                run()
+                            self.assertIn("failed", str(stopped.exception))
+                        else:
+                            run()
+                            self.assertEqual(err.getvalue(), "")
+                    os.chdir(here)
 
 
 if __name__ == "__main__":

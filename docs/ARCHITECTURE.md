@@ -61,9 +61,9 @@ A change that breaks one of these is a bug, whatever else it improves.
 1. Commits tile the timeline from sample 0, in index order, without a hole or an overlap.
 2. A commit reaches the host only after the store has it. After a crash between the two, the journal replays it.
 3. Each index is committed once. A late result for a job that is not current changes nothing except a counter.
-4. Every accepted sample is committed, a named gap, or still buffered. `completed` means that nothing is left.
+4. Every sample that `feed` accepted is committed, a named gap, or still buffered. `completed` means that nothing is left. Over the end of a process this holds with a spool, or when the host says with `start_sample` where the new audio belongs. A session cannot know of audio that it was never told about.
 5. Stable text only grows inside an utterance. A final that differs sets `revised`.
-6. `revision` grows with each event of an utterance, and the commit has the highest.
+6. `revision` grows with each event of an utterance, and the commit has the highest. It starts at 0 again in a new process, which says so with a `resume` line.
 7. `End` comes once and last. No event follows after `cancel()` returned.
 8. Audio leaves memory and the spool only after its commit is stored. `cancel()` is the exception: the host asks to drop it.
 9. The ring, queues, jobs and retries have fixed limits. Only the text grows with the recording.
@@ -78,6 +78,7 @@ A change that breaks one of these is a bug, whatever else it improves.
 | Cut a long utterance at its quietest frame, with no overlap | Overlap and compare text | A repeated phrase is always real speech, and is never removed |
 | Stable text is what two partials agree on, minus two units | A longer hold | Fewer stable words change, and little text waits |
 | A journal of JSON lines with a checksum | A database | One append for each commit, readable by any tool and by TypeScript |
+| A `resume` line when a producer goes on, after an error or in a new process | Revisions that start above a clock | One rule for both cases. A clock can step back, and then a receiver would refuse the text again |
 | Integer filter with shared test vectors | Floating point | The same samples in Python and JavaScript on every machine |
 | `LiveSession` in a new package | A larger `local_voice.py` | People copy that file alone |
 
@@ -91,7 +92,7 @@ When it opens a journal, the runtime checks every line. A bad last line is a tor
 
 `local_voice.py` and `src/index.ts` do not know each other. They share the JSON events and two rules: the join rule and the replacement of broken characters. `examples/replay_parity.py` runs one stream through both and compares the results.
 
-`src/pcm.ts` gives the same samples as `PcmNormalizer` in Python: one integer filter, and the vectors in `fixtures/resample-vectors.json` for both.
+`src/pcm.ts` gives the same samples as `PcmNormalizer` in Python: one integer filter, and the vectors in `fixtures/resample-vectors.json` for both. Both count output samples from the first input frame of the stream, also after a jump or a flush, so many small losses never add up to a shift. A test sends the same random captures with holes through both.
 
 ### Two kinds of session in TypeScript
 

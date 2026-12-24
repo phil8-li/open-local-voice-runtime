@@ -81,7 +81,7 @@ python3 bench_runtime.py --only soak --minutes 60
 | --- | --- | --- | --- |
 | Commit 28,800 finals, 8 hours of one-second segments, processor time | 13.4 ms | 14.5 ms: 3% to 9% more in five runs | 10% more at most |
 | Convert one second of 48 kHz stereo to 16 kHz, processor time | No converter | 4.0 ms | 10 ms |
-| `dist/index.js`, gzip | 8,810 B | **11,151 B: 2,341 more, missed** | 1,536 B more at most |
+| `dist/index.js`, gzip | 8,810 B | **11,269 B: 2,459 more, missed** | 1,536 B more at most |
 | `dist/pcm.js`, gzip | No converter | 2,044 B | 2,048 B |
 
 ```sh
