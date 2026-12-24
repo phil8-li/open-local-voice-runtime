@@ -652,7 +652,7 @@ class Journal:
 
 
 class Spool:
-    """Bounded disk copy of unconfirmed 16 kHz mono PCM16 audio in <= 10 s segment files."""
+    """Bounded disk copy of unconfirmed 16 kHz mono PCM16 audio. A file closes once it holds 10 s; one chunk is never split."""
 
     def __init__(
         self,
@@ -773,47 +773,34 @@ class Spool:
         if self._total_bytes + len(data) > self._max_bytes:
             raise OSError(errno.ENOSPC, "Audio spool capacity exceeded")
 
-        pos = 0
-        cur_sample = start_sample
-        while pos < len(data):
-            contiguous = (
-                self._cur_fd is not None
-                and cur_sample == self._cur_start + (self._cur_bytes // 2)
-                and self._cur_bytes < SPOOL_FILE_BYTES
-            )
-            if not contiguous:
-                self._open_segment(cur_sample)
-            assert self._cur_fd is not None and self._cur_path is not None
-            room = SPOOL_FILE_BYTES - self._cur_bytes
-            chunk = data[pos : pos + room]
-            prev_bytes = self._cur_bytes
+        # One write for one chunk, so a refused chunk leaves nothing behind. A file can end after 10 s by one chunk.
+        if self._cur_fd is None or start_sample != self._cur_start + self._cur_bytes // 2:
+            self._open_segment(start_sample)
+        assert self._cur_fd is not None and self._cur_path is not None
+        prev_bytes = self._cur_bytes
+        try:
+            if os.write(self._cur_fd, data) != len(data):
+                raise OSError(errno.ENOSPC, "Short write to audio spool")
+        except OSError:
             try:
-                written = os.write(self._cur_fd, chunk)
-                if written != len(chunk):
-                    raise OSError(errno.ENOSPC, "Short write to audio spool")
+                os.ftruncate(self._cur_fd, prev_bytes)
+                os.lseek(self._cur_fd, prev_bytes, os.SEEK_SET)
             except OSError:
+                pass
+            if prev_bytes == 0:
+                bad_start, bad_path = self._cur_start, self._cur_path
+                self._close_current()
+                self._files.pop(bad_start, None)
                 try:
-                    os.ftruncate(self._cur_fd, prev_bytes)
-                    os.lseek(self._cur_fd, prev_bytes, os.SEEK_SET)
+                    bad_path.unlink()
                 except OSError:
                     pass
-                if prev_bytes == 0:
-                    bad_start = self._cur_start
-                    bad_path = self._cur_path
-                    self._close_current()
-                    self._files.pop(bad_start, None)
-                    try:
-                        bad_path.unlink()
-                    except OSError:
-                        pass
-                raise
-            self._cur_bytes += len(chunk)
-            self._total_bytes += len(chunk)
-            self._files[self._cur_start] = (self._cur_path, self._cur_bytes)
-            pos += len(chunk)
-            cur_sample += len(chunk) // 2
-            if self._cur_bytes >= SPOOL_FILE_BYTES:
-                self._close_current()
+            raise
+        self._cur_bytes += len(data)
+        self._total_bytes += len(data)
+        self._files[self._cur_start] = (self._cur_path, self._cur_bytes)
+        if self._cur_bytes >= SPOOL_FILE_BYTES:
+            self._close_current()
 
     def pending(self) -> Iterable[tuple[int, bytes]]:
         if self._closed:

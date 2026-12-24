@@ -369,6 +369,30 @@ class SpoolAndPurgeTests(unittest.TestCase):
             # Capacity freed -> can write again!
             sp.write(2 * SPOOL_FILE_SAMPLES + 5 * SAMPLE_RATE, five_sec)
 
+    def test_a_refused_chunk_that_crosses_a_file_can_be_written_again(self) -> None:
+        """The first part stayed on disk, so the next try of the same chunk raised ValueError into the host."""
+        first, chunk = b"\x01\x02" * (SPOOL_FILE_SAMPLES - 800), b"\x03\x04" * 1600
+        real, room = os.write, 1600
+
+        def nearly_full(fd: int, data: bytes) -> int:
+            nonlocal room
+            if len(data) > room:
+                raise OSError(errno.ENOSPC, "full")
+            room -= len(data)
+            return real(fd, data)
+
+        with Spool(self.dir, "full-disk") as spool:
+            spool.write(0, first)
+            with patch.object(journal_mod.os, "write", nearly_full):
+                with self.assertRaises(OSError):
+                    spool.write(len(first) // 2, chunk)
+            self.assertEqual(list(spool.pending()), [(0, first)])
+            spool.write(len(first) // 2, chunk)
+            self.assertEqual(b"".join(pcm for _, pcm in spool.pending()), first + chunk)
+            following = (len(first) + len(chunk)) // 2
+            spool.write(following, b"\x05\x06")  # The file is over 10 s now, so the next chunk starts a new one.
+            self.assertTrue((spool.directory / f"{following:012d}.pcm").exists())
+
     def test_purge_skips_open_and_fresh_recordings(self) -> None:
         old_closed = "old-closed"
         open_old = "open-old"
