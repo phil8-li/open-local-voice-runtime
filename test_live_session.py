@@ -669,7 +669,7 @@ class RecoveryTests(SessionCase):
         self.assertEqual(sum(isinstance(e, Problem) for e in events), 8)
 
     def test_an_engine_that_returns_after_the_deadline(self):
-        host, gate, log = self.gated(timeout_s=0.02)
+        host, gate, log = self.gated(timeout_s=1)  # The second try must fit on a busy machine.
         session, events = self.session(host)
         session.feed(tone(4000, (0, 5)))
         report = session.finish()

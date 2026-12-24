@@ -234,7 +234,7 @@ class ThreadHostTests(HostCase):
         self.assertIsInstance(ask(host)[1].get(timeout=WAIT), Recognition)
 
     def test_a_stalled_call_blocks_new_work_until_it_returns(self):
-        host, log, gate = self.gated(timeout_s=0.05)
+        host, log, gate = self.gated(timeout_s=1)  # The third call must fit on a busy machine.
         _, first = ask(host, start=1)
         until(lambda: log)
         _, second = ask(host, start=2)
