@@ -6,12 +6,14 @@
 | --- | --- | --- |
 | `npm run test:smoke` | Build, then the examples without a model | Under 30 s |
 | `npm run test:regression` | Types, all Node tests, all Python tests | A few minutes |
+| `npm run test:integration` | The packed archive in an empty folder, a live session from capture to the TypeScript receiver, a killed `stream` that continues, files, the journal and the examples | About a minute |
 | `npm run test:compatibility` | The 0.1.0 build against this one, a 0.1.0 host, the older Python tests | About a minute |
-| `npm run test:performance` | Speed of the event queues, a session of 8 hours, the PCM converter and the metrics. No engine | Minutes |
-| `npm run test:stress` | 1,000 sessions, 30 minutes of events, one hour of audio through the converter, all accelerated | Minutes |
-| `npm run test:soak -- MANIFEST.json` | `bench_live.py` at real speed with your engine and recordings | The length of the recordings |
+| `npm run test:performance` | Speed of the event queues, `feed`, the journal, sessions of 8 hours, the PCM converter and the metrics. No engine | Minutes |
+| `npm run test:stress` | 1,000 sessions, 30 minutes of events, one hour of audio through the converter, all accelerated, and 200 kills of a recording process | Minutes |
+| `npm run test:soak` | One session at real speed with a stand-in engine that dies every 5 minutes. `-- --minutes 5` changes the length | 60 minutes |
+| `python bench_live.py MANIFEST.json --pace 1` | Your engine and recordings at real speed | The length of the recordings |
 
-`python3` must be 3.10 or later. The manifest has the format in [the API reference](API.md#evaluate-licensed-local-recordings). Only the soak runs at real speed, and a file at real speed is still not a microphone.
+`python3` must be 3.10 or later. The manifest has the format in [the API reference](API.md#evaluate-licensed-local-recordings). Only the last two run at real speed, and a file at real speed is still not a microphone.
 
 `fixtures/consumer-0.1.0.mts` is a host written for 0.1.0. Do not edit it to make a change compile.
 
