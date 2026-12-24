@@ -1,5 +1,22 @@
 # Verification
 
+## One command for each purpose
+
+| Command | What it runs | Time |
+| --- | --- | --- |
+| `npm run test:smoke` | Build, then the examples without a model | Under 30 s |
+| `npm run test:regression` | Types, all Node tests, all Python tests | A few minutes |
+| `npm run test:compatibility` | The 0.1.0 build against this one, a 0.1.0 host, the older Python tests | About a minute |
+| `npm run test:performance` | Speed of the event queues, a session of 8 hours, the PCM converter and the metrics. No engine | Minutes |
+| `npm run test:stress` | 1,000 sessions, 30 minutes of events, one hour of audio through the converter, all accelerated | Minutes |
+| `npm run test:soak -- MANIFEST.json` | `bench_live.py` at real speed with your engine and recordings | The length of the recordings |
+
+`python3` must be 3.10 or later. The manifest has the format in [the API reference](API.md#evaluate-licensed-local-recordings). Only the soak runs at real speed, and a file at real speed is still not a microphone.
+
+`fixtures/consumer-0.1.0.mts` is a host written for 0.1.0. Do not edit it to make a change compile.
+
+## By hand
+
 Run from the repository root with Node 24 and Python 3.10+ (in a virtual environment when installing Python packages). See [setup instructions](../README.md) for prerequisites and [QUALITY_REPORT.md](QUALITY_REPORT.md) for recorded baseline vs candidate measurements.
 
 ## TypeScript & Node 24
@@ -37,8 +54,10 @@ python3 examples/fault_scenarios.py --scenario all --json
 When `pip` and `pocketsphinx` are available in a virtual environment:
 
 ```sh
-python3 -m pip install .
+python3 -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
+python3 -m pip install --no-deps --no-build-isolation .
 local-voice --help
+local-voice-live doctor
 local-voice --capabilities
 ```
 
@@ -102,7 +121,7 @@ cp -R examples "$TMPDIR/examples"
 (
   cd "$TMPDIR"
   npm init -y >/dev/null
-  npm install ./phil8-li-open-local-voice-runtime-0.1.0.tgz
+  npm install ./phil8-li-open-local-voice-runtime-0.2.0.tgz
   node examples/replay_parity.mjs --demo
   node examples/headless_stream.mjs --demo --json
   node examples/fault_scenarios.mjs --scenario all --json
@@ -122,6 +141,7 @@ Fast regressions run in `npm test` and `python3 -m unittest -v` (<5 s). Run long
 npm run build
 # Baseline comparison (default pinned baseline f3bc3ce, or pass a trusted checkout path)
 node --expose-gc bench_stream.mjs --scale
+node bench_web.mjs --baseline /path/to/older/checkout   # Session and PCM converter, both builds in turns
 python3 bench_wer_cer.py --stress --json --trials 5
 
 # 150-clip synthetic holdout (50 EN / 50 ZH / 50 ZH-EN; sample_origin="synthetic")

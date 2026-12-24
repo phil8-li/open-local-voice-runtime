@@ -1,14 +1,14 @@
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
 
 - **Author:** Haoyang (Phil) Li (`phil8-li`)
 - **License:** MIT
-- **Version:** 0.1.0
+- **Version:** 0.2.0
 - **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
 - **Repository:** https://github.com/phil8-li/open-local-voice-runtime
 - **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
-- **Python Package / CLI:** `open-local-voice-runtime` / `local-voice` (Python 3.10+)
+- **Python Package / CLI:** `open-local-voice-runtime` / `local-voice`, `local-voice-live` (Python 3.10+)
 
 ## Core user outcome
 
@@ -18,7 +18,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 | Metric | Verified value |
 | --- | --- |
-| Automated tests | 85 total (68 Python `unittest` + 17 Node 24 TypeScript) |
+| Automated tests | 194 total (138 Python `unittest` + 56 Node 24 TypeScript) |
 | Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
 | Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
 | Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
@@ -29,6 +29,10 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 ## Capabilities
 
+- Live sessions on any engine that transcribes clips: stable and pending partial text, a final decode that starts before the endpoint, retries, cancellation and named gaps
+- Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default
+- Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any CPU) that never download a model by themselves
+- Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)
 - Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)
 - Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption
 - Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines
@@ -41,7 +45,19 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 ## Quickstart
 
-### Python CLI & offline decoder
+### Live and long speech-to-text
+
+```sh
+git clone https://github.com/phil8-li/open-local-voice-runtime.git
+cd open-local-voice-runtime
+pip install '.[mlx]'       # Apple silicon. Every other machine: '.[whisper]'
+python examples/live.py --demo
+hf download mlx-community/Qwen3-ASR-0.6B-8bit    # Every other machine: Systran/faster-whisper-small
+local-voice-live doctor
+local-voice-live transcribe meeting.wav
+```
+
+### Short clips with PocketSphinx
 
 ```sh
 git clone https://github.com/phil8-li/open-local-voice-runtime.git

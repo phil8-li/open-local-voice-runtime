@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-local-voice-runtime",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -14,18 +14,29 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./pcm": {
+      "types": "./dist/pcm.d.ts",
+      "import": "./dist/pcm.js",
+      "default": "./dist/pcm.js"
     }
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs",
+    "test": "npm run build && node --test test.mjs test_pcm.mjs",
+    "test:smoke": "npm run build && node examples/long.mjs && node examples/live_view.mjs --demo && python3 examples/live.py --demo",
+    "test:regression": "npm run typecheck && npm test && python3 -m unittest",
+    "test:compatibility": "npm run build && node --test --test-name-pattern=0.1.0 test.mjs && python3 -m unittest test_voice test_long_audio test_examples",
+    "test:performance": "npm run build && node --expose-gc bench_stream.mjs && node bench_web.mjs && python3 bench_wer_cer.py --stress --json",
+    "test:stress": "npm run build && node --expose-gc bench_stream.mjs --stress-suite && python3 bench_wer_cer.py --stress-suite --json && VOICE_STRESS_SECONDS=3600 node --test test_pcm.mjs",
+    "test:soak": "python3 bench_live.py --pace 1",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "typescript": "5.9.3"
   },
-  "description": "Validate live transcript events and merge speech revisions.",
+  "description": "Validate live transcript events, merge speech revisions and convert captured audio to 16 kHz PCM.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/phil8-li/open-local-voice-runtime.git"

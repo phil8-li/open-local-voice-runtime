@@ -220,16 +220,16 @@ function validateVoiceStreamEventObject(raw: unknown): VoiceStreamEvent | null {
     ) return null
     if (rawTimestamps === undefined) {
       if (detectedLanguage === undefined && recordingId === undefined) {
-        return { type, segmentId, revision, text, isFinal }
+        return { type, segmentId, revision: revision + 0, text, isFinal }
       }
-      const event: VoiceTranscriptEvent = { type, segmentId, revision, text, isFinal }
+      const event: VoiceTranscriptEvent = { type, segmentId, revision: revision + 0, text, isFinal }
       if (detectedLanguage !== undefined) event.detectedLanguage = detectedLanguage
       if (recordingId !== undefined) event.recordingId = recordingId
       return event
     }
     const timestamps = validateTimestamps(rawTimestamps)
     if (!timestamps) return null
-    const event: VoiceTranscriptEvent = { type, segmentId, revision, text, isFinal, timestamps }
+    const event: VoiceTranscriptEvent = { type, segmentId, revision: revision + 0, text, isFinal, timestamps }
     if (detectedLanguage !== undefined) event.detectedLanguage = detectedLanguage
     if (recordingId !== undefined) event.recordingId = recordingId
     return event
@@ -587,6 +587,7 @@ export function createRecordingRouter(options: RecordingRouterOptions = {}) {
 export type LongAudioRange = { startSample: number; endSample: number }
 export type LongAudioError = { reason: string; recoverable: boolean; retryHint: string }
 export type LongAudioGap = LongAudioRange & LongAudioError
+export type LongAudioWord = LongAudioRange & { text: string }
 export type LongAudioSegment = LongAudioRange & {
   type: "transcript"
   recordingId: string
@@ -594,10 +595,38 @@ export type LongAudioSegment = LongAudioRange & {
   revision: number
   text: string
   isFinal: boolean
+  /** "gap" commits hold no text: `reason` says why the audio was never recognized. */
+  kind?: "speech" | "silence" | "gap"
+  /** Start of `text` that later partials keep. The final can still differ: see `revised`. */
+  stableText?: string
+  language?: string
+  reason?: string
+  /** Cut at the length limit, not at a pause. */
+  forced?: boolean
+  /** The final does not start with the last stable text. */
+  revised?: boolean
+  /** Peak level of the range. On a silence commit it shows how loud the skipped audio was. */
+  levelDbfs?: number
+  words?: LongAudioWord[]
+}
+/** Audio that was never captured or never recognized. It takes one index, like a final. */
+export type LongAudioGapEvent = LongAudioRange & {
+  type: "gap"
+  recordingId: string
+  segmentIndex: number
+  reason: string
+}
+export type LongAudioEndEvent = {
+  type: "end"
+  recordingId: string
+  state: "completed" | "cancelled" | "failed"
+  endSample: number
 }
 export type LongAudioEvent =
   | { type: "input"; recordingId: string; endSample: number }
   | LongAudioSegment
+  | LongAudioGapEvent
+  | LongAudioEndEvent
   | ({ type: "error"; recordingId: string } & LongAudioError)
 
 export type LongAudioProgress = {
@@ -606,13 +635,18 @@ export type LongAudioProgress = {
   inputRange: LongAudioRange
   confirmedRange: LongAudioRange
   pendingTail: LongAudioRange
+  /** The first 1,000 committed gaps, then the tail that an error left open. */
   gaps: LongAudioGap[]
+  /** Samples in all committed gaps, listed or not. A completed recording can have some. */
+  gapSamples: number
   error: LongAudioError | null
   /** Next unconfirmed index, initially zero. */
   segmentIndex: number
   elapsedMs: number
   retryFromSample: number
   partialText: string
+  /** Start of partialText that will not change before the final. */
+  stableText: string
   finalText: string
 }
 
@@ -641,7 +675,80 @@ function isOffset(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
-function longAudioSnapshot(raw: unknown): LongAudioEvent | null {
+const MAX_LISTED_GAPS = 1000
+
+// Scripts written without spaces between words. Hangul is excluded.
+const STARTS_CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u
+
+// Reading the text so far would be quadratic.
+function transcriptJoiner() {
+  let text = ""
+  let last = ""
+  return {
+    add(part: string): void {
+      if (!part) return
+      // V8 14.6 misses astral characters before `$`.
+      if (text && !(part >= "\u3000" && STARTS_CJK.test(part) &&
+          STARTS_CJK.test(last.slice(last.codePointAt(last.length - 2)! > 0xffff ? -2 : -1)))) text += " "
+      text += part
+      last = part
+    },
+    text: () => text,
+  }
+}
+
+/** Join finals. No space between two CJK characters; one space at every other border. */
+export function joinTranscript(parts: Iterable<string>): string {
+  const joined = transcriptJoiner()
+  for (const part of parts) joined.add(part)
+  return joined.text()
+}
+
+function longAudioWords(raw: unknown): LongAudioWord[] | null {
+  if (!Array.isArray(raw)) return null
+  const { length } = raw
+  if (!length || length > VOICE_STREAM_MAX_TIMESTAMP_WORDS) return null
+  const words: LongAudioWord[] = []
+  for (let i = 0; i < length; i++) {
+    const item = field(raw, String(i))
+    const text = safeField(item, "text")
+    const startSample = safeField(item, "startSample")
+    const endSample = safeField(item, "endSample")
+    if (typeof text !== "string" || !text || !fits(text, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
+        !isOffset(startSample) || !isOffset(endSample) || endSample < startSample) return null
+    words.push({ text, startSample: startSample + 0, endSample: endSample + 0 })
+  }
+  return words
+}
+
+/** Copy the valid optional fields. A bad one never costs the host a final. */
+function addExtras(raw: object, segment: LongAudioSegment): void {
+  if (!("kind" in raw || "stableText" in raw || "language" in raw || "levelDbfs" in raw ||
+      "forced" in raw || "revised" in raw || "words" in raw)) return
+  const kind = safeField(raw, "kind")
+  const reason = safeField(raw, "reason")
+  const stableText = safeField(raw, "stableText")
+  const language = safeField(raw, "language")
+  const levelDbfs = safeField(raw, "levelDbfs")
+  if (kind === "speech" || kind === "silence") segment.kind = kind
+  else if (kind === "gap" && segment.isFinal && !segment.text && isId(reason)) {
+    segment.kind = kind
+    segment.reason = reason
+  }
+  if (typeof stableText === "string" && segment.text.startsWith(stableText)) segment.stableText = stableText
+  if (typeof language === "string" && language && fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH)) segment.language = language
+  if (typeof levelDbfs === "number" && Number.isFinite(levelDbfs)) segment.levelDbfs = levelDbfs + 0
+  for (const key of ["forced", "revised"] as const) {
+    const value = safeField(raw, key)
+    if (typeof value === "boolean") segment[key] = value
+  }
+  const words = longAudioWords(safeField(raw, "words"))
+  if (words) segment.words = words
+}
+
+type LongAudioSnapshot = Exclude<LongAudioEvent, LongAudioGapEvent>
+
+function longAudioSnapshot(raw: unknown): LongAudioSnapshot | null {
   try {
     if (typeof raw === "string") {
       if (!fits(raw, VOICE_STREAM_MAX_WIRE_BYTES)) return null
@@ -661,17 +768,31 @@ function longAudioSnapshot(raw: unknown): LongAudioEvent | null {
     }
     const endSample = field(raw, "endSample")
     if (!isOffset(endSample)) return null
-    if (type === "input") return { type, recordingId, endSample }
-    if (type !== "transcript") return null
+    if (type === "input") return { type, recordingId, endSample: endSample + 0 }
+    if (type === "end") {
+      const state = field(raw, "state")
+      return state === "completed" || state === "cancelled" || state === "failed"
+        ? { type, recordingId, state, endSample: endSample + 0 } : null
+    }
+    if (type !== "transcript" && type !== "gap") return null
     const startSample = field(raw, "startSample")
     const segmentIndex = field(raw, "segmentIndex")
+    if (type === "gap") {
+      const reason = field(raw, "reason")
+      if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) || !isId(reason)) return null
+      return { type: "transcript", recordingId, segmentIndex: segmentIndex + 0, revision: 0, text: "", isFinal: true,
+        startSample: startSample + 0, endSample, kind: "gap", reason }
+    }
     const revision = field(raw, "revision")
     const text = field(raw, "text")
     const isFinal = field(raw, "isFinal")
     if (!isOffset(startSample) || startSample >= endSample || !isOffset(segmentIndex) ||
         !isOffset(revision) || typeof isFinal !== "boolean" || typeof text !== "string" ||
         !fits(text, VOICE_STREAM_MAX_TEXT_BYTES)) return null
-    return { type, recordingId, segmentIndex, revision, text, isFinal, startSample, endSample }
+    const segment: LongAudioSegment = { type, recordingId, segmentIndex: segmentIndex + 0, revision: revision + 0, text, isFinal,
+      startSample: startSample + 0, endSample }
+    try { addExtras(raw, segment) } catch {} // A proxy trap.
+    return segment
   } catch {
     return null // Bad JSON, accessors or revoked proxies.
   }
@@ -679,8 +800,9 @@ function longAudioSnapshot(raw: unknown): LongAudioEvent | null {
 
 /**
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
- * contiguous range; even silence needs an empty final. Only the confirmed prefix
- * is durable. After a recoverable error replay from retryFromSample on resume.
+ * contiguous range; even silence needs an empty final, and audio that was never
+ * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
+ * error replay from retryFromSample on resume. A producer's `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export function createLongAudioSession({
@@ -695,7 +817,9 @@ export function createLongAudioSession({
   let input = 0
   let confirmed = 0
   let next = 0
-  let finalText = ""
+  let gapSamples = 0
+  let finals = transcriptJoiner()
+  const gaps: LongAudioGap[] = []
 
   function terminal(): boolean {
     return status === "completed" || status === "cancelled" || status === "failed"
@@ -703,13 +827,16 @@ export function createLongAudioSession({
 
   function state(): LongAudioProgress {
     const pendingTail = { startSample: confirmed, endSample: input }
+    const head = pending.get(next)
+    const listed = gaps.map((gap) => ({ ...gap }))
+    if (error && confirmed < input) listed.push({ ...pendingTail, ...error })
     return {
       recordingId, state: status, segmentIndex: next, elapsedMs: input / 16,
       inputRange: { startSample: 0, endSample: input },
       confirmedRange: { startSample: 0, endSample: confirmed },
       pendingTail, retryFromSample: confirmed, error: error && { ...error },
-      gaps: error && confirmed < input ? [{ ...pendingTail, ...error }] : [],
-      partialText: pending.get(next)?.text ?? "", finalText,
+      gaps: listed, gapSamples,
+      partialText: head?.text ?? "", stableText: head?.stableText ?? "", finalText: finals.text(),
     }
   }
 
@@ -717,6 +844,33 @@ export function createLongAudioSession({
     pending.clear()
     status = recoverable ? "recoverable" : "failed"
     error = { reason, retryHint, recoverable }
+  }
+
+  function addGap({ startSample, endSample, reason = "" }: LongAudioSegment): void {
+    gapSamples += endSample - startSample
+    const last = gaps.at(-1)
+    if (last && last.reason === reason && last.endSample === startSample) last.endSample = endSample
+    else if (gaps.length < MAX_LISTED_GAPS) {
+      gaps.push({ startSample, endSample, reason, recoverable: false,
+        retryHint: "Record this part again if you need it" })
+    }
+  }
+
+  function complete(ended: boolean): void {
+    if (status !== "recording") return
+    if ((!input && !ended) || confirmed !== input || pending.size) {
+      interrupt("missing-final", "Resume and replay from the last confirmed sample", true)
+    } else {
+      status = "completed"
+    }
+  }
+
+  function cancel(): void {
+    if (terminal()) return
+    status = "cancelled"
+    pending.clear()
+    finals = transcriptJoiner()
+    error = null
   }
 
   function push(raw: unknown): LongAudioPushResult {
@@ -735,16 +889,25 @@ export function createLongAudioSession({
       input = event.endSample
       return { status: "accepted", commits: [] }
     }
+    if (event.type === "end") {
+      input = Math.max(input, event.endSample)
+      if (event.state === "completed") complete(true)
+      else if (event.state === "cancelled") cancel()
+      else interrupt("producer-failed", "Replay the audio in a new recording", false)
+      return { status: "accepted", commits: [] }
+    }
     if (status !== "recording") return { status: "ignored", reason: "paused" }
     const index = event.segmentIndex
     const previous = pending.get(index)
-    if (index < next || previous?.isFinal || (previous && event.revision <= previous.revision)) {
+    if (index < next || previous?.isFinal || (previous && event.kind !== "gap" && event.revision <= previous.revision)) {
       return { status: "ignored", reason: "stale-or-duplicate" }
     }
     // Reserve room for the missing head even when all future events arrive first.
     if (index - next >= maxSegments) return { status: "backpressure", segmentIndex: next, maxSegments }
     if (event.endSample > input || event.startSample - confirmed < index - next ||
         (index === next && event.startSample !== confirmed)) return { status: "ignored", reason: "invalid" }
+    // A gap has no revision on the wire.
+    if (event.kind === "gap" && previous) event.revision = Math.max(event.revision, previous.revision + 1)
     pending.set(index, event)
     const commits: LongAudioSegment[] = []
     // The contiguous index watermark is an exact replay filter, even after eviction.
@@ -758,7 +921,8 @@ export function createLongAudioSession({
       if (!head.isFinal) break
       pending.delete(next++)
       confirmed = head.endSample
-      if (collectText && head.text) finalText += (finalText ? " " : "") + head.text
+      if (head.kind === "gap") addGap(head)
+      else if (collectText) finals.add(head.text)
       commits.push(head)
     }
     return { status: "accepted", commits }
@@ -774,22 +938,11 @@ export function createLongAudioSession({
       return state()
     },
     finish() {
-      if (status === "recording") {
-        if (!input || confirmed !== input || pending.size) {
-          interrupt("missing-final", "Resume and replay from the last confirmed sample", true)
-        } else {
-          status = "completed"
-        }
-      }
+      complete(false)
       return state()
     },
     cancel() {
-      if (!terminal()) {
-        status = "cancelled"
-        pending.clear()
-        finalText = ""
-        error = null
-      }
+      cancel()
       return state()
     },
   }
@@ -870,7 +1023,7 @@ function safeField(raw: unknown, key: string): unknown {
 
 function isDefaultPocketSphinxProvider(name: string): boolean {
   const lower = name.trim().toLowerCase()
-  return lower === "pocketsphinx-en-us" || lower === "pocketsphinx"
+  return /^pocketsphinx([-_]en[-_]us)?$/.test(lower)
 }
 
 function isChineseLanguageTag(language: string): boolean {
@@ -1106,14 +1259,14 @@ export function probeVoiceProviderCapabilities(
     : (safeField(capSource, "timestamps") ?? (capSource !== provider ? safeField(provider, "timestamps") : undefined))
 
   const hotwords =
-    rawHotwords === undefined && isPocketSphinx
+    isPocketSphinx
       ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.hotwords)
       : normalizeCapabilityDetail(
           rawHotwords,
           `Provider '${providerName}' did not declare hotwords support.`,
         )
   const timestamps =
-    rawTimestamps === undefined && isPocketSphinx
+    isPocketSphinx
       ? cloneCapabilityDetail(DEFAULT_POCKETSPHINX_CAPABILITIES.timestamps)
       : normalizeCapabilityDetail(
           rawTimestamps,

@@ -11,11 +11,13 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
+import types
 import unittest
 from unittest.mock import patch
 import wave
 
-from local_voice import SAMPLE_RATE, SAMPLE_WIDTH, replay_voice_stream_events
+from local_voice import InvalidAudioError, SAMPLE_RATE, SAMPLE_WIDTH, replay_voice_stream_events
 
 REPO_ROOT = Path(__file__).resolve().parent
 EXAMPLES_DIR = REPO_ROOT / "examples"
@@ -540,12 +542,165 @@ class FaultScenarioExampleTests(unittest.TestCase):
         self.assertTrue(single["allPassed"])
 
 
+class LiveExampleTests(unittest.TestCase):
+    @unittest.skipIf(NODE_BIN is None, "node is required")
+    def test_live_view_shows_commits_gaps_and_an_incomplete_recording(self) -> None:
+        view = str(EXAMPLES_DIR / "live_view.mjs")
+        demo = _run_cmd([NODE_BIN, view, "--demo"])
+        self.assertEqual(demo.returncode, 0, demo.stderr)
+        self.assertEqual(demo.stdout.splitlines(), [
+            "00:00:00  我们明天再讨论",
+            "00:00:02  (3.0 s missing: device-change)",
+            "00:00:05  open source 项目",
+            "completed: 00:00:07, 3.0 s missing",
+        ])
+        lines = ["", "not json", json.dumps({"type": "input", "recordingId": "r", "endSample": 32000}), "secret words"]
+        cut = _run_cmd([NODE_BIN, view], input_text="\n".join(lines))
+        self.assertEqual(cut.returncode, 3)
+        self.assertEqual(cut.stdout, "recoverable: 00:00:02, 0.0 s missing\n")
+        self.assertEqual(cut.stderr, "2 events were not valid here\n")
+        self.assertEqual(_run_cmd([NODE_BIN, view], input_text="").returncode, 3)
+
+    @unittest.skipIf(NODE_BIN is None, "node is required")
+    def test_live_view_ignores_events_with_an_unusable_recording_id(self) -> None:
+        events = [{"type": "input", "recordingId": bad, "endSample": 16000} for bad in ("x" * 129, "", 7, None)]
+        lines = [json.dumps(event) for event in events] + ["null", "7", json.dumps({"type": "input"})]
+        lines += [json.dumps({"type": "input", "recordingId": "r", "endSample": 32000})]
+        view = _run_cmd([NODE_BIN, str(EXAMPLES_DIR / "live_view.mjs")], input_text="\n".join(lines))
+        self.assertEqual(view.returncode, 3)
+        self.assertEqual(view.stdout, "recoverable: 00:00:02, 0.0 s missing\n")
+        self.assertEqual(view.stderr, "7 events were not valid here\n")
+
+    def test_live_closes_the_file_and_the_engine_on_every_way_out(self) -> None:
+        """A stand-in for the runtime, so this runs without an engine."""
+        for problem in (None, "engine", "session", "open"):
+            closed: list[str] = []
+            fed: list[bytes] = []
+
+            class Audio:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_: object) -> None:
+                    closed.append("file")
+
+                def read(self, *, chunk_samples: int):
+                    yield b"\1\0" * chunk_samples
+
+            def open_audio(path: str) -> Audio:
+                if problem == "open":
+                    raise InvalidAudioError("Truncated WAV chunk header")
+                return Audio()
+
+            class Host:
+                def __init__(self, engine: object) -> None:
+                    pass
+
+                def start(self, done) -> None:
+                    done(EngineError("engine-failed", "It did not load", "Try again") if problem == "engine"
+                         else types.SimpleNamespace(name="stand-in"))
+
+                def close(self) -> None:
+                    closed.append("engine")
+
+            class EngineError(Exception):
+                def __init__(self, code: str, detail: str, hint: str) -> None:
+                    self.detail, self.hint = detail, hint
+
+            class Session:
+                def __init__(self, *_: object, **__: object) -> None:
+                    pass
+
+                def feed(self, pcm: bytes, *, timeout: float | None) -> bool:
+                    if problem == "session":
+                        raise RuntimeError("callback failed")
+                    fed.append(pcm)
+                    return True
+
+                def finish(self) -> object:
+                    return types.SimpleNamespace(state="completed")
+
+                def cancel(self) -> None:
+                    closed.append("session")
+
+            runtime = types.ModuleType("local_voice_runtime")
+            for name in ("Commit", "End", "EngineInfo", "EnergyVad", "Event", "Partial", "Problem", "Recognition", "RecognitionRequest"):
+                setattr(runtime, name, type(name, (), {"__init__": lambda self, *_: None}))
+            vars(runtime).update(SAMPLE_RATE=SAMPLE_RATE, EngineError=EngineError, EngineHost=Host, LiveSession=Session,
+                                 open_audio=open_audio, select_engine=lambda name: object)
+            sys.modules.pop("live", None)
+            with patch.dict(sys.modules, {"local_voice_runtime": runtime}), patch("sys.argv", ["live.py", "clip.wav"]), \
+                    patch("sys.stderr", io.StringIO()) as messages:
+                live = _load_example_module("live")
+                if problem == "session":
+                    with self.assertRaises(RuntimeError):
+                        live.main()
+                else:
+                    self.assertEqual(live.main(), 0 if problem is None else 2)
+            sys.modules.pop("live", None)
+            with self.subTest(problem):
+                self.assertEqual(closed, {
+                    None: ["session", "engine", "file"], "engine": ["engine", "file"],
+                    "session": ["session", "engine", "file"], "open": [],
+                }[problem])
+                self.assertEqual(len(fed), 1 if problem is None else 0)
+                if problem == "open":
+                    self.assertIn("Truncated WAV chunk header", messages.getvalue())
+
+    @unittest.skipUnless((REPO_ROOT / "local_voice_runtime" / "live.py").is_file(), "needs the live runtime")
+    def test_live_reads_a_pipe_that_splits_samples(self) -> None:
+        """Three writes of odd length, and half a sample at the end."""
+        script = (
+            "import runpy, sys, local_voice_runtime as r\n"
+            "live = runpy.run_path(sys.argv[1])\n"
+            "vars(r)['select_engine'] = lambda name: live['DemoEngine']\n"
+            "sys.argv = [sys.argv[1], '-']\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", script, str(EXAMPLES_DIR / "live.py")], cwd=REPO_ROOT,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as process:
+            for size in (641, 31357, 1):
+                process.stdin.write(bytes(size))
+                process.stdin.flush()
+                time.sleep(0.05)
+            out, err = process.communicate(b"\0" * 2, timeout=60)
+        self.assertEqual(process.returncode, 0, err.decode())
+        self.assertRegex(out.decode(), r"completed: 1\.00 s, 0 gaps\s*$")
+
+    @unittest.skipUnless((REPO_ROOT / "local_voice_runtime" / "live.py").is_file(), "needs the live runtime")
+    def test_live_demo_ends_complete_without_a_model(self) -> None:
+        demo = _run_cmd([sys.executable, str(EXAMPLES_DIR / "live.py"), "--demo"])
+        self.assertEqual(demo.returncode, 0, demo.stderr)
+        self.assertIn("go forward ten meters", demo.stdout)
+        self.assertIn("then stop", demo.stdout)
+        self.assertRegex(demo.stdout, r"completed: 4\.20 s, 0 gaps\n$")
+
+    def test_capture_page_loads_only_its_own_files(self) -> None:
+        page = EXAMPLES_DIR / "browser-capture"
+        source = "".join((page / name).read_text(encoding="utf-8") for name in ("index.html", "capture.js", "worklet.js"))
+        for upload in ("fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "localStorage", "https://"):
+            self.assertNotIn(upload, source)
+        self.assertIn('from "../../dist/pcm.js"', source)
+
+
 class ExampleHygieneTests(unittest.TestCase):
+    def test_workflow_commands_are_valid_yaml(self) -> None:
+        """An unquoted `: ` or ` #` breaks the whole file, and then no job runs."""
+        workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+        self.assertEqual([path.name for path in workflows], ["pages.yml", "test.yml"])
+        for path in workflows:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                command = line.partition("- run: ")[2]
+                if command and command[0] not in "\"'|":
+                    self.assertNotRegex(command, r":(\s|$)|\s#", f"{path.name}:{number}")
+
     def test_python_310_syntax_executable_package_imports_and_zero_personal_paths(self) -> None:
         example_files = sorted(
             path for path in EXAMPLES_DIR.iterdir() if path.is_file() and path.suffix in (".py", ".mjs")
         )
-        self.assertEqual(len(example_files), 8)
+        self.assertEqual(len(example_files), 10)
 
         forbidden = (
             "/" + "google/src",

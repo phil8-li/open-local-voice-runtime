@@ -13,6 +13,9 @@
 // Usage:
 //   node site/aeo-gen.mjs
 //   node site/aeo-gen.mjs --check
+//   node site/aeo-gen.mjs --set pythonTests=N --set typescriptTests=N --set pinnedSha=SHA
+//
+// --set changes site/entity.json first. pinnedSha also replaces the old pin in README.md and site/index.html.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +24,36 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SITE_DIR = HERE;
 const CHECK_MODE = process.argv.includes("--check");
-const E = JSON.parse(fs.readFileSync(path.join(SITE_DIR, "entity.json"), "utf8"));
+const ENTITY_PATH = path.join(SITE_DIR, "entity.json");
+const E = JSON.parse(fs.readFileSync(ENTITY_PATH, "utf8"));
+const settings = process.argv.flatMap((arg, i, all) => (all[i - 1] === "--set" ? [arg.split("=")] : []));
+if (settings.length && CHECK_MODE) throw new Error("Use --set or --check, not both");
+for (const [key, value = ""] of settings) {
+  if (key === "pinnedSha") {
+    if (!/^[0-9a-f]{40}$/.test(value)) throw new Error("pinnedSha must be a full commit SHA");
+    const old = E.pinnedSha;
+    // The page breaks the SHA for narrow screens.
+    const broken = (sha) => `${sha.slice(0, 20)}<wbr>${sha.slice(20)}`;
+    const files = [path.join(SITE_DIR, "..", "README.md"), path.join(SITE_DIR, "index.html")];
+    const texts = files.map((file) => fs.readFileSync(file, "utf8"));
+    if (!texts[0].includes(old) || !texts[1].includes(old) || !texts[1].includes(broken(old))) {
+      throw new Error("README.md or site/index.html does not hold the old pin");
+    }
+    texts.forEach((text, i) => fs.writeFileSync(files[i], text.replaceAll(old, value).replaceAll(broken(old), broken(value))));
+    E.downloadUrl = E.downloadUrl.replace(old, value);
+    E.pinnedSha = value;
+  } else if ((key === "pythonTests" || key === "typescriptTests") && /^[1-9]\d*$/.test(value)) {
+    E.counts[key] = Number(value);
+    E.counts.totalTests = E.counts.pythonTests + E.counts.typescriptTests;
+  } else throw new Error(`Cannot set ${key}=${value}`);
+}
+if (settings.length) {
+  let entity = fs.readFileSync(ENTITY_PATH, "utf8").replaceAll(/[0-9a-f]{40}/g, E.pinnedSha);
+  for (const key of ["totalTests", "pythonTests", "typescriptTests"]) {
+    entity = entity.replace(new RegExp(`("${key}": )\\d+`), `$1${E.counts[key]}`);
+  }
+  fs.writeFileSync(ENTITY_PATH, entity);
+}
 const BASE = E.url.replace(/\/+$/, "") + "/";
 
 function escHtml(str) {
@@ -140,6 +172,10 @@ function injectJsonLd(html, jsonLd) {
   return html.slice(0, i) + block + html.slice(j + end.length);
 }
 
+function injectFacts(html) {
+  return html.replace(/(data-fact="(\w+)">)\d+/g, (_, open, key) => `${open}${E.counts[key]}`);
+}
+
 function generateIndexMd() {
   const c = E.counts;
   return `# ${E.name}
@@ -152,7 +188,7 @@ function generateIndexMd() {
 - **Live Site:** ${BASE}
 - **Repository:** ${E.codeRepository}
 - **npm Package:** \`${E.packageName}\` (Node 24+ ESM, ${c.npmRuntimeDeps} runtime dependencies)
-- **Python Package / CLI:** \`${E.pythonPackage}\` / \`${E.cliCommand}\` (Python 3.10+)
+- **Python Package / CLI:** \`${E.pythonPackage}\` / \`${E.cliCommand}\`, \`${E.liveCommand}\` (Python 3.10+)
 
 ## Core user outcome
 
@@ -177,7 +213,19 @@ ${E.featureList.map((f) => `- ${f}`).join("\n")}
 
 ## Quickstart
 
-### Python CLI & offline decoder
+### Live and long speech-to-text
+
+\`\`\`sh
+git clone ${E.codeRepository}.git
+cd open-local-voice-runtime
+pip install '.[mlx]'       # Apple silicon. Every other machine: '.[whisper]'
+python examples/live.py --demo
+hf download mlx-community/Qwen3-ASR-0.6B-8bit    # Every other machine: Systran/faster-whisper-small
+${E.liveCommand} doctor
+${E.liveCommand} transcribe meeting.wav
+\`\`\`
+
+### Short clips with PocketSphinx
 
 \`\`\`sh
 git clone ${E.codeRepository}.git
@@ -222,7 +270,7 @@ This runbook provides exact, deterministic commands to install, verify, and inte
 ## Prerequisites
 
 - **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; \`typescript\` is a devDependency for building).
-- **Python offline decoder**: Python 3.10+ (standard library runs all ${E.counts.pythonTests} model-independent tests; \`pocketsphinx>=5.0.4,<6\` is installed when running \`pip install .\` for default US English CPU decoding).
+- **Python offline decoder**: Python 3.10+ (the standard library runs the ${E.counts.pythonTests} tests; tests of an installed engine skip without it; \`pocketsphinx>=5.0.4,<6\` is installed when running \`pip install .\` for default US English CPU decoding).
 - **Audio conversion (optional)**: \`ffmpeg\` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
 
 ## Path 1 — Install the TypeScript package (no Python required)
@@ -283,6 +331,14 @@ ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav
 .venv/bin/local-voice clip.wav
 \`\`\`
 
+Add live text and a multilingual engine:
+
+\`\`\`sh
+.venv/bin/python -m pip install '.[mlx]'     # Apple silicon. Every other machine: '.[whisper]'
+.venv/bin/${E.liveCommand} doctor             # Names what is missing and the command that installs it
+.venv/bin/${E.liveCommand} transcribe clip.wav
+\`\`\`
+
 ## Run full repository verification (${E.counts.totalTests} tests)
 
 \`\`\`sh
@@ -296,7 +352,7 @@ python3 bench_wer_cer.py --json
 Expected results:
 - \`npm test\`: ${E.counts.typescriptTests} passing Node 24 tests, 0 failures.
 - \`python3 -m unittest -v\`: ${E.counts.pythonTests} passing Python tests, 0 failures.
-- \`git diff --exit-code dist/\`: clean (compiled \`dist/\` matches \`src/index.ts\`).
+- \`git diff --exit-code dist/\`: clean (compiled \`dist/\` matches \`src/\`).
 
 ## Failure handling & consumer rules
 
@@ -304,7 +360,9 @@ Expected results:
 2. **Handle backpressure explicitly**: When \`session.push()\` returns \`{ status: "backpressure" }\` (or Python \`DecodeSession.feed()\` returns \`False\`), call \`drain()\` / \`drainEvents()\` and retry. Control events (\`end\`, \`error\`) are never blocked by backpressure.
 3. **Never log raw transcripts**: Retain \`stats()\` for telemetry; it deliberately excludes recording IDs, transcript text, and error reasons.
 4. **Invalid WAV inputs**: Catch \`InvalidAudioError\` (subclass of \`ValueError\`) and re-encode to mono 16 kHz signed 16-bit LE PCM within 5 minutes (9,600,000 bytes).
-5. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply \`--recognizer module:factory\` to \`bench_wer_cer.py --manifest\` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.
+5. **Lost audio**: A live recording can complete with gaps. Check \`gaps\` before you treat its text as whole.
+6. **Stored speech**: A journal holds transcript text and a spool holds audio. Both are off unless the host passes them.
+7. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply \`--recognizer module:factory\` to \`bench_wer_cer.py --manifest\` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.
 `;
 }
 
@@ -323,6 +381,11 @@ function generateLlmsTxt() {
 ## Repository documentation
 
 - [README](${E.codeRepository}/blob/main/README.md)
+- [API reference](${E.codeRepository}/blob/main/docs/API.md)
+- [Troubleshooting](${E.codeRepository}/blob/main/docs/TROUBLESHOOTING.md)
+- [Performance](${E.codeRepository}/blob/main/docs/PERFORMANCE.md)
+- [Limitations](${E.codeRepository}/blob/main/docs/LIMITATIONS.md)
+- [Migration](${E.codeRepository}/blob/main/docs/MIGRATION.md)
 - [Architecture](${E.codeRepository}/blob/main/docs/ARCHITECTURE.md)
 - [Product requirements](${E.codeRepository}/blob/main/docs/REQUIREMENTS.md)
 - [Verification & stress benchmarks](${E.codeRepository}/blob/main/docs/TESTING.md)
@@ -331,7 +394,7 @@ function generateLlmsTxt() {
 
 ## Verified key facts
 
-- License: MIT (PocketSphinx \`>=5.0.4,<6\` is a separate optional Python dependency)
+- License: MIT (PocketSphinx \`>=5.0.4,<6\` is a separate Python dependency; other engines are optional extras)
 - Author: ${E.owner.name} (${E.owner.alternateName})
 - Tests: ${E.counts.totalTests} passing (${E.counts.pythonTests} Python + ${E.counts.typescriptTests} Node 24 TypeScript)
 - npm package: \`${E.packageName}\` (Node 24+ ESM, ${E.counts.npmRuntimeDeps} runtime dependencies)
@@ -671,7 +734,7 @@ function generateSitemapXml() {
 
 const indexHtmlPath = path.join(SITE_DIR, "index.html");
 const currentIndexHtml = fs.readFileSync(indexHtmlPath, "utf8");
-const nextIndexHtml = injectJsonLd(currentIndexHtml, buildHomeJsonLd());
+const nextIndexHtml = injectFacts(injectJsonLd(currentIndexHtml, buildHomeJsonLd()));
 
 const outputs = new Map([
   [indexHtmlPath, nextIndexHtml],
