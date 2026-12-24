@@ -1118,9 +1118,16 @@ class InterruptTests(unittest.TestCase):
             self.assertTrue(interrupt.stopped)
             self.assertEqual(interrupt.read(lambda size: b"more", 4), b"")
             self.assertEqual(interrupt.call(lambda: "the rest"), "the rest")
-            threading.Thread(target=lambda: (begun.wait(30), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
+
+            def press() -> None:
+                if begun.wait(30):
+                    os.kill(os.getpid(), signal.SIGINT)
+
+            thread = threading.Thread(target=press, daemon=True)
+            thread.start()
             with self.assertRaises(KeyboardInterrupt):
                 interrupt.call(work)
+            thread.join(30)
             go_on.set()
             ran: list[int] = []
             with self.assertRaises(KeyboardInterrupt):  # Nothing begins after the press that stops.
@@ -1133,18 +1140,29 @@ class InterruptTests(unittest.TestCase):
                 interrupt.call(work)
 
     def test_a_blocked_read_ends_and_keeps_what_it_has(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("Only the main thread hears Ctrl+C")
         source, end = os.pipe()
-        self.addCleanup(os.close, end)
+        limit = threading.Timer(30, os.close, (end,))  # The read ends then, and the test fails and does not hang.
         with open(source, "rb") as stream, _Interrupt(2) as interrupt:
+            limit.start()
             os.write(end, b"abc")
             self.assertEqual(interrupt.read(stream.read1, 4096), b"abc")
-            threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
+            press = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT))
+            press.start()
             self.assertEqual(interrupt.read(stream.read1, 4096), b"")
+            press.join()
             self.assertTrue(interrupt.stopped)
+        limit.cancel()
+        os.close(end)
 
-    def test_an_error_of_the_call_arrives(self) -> None:
-        with _Interrupt(2) as interrupt, self.assertRaises(BrokenPipeError):
-            interrupt.call(self.fail_with, BrokenPipeError())
+    def test_all_calls_share_one_thread_and_an_error_arrives(self) -> None:
+        """One thread for each chunk took more than twice the CPU time."""
+        with _Interrupt(2) as interrupt:
+            self.assertEqual(len({interrupt.call(threading.get_ident) for _ in range(100)}), 1)
+            with self.assertRaises(BrokenPipeError):
+                interrupt.call(self.fail_with, BrokenPipeError())
+            self.assertEqual(interrupt.call(int, "7"), 7)
 
     @staticmethod
     def fail_with(error: Exception) -> None:
@@ -1168,8 +1186,45 @@ class InterruptTests(unittest.TestCase):
             time.sleep(0.5)
             process.send_signal(signal.SIGINT)
             out, err = process.communicate(timeout=60)
+            again = subprocess.run(
+                [sys.executable, "-c", self.script(False, command)],
+                cwd=Path(__file__).resolve().parent, capture_output=True, timeout=60,
+            )  # fmt: skip
         self.assertEqual((process.returncode, out), (EXIT_INTERRUPTED, b""), err)
         self.assertIn(b"Continue: local-voice-live transcribe", err)
+        self.assertNotIn(b"Traceback", err)
+        self.assertEqual((again.returncode, again.stdout.split()), (EXIT_OK, [b"heard"]), again.stderr)
+
+    def test_a_press_at_the_end_does_not_wait_for_the_engine(self) -> None:
+        """After the last line the command closes the engine. Ctrl+C raised there, and left the journal open."""
+        with tempfile.TemporaryDirectory() as folder:
+            script = self.script(False, ["stream", "--journal", folder]).replace(
+                "sys.exit(", "import local_voice_runtime.host as host, time; close = host.EngineHost.close;"
+                "host.EngineHost.close = lambda self, timeout=5: (timeout and time.sleep(30), close(self, timeout));sys.exit("
+            )  # fmt: skip
+            process = subprocess.Popen(
+                [sys.executable, "-c", script], cwd=Path(__file__).resolve().parent,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )  # fmt: skip
+            self.addCleanup(process.kill)
+            limit = threading.Timer(60, process.kill)
+            limit.start()
+            self.addCleanup(limit.cancel)
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(_tone(1.0, 16000, amp=8000))
+            process.stdin.close()
+            process.stdin = None  # communicate() would flush it.
+            for line in process.stdout:
+                if json.loads(line)["type"] == "end":
+                    break
+            time.sleep(0.5)
+            begin = time.monotonic()
+            process.send_signal(signal.SIGINT)
+            time.sleep(0.2)
+            process.send_signal(signal.SIGINT)
+            _, err = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, EXIT_OK, err)
+        self.assertLess(time.monotonic() - begin, 10)
         self.assertNotIn(b"Traceback", err)
 
     def test_the_second_ctrl_c_stops_at_once(self) -> None:

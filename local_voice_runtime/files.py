@@ -34,13 +34,13 @@ def transcribe_file(
     on_engine_error: Literal["stop", "gap"] = "stop",
 ) -> Any:
     """Transcribe a seekable WAV file, resuming from store.stored.confirmed_sample when provided."""
-    return transcribe(
+    return _transcribe(
         path, engine, vad=vad, options=options, store=store, on_event=on_event, repair=repair,
         on_engine_error=on_engine_error, call=lambda work, *args, **given: work(*args, **given),
     )  # fmt: skip
 
 
-def transcribe(
+def _transcribe(
     path: str | Path,
     engine: EngineFactory | Any,
     *,

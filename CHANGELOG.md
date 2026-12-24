@@ -6,7 +6,10 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
 ### Fixed
 
-- Ctrl+C could come in the middle of a lock of the session. The command `local-voice-live` then waited forever, or ended with `RuntimeError: release unlocked lock`: in 2 of 460 runs of a test on a busy computer. It concerned the second Ctrl+C of `stream` and each Ctrl+C of `transcribe`. A journal lost nothing. Now the key only leaves a mark, and the command stops at the next safe place. 520 runs of the same test had no fault. A request that the engine does not answer no longer holds the end for 5 seconds. If even the end waits for something, another Ctrl+C after one second ends the process.
+- One Ctrl+C in a terminal also reaches the process of the engine. In the first moments of `stream`, while Python started there, it ended that process, and the text of all speech so far was lost with `process-died`: in 35 of 54 runs. Now the engine never hears it, on macOS and Linux. The class `EngineHost` with `isolation="process"` has the same protection.
+- The second Ctrl+C of `stream` and each one of `transcribe` could come in the middle of a lock of the session. The command then waited forever, or ended with `RuntimeError: release unlocked lock`, in 2 of 460 runs on a busy computer. Now the key only leaves a mark, and the command stops at the next safe place.
+- A request that the engine does not answer held the end for 5 seconds after the second Ctrl+C. It ends at once.
+- Ctrl+C while the command closed the engine gave a Python error and left the journal open. If the end itself waits for something, another Ctrl+C after one second ends the process.
 
 ## 0.2.0
 

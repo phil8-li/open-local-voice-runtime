@@ -437,6 +437,17 @@ class ProcessHostTests(HostCase):
         self.assertTrue(worker._connection.poll(WAIT), "still running")
         self.assertEqual(worker._connection.recv(), Recognition("cut"))
 
+    def test_ctrl_c_during_its_start_does_not_end_the_child(self):
+        """A terminal sends it to the child too. It died while Python started there, and all speech so far was lost."""
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        for pause in (0, 0.03, 0.1):
+            worker = _ProcessWorker(ScriptEngine, False)
+            self.addCleanup(worker.kill)
+            time.sleep(pause)
+            os.kill(worker._process.pid, signal.SIGINT)
+            self.assertEqual(worker.load(), EngineInfo("script"), f"after {pause} s")
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), before)
+
     def test_a_result_that_cannot_be_pickled_is_a_failure(self):
         host = self.process_host()
         self.assertEqual(ask(host, b"l")[1].get(timeout=WAIT).code, "engine-failed")
