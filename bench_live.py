@@ -298,7 +298,19 @@ def _replace_zh_numbers(text: str) -> str:
         text,
     )
 
-    text = _ZH_NUM_RE.sub(lambda m: _replace_zh_number_match(m.group(0)), text)
+    def _number_sub(match: re.Match[str]) -> str:
+        converted = _replace_zh_number_match(match.group(0))
+        if converted == match.group(0):
+            return converted
+        # "basketball一个" is a word and a number. As digits the two would become one token.
+        before, after = text[: match.start()][-1:], text[match.end() :][:1]
+        return (
+            (" " if before.isascii() and before.isalpha() else "")
+            + converted
+            + (" " if after.isascii() and after.isalpha() else "")
+        )
+
+    text = _ZH_NUM_RE.sub(_number_sub, text)
     # Currency normalization in Chinese
     text = re.sub(r"(\d+(?:\.\d+)?)\s*(?:美元|美金)", r"$\1", text)
     text = re.sub(r"(?:人民币|人民幣)?\s*(\d+(?:\.\d+)?)\s*(?:元|块|塊)", r"¥\1", text)

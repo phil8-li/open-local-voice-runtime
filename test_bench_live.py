@@ -72,6 +72,9 @@ class NormalizerAndScriptTests(unittest.TestCase):
 
     def test_chinese_numbers_percent_currency(self) -> None:
         self.assertEqual(normalize_eval_text("二十", "zh"), "20")
+        # A Chinese number beside a Latin word stays a token of its own, or a comma changes the score.
+        self.assertEqual(_tokenize_normalized("一个是tea一个是ice二十cup", "mixed"),
+                         _tokenize_normalized("一个是 tea，一个是 ice, 20 cup。", "mixed"))
         self.assertEqual(normalize_eval_text("一百二十三", "zh"), "123")
         self.assertEqual(normalize_eval_text("百分之五十", "zh"), "50%")
         self.assertEqual(normalize_eval_text("五十元", "zh"), "¥50")
