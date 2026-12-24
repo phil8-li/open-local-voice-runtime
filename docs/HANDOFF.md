@@ -17,7 +17,7 @@ Read in this order: [architecture](ARCHITECTURE.md) for the invariants, [API](AP
 | Delay targets are missed | They were measured on a busy machine. Only a quiet run can show if the targets hold | `bench_live.py` on a quiet machine. It drives the real session |
 | Mixed speech is at or above 10% errors, and 2 to 5% of spoken numbers are wrong | A limit of the models | Another model, or a lower expectation |
 | With the 0.6B model, 10.3% of the stable texts change in the final. The target is 8% | The model changes early words when it hears more | `stable_holdback=4` changed fewer, and showed 10% less stable text |
-| `dist/index.js` grew by 2,464 bytes. The plan was 1,536 | Gap and resume events, repair of broken characters, overflow reports, the join rule | None planned |
+| `dist/index.js` grew by 2,463 bytes. The plan was 1,536 | Gap and resume events, repair of broken characters, overflow reports, the join rule | None planned |
 | A word can be lost at a forced cut of the old `LongAudioSession` | 465 of 650,987 words in a model with moving times | Use `LiveSession` |
 | Windows and Linux with a neural engine | No machine | Run `bench_live.py` there |
 
