@@ -23,14 +23,14 @@ from .contracts import (
     EngineError,
     Event,
     LiveOptions,
-    Partial,
     Problem,
     SAMPLE_RATE,
+    WireEncoder,
     join_transcript,
     to_wire,
 )
-from .files import transcribe_file
-from .journal import Journal, JournalError
+from .files import SKIPPABLE, transcribe_file
+from .journal import Journal, JournalError, Spool
 
 EXIT_OK = 0
 EXIT_BAD_INPUT = 2
@@ -176,6 +176,10 @@ def _continue_stream_command(args: argparse.Namespace) -> str:
     parts.extend(["--journal", journal_dir])
     if args.recording_id != "stream":
         parts.extend(["--recording-id", args.recording_id])
+    if args.spool:
+        parts.append("--spool")
+    if args.on_engine_error != "stop":
+        parts.extend(["--on-engine-error", args.on_engine_error])
     return " ".join(shlex.quote(p) for p in parts)
 
 
@@ -214,10 +218,15 @@ class _Interrupt:
         return data
 
 
+_LIVE_SOURCE = "If the recorder went on, add --start-sample with its position, so that the missing audio becomes a gap."
+
+
 def _report_interrupt(command: str, args: argparse.Namespace, *, err: TextIO) -> int:
     err.write("Stopped before the end.\n")
     if args.journal is not None:
         err.write(f"Continue: {command}\n")
+        if args.command == "stream":
+            err.write(f"{_LIVE_SOURCE}\n")
     return EXIT_INTERRUPTED
 
 
@@ -299,6 +308,9 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
             phrases=bool(args.phrase),
             memory_mb=args.memory_mb,
         )
+        options = LiveOptions(
+            language=args.language, phrases=tuple(args.phrase), partials=False, speculate_ms=0
+        )
     except EngineError as error:
         err.write(f"{error.code}: {error.detail}\n")
         if error.hint:
@@ -351,13 +363,6 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> in
                 )
                 return EXIT_INCOMPLETE
             return EXIT_OK
-
-        options = LiveOptions(
-            language=args.language,
-            phrases=tuple(args.phrase),
-            partials=False,
-            speculate_ms=0,
-        )
 
         def _on_event(event: Event) -> None:
             if isinstance(event, Commit):
@@ -478,9 +483,12 @@ def _cmd_stream(
 
     # Validate normalizer arguments before loading any engine or opening a journal.
     try:
-        PcmNormalizer(args.rate, args.channels, args.sample_format)
+        PcmNormalizer(args.rate, args.channels, args.sample_format, start_sample=args.start_sample or 0)
     except (InvalidAudioError, ValueError) as error:
         err.write(f"invalid-audio: {error}\n")
+        return EXIT_BAD_INPUT
+    if args.spool and args.journal is None:
+        err.write("invalid-options: --spool stores its audio in the folder of --journal, so it needs that option\n")
         return EXIT_BAD_INPUT
 
     try:
@@ -491,6 +499,7 @@ def _cmd_stream(
             phrases=bool(args.phrase),
             memory_mb=args.memory_mb,
         )
+        options = LiveOptions(language=args.language, phrases=tuple(args.phrase))
     except EngineError as error:
         err.write(f"{error.code}: {error.detail}\n")
         if error.hint:
@@ -502,23 +511,16 @@ def _cmd_stream(
 
     recording_id = args.recording_id
     store: Journal | None = None
+    spool: Spool | None = None
     engine_host: Any = None
-    emit_lock = threading.Lock()
-    last_input_end = 0
+    emit_lock = threading.Lock()  # Two threads write: this one for `input`, the session for its events.
+    # With a journal, a receiver may have heard an earlier process of this recording.
+    encoder = WireEncoder(recording_id, continued=args.journal is not None)
 
-    def _write_json(obj: dict[str, object]) -> None:
-        _write_text(
-            out, json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
-        )
-        out.flush()
-
-    def _ensure_input(end_sample: int) -> None:
-        nonlocal last_input_end
-        if end_sample > last_input_end:
-            _write_json(
-                {"type": "input", "recordingId": recording_id, "endSample": end_sample}
-            )
-            last_input_end = end_sample
+    def _write_lines(lines: list[dict[str, object]]) -> None:
+        for line in lines:
+            _write_text(out, json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
+            out.flush()
 
     try:
         if args.journal is not None:
@@ -532,26 +534,28 @@ def _cmd_stream(
                 )
                 return EXIT_BAD_INPUT
             for stored_commit in store.commits():
-                _ensure_input(stored_commit.end_sample)
-                _write_json(to_wire(stored_commit, recording_id))
-
-        start_sample = store.stored.confirmed_sample if store is not None else 0
-        normalizer = PcmNormalizer(
-            args.rate,
-            args.channels,
-            args.sample_format,
-            start_sample=start_sample,
-        )
-        options = LiveOptions(language=args.language, phrases=tuple(args.phrase))
-        stop_requested = threading.Event()
+                _write_lines(encoder.encode(stored_commit))
+            if args.spool:
+                spool = Spool(args.journal, recording_id)
+        stop_requested, started = threading.Event(), threading.Event()
 
         def _on_event(event: Event) -> None:
             with emit_lock:
-                if isinstance(event, (Partial, Commit)):
-                    _ensure_input(event.end_sample)
-                _write_json(to_wire(event, recording_id))
-            if isinstance(event, Problem) and not event.recoverable:
+                _write_lines(encoder.encode(event))
+            if not isinstance(event, Problem):
+                return
+            if args.on_engine_error == "gap" and event.recoverable and event.code in SKIPPABLE:
+                started.wait()  # Audio from the spool can fail before the constructor below has returned.
+                session.resume(skip_utterance=True)
+            elif not event.recoverable:
                 stop_requested.set()
+
+        def _feed(chunk: Any) -> bool:
+            if not session.feed(chunk.pcm, start_sample=chunk.start_sample, timeout=None):
+                return False
+            with emit_lock:  # Only now: the lines never promise audio that the session refused.
+                _write_lines(encoder.input(chunk.start_sample + len(chunk.pcm) // 2))
+            return True
 
         frame_bytes = args.channels * _SAMPLE_WIDTHS[args.sample_format]
         read_chunk = getattr(stdin, "read1", stdin.read)
@@ -564,7 +568,16 @@ def _cmd_stream(
             recording_id=recording_id,
             on_event=_on_event,
             store=store,
+            spool=spool,
         ) as session:
+            started.set()
+            start_sample = session.next_sample if args.start_sample is None else args.start_sample
+            if start_sample > session.next_sample:
+                session.skip(start_sample - session.next_sample, "discontinuity")
+            with emit_lock:
+                _write_lines(encoder.input(session.next_sample))
+            normalizer = PcmNormalizer(args.rate, args.channels, args.sample_format, start_sample=start_sample)
+            refused = False
             while not stop_requested.is_set():
                 raw = interrupt.read(read_chunk, 4096)
                 if not raw:
@@ -578,15 +591,9 @@ def _cmd_stream(
                     raw = raw[:-rem]
                 if not raw:
                     continue
-                for chunk in normalizer.push(raw):
-                    end_sample = chunk.start_sample + len(chunk.pcm) // 2
-                    with emit_lock:
-                        _ensure_input(end_sample)
-                    if not session.feed(
-                        chunk.pcm, start_sample=chunk.start_sample, timeout=None
-                    ):
-                        stop_requested.set()
-                        break
+                if not all(map(_feed, normalizer.push(raw))):
+                    refused = True
+                    stop_requested.set()
             if interrupt.stopped.is_set():
                 err.write("Stopped. Writing the rest of the text; press Ctrl+C again to drop it.\n")
                 err.flush()
@@ -595,14 +602,10 @@ def _cmd_stream(
                     f"warning: dropped {len(carry)} trailing incomplete PCM byte(s) at end of stream\n"
                 )
             if not stop_requested.is_set():
-                for chunk in normalizer.flush():
-                    end_sample = chunk.start_sample + len(chunk.pcm) // 2
-                    with emit_lock:
-                        _ensure_input(end_sample)
-                    if not session.feed(
-                        chunk.pcm, start_sample=chunk.start_sample, timeout=None
-                    ):
-                        break
+                refused = not all(map(_feed, normalizer.flush()))
+            if refused and spool is not None and session.stats()["state"] in ("loading", "recording"):
+                # The spool is full or broken. A completed end would hide the audio that it refused.
+                session._abandon("failed", False)
             report = session.finish()
     except KeyboardInterrupt:
         return _report_interrupt(_continue_stream_command(args), args, err=err)
@@ -621,6 +624,8 @@ def _cmd_stream(
     finally:
         if engine_host is not None:
             engine_host.close()
+        if spool is not None:
+            spool.close()
         if store is not None:
             store.close()
 
@@ -639,7 +644,7 @@ def _cmd_stream(
         f"confirmed_sample={report.confirmed_sample}).\n"
     )
     if args.journal is not None:
-        err.write(f"Continue: {_continue_stream_command(args)}\n")
+        err.write(f"Continue: {_continue_stream_command(args)}\n{_LIVE_SOURCE}\n")
     else:
         err.write(
             "Progress was not saved because --journal was not set. "
@@ -663,6 +668,12 @@ def _add_engine_flags(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         help="Largest model to load, in MB (default: a quarter of the memory)",
+    )
+    parser.add_argument(
+        "--on-engine-error",
+        choices=("stop", "gap"),
+        default="stop",
+        help="Stop when the engine fails on an utterance, or record it as a named gap and go on",
     )
 
 
@@ -694,12 +705,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format",
     )
-    p_tx.add_argument(
-        "--on-engine-error",
-        choices=("stop", "gap"),
-        default="stop",
-        help="Stop on recoverable engine failure or record a named gap",
-    )
 
     p_st = sub.add_parser("stream", help="Transcribe raw PCM from stdin as JSON lines")
     p_st.add_argument(
@@ -712,11 +717,20 @@ def _build_parser() -> argparse.ArgumentParser:
         default="s16",
         help="Input PCM sample format",
     )
+    p_st.add_argument(
+        "--start-sample",
+        type=int,
+        default=None,
+        help="Position of the first input sample in the recording, in 16 kHz samples (default: where the journal ends)",
+    )
     _add_engine_flags(p_st)
     p_st.add_argument(
         "--journal", default=None, help="Directory for crash-safe journal"
     )
     p_st.add_argument("--recording-id", default="stream", help="Recording identifier")
+    p_st.add_argument(
+        "--spool", action="store_true", help="Also keep the audio without final text in the journal folder"
+    )
 
     return parser
 

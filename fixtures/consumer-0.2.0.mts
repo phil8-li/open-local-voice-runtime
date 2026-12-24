@@ -5,6 +5,7 @@ import {
   type LongAudioEndEvent,
   type LongAudioEvent,
   type LongAudioGapEvent,
+  type LongAudioResumeEvent,
   type LongAudioWord,
 } from "@phil8-li/open-local-voice-runtime"
 import { createPcmNormalizer, encodePcm16, type PcmChunk, type PcmNormalizer } from "@phil8-li/open-local-voice-runtime/pcm"
@@ -12,7 +13,8 @@ import { createPcmNormalizer, encodePcm16, type PcmChunk, type PcmNormalizer } f
 const session = createLongAudioSession({ recordingId: "r" })
 const gap: LongAudioGapEvent = { type: "gap", recordingId: "r", segmentIndex: 0, startSample: 0, endSample: 1, reason: "sleep" }
 const end: LongAudioEndEvent = { type: "end", recordingId: "r", state: "completed", endSample: 1 }
-export const events: LongAudioEvent[] = [gap, end]
+const resume: LongAudioResumeEvent = { type: "resume", recordingId: "r" }
+export const events: LongAudioEvent[] = [gap, resume, end]
 const result = session.push(gap)
 if (result.status === "accepted") {
   for (const { kind, reason, words = [] } of result.commits) {

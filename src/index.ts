@@ -647,8 +647,11 @@ export type LongAudioEndEvent = {
   state: "completed" | "cancelled" | "failed"
   endSample: number
 }
+/** The producer goes on, after an `error` or in a new process, with the first sample that has no final. */
+export type LongAudioResumeEvent = { type: "resume"; recordingId: string }
 export type LongAudioEvent =
   | { type: "input"; recordingId: string; endSample: number }
+  | LongAudioResumeEvent
   | LongAudioSegment
   | LongAudioGapEvent
   | LongAudioEndEvent
@@ -793,6 +796,7 @@ function longAudioSnapshot(raw: unknown, sessionId: string): LongAudioSnapshot |
           !fits(retryHint, VOICE_STREAM_MAX_TEXT_BYTES) || typeof recoverable !== "boolean") return null
       return { type, recordingId, reason: wellFormed(reason), retryHint: wellFormed(retryHint), recoverable }
     }
+    if (type === "resume") return { type, recordingId }
     const endSample = field(raw, "endSample")
     if (!isOffset(endSample)) return null
     if (type === "input") return { type, recordingId, endSample: endSample + 0 }
@@ -829,7 +833,8 @@ function longAudioSnapshot(raw: unknown, sessionId: string): LongAudioSnapshot |
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
  * contiguous range; even silence needs an empty final, and audio that was never
  * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
- * error replay from retryFromSample on resume. A producer's `end` finishes the session.
+ * error replay from retryFromSample on resume(). A producer that sends again itself
+ * says so with a `resume` event. Its `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export function createLongAudioSession({
@@ -901,6 +906,13 @@ export function createLongAudioSession({
     error = null
   }
 
+  function resume(): void {
+    if (status === "recoverable") {
+      status = "recording"
+      error = null
+    }
+  }
+
   function push(raw: unknown): LongAudioPushResult {
     if (terminal()) return { status: "ignored", reason: "terminal" }
     const event = longAudioSnapshot(raw, recordingId)
@@ -911,6 +923,11 @@ export function createLongAudioSession({
       interrupt(event.reason, event.retryHint, event.recoverable)
       return { status: "accepted", commits: [] }
     }
+    if (event.type === "resume") {
+      pending.clear() // Partials of a producer that is gone would refuse the lower revisions of the new one.
+      resume()
+      return { status: "accepted", commits: [] }
+    }
     if (event.type === "input") {
       // Continue measuring missing audio during a disconnect, without retaining it.
       if (event.endSample < input) return { status: "ignored", reason: "stale-or-duplicate" }
@@ -919,7 +936,10 @@ export function createLongAudioSession({
     }
     if (event.type === "end") {
       input = Math.max(input, event.endSample)
-      if (event.state === "completed") complete(true)
+      if (event.state === "completed") {
+        if (status !== "recording") return { status: "ignored", reason: "paused" }
+        complete(true)
+      }
       else if (event.state === "cancelled") cancel()
       else interrupt("producer-failed", "Replay the audio in a new recording", false)
       return { status: "accepted", commits: [] }
@@ -959,10 +979,7 @@ export function createLongAudioSession({
   return {
     push, state,
     resume() {
-      if (status === "recoverable") {
-        status = "recording"
-        error = null
-      }
+      resume()
       return state()
     },
     finish() {

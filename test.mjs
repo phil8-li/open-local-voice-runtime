@@ -1828,6 +1828,39 @@ test("the producer's end completes, cancels or fails the session", () => {
   assert.equal(s.state().state, "recording")
 })
 
+test("a producer that goes on says so, after an error and in a new process", () => {
+  const fault = { type: "error", recordingId: "long", reason: "storage-failed", recoverable: true, retryHint: "wait" }
+  const resume = { type: "resume", recordingId: "long" }
+  const end = { type: "end", recordingId: "long", state: "completed", endSample: 32000 }
+
+  let s = longSession(2)
+  s.push(longSegment(0))
+  s.push(fault)
+  assert.equal(s.push(longSegment(1)).reason, "paused")
+  assert.deepEqual(s.push(end), { status: "ignored", reason: "paused" }) // Not accepted: nothing ended.
+  assert.equal(s.state().state, "recoverable")
+  assert.deepEqual(s.push(JSON.stringify(resume)), { status: "accepted", commits: [] })
+  assert.deepEqual([s.state().state, s.state().error], ["recording", null])
+  assert.equal(s.push(longSegment(1)).commits.length, 1)
+  assert.equal(s.push(end).status, "accepted")
+  assert.equal(s.state().state, "completed")
+  assert.equal(s.push(resume).reason, "terminal")
+
+  s = longSession(2)
+  s.push(longSegment(0, { isFinal: false, revision: 9 }))
+  assert.equal(s.push(longSegment(0, { revision: 3 })).reason, "stale-or-duplicate")
+  s.push(resume)
+  assert.equal(s.state().partialText, "")
+  assert.equal(s.push(longSegment(0, { revision: 3 })).commits.length, 1)
+  assert.equal(s.push(longSegment(0, { revision: 10 })).reason, "stale-or-duplicate") // A commit stays.
+  assert.equal(s.push({ type: "resume", recordingId: "other" }).reason, "recording-mismatch")
+  assert.equal(s.push({ type: "resume" }).reason, "invalid")
+
+  s.push({ ...fault, recoverable: false })
+  assert.equal(s.push(resume).reason, "terminal")
+  assert.equal(s.state().state, "failed")
+})
+
 test("valid optional fields arrive, bad ones never cost a final", () => {
   const extras = { kind: "speech", stableText: "ch", language: "zh", forced: true, revised: false, levelDbfs: -51.5,
     words: [{ text: "check", startSample: 100, endSample: 9000 }] }

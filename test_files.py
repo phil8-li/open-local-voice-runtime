@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import io
 import json
 import math
@@ -42,7 +43,7 @@ from local_voice_runtime.contracts import (
     join_transcript,
 )
 from local_voice_runtime.files import transcribe_file
-from local_voice_runtime.journal import Journal
+from local_voice_runtime.journal import Journal, Spool
 
 
 def _make_wav(
@@ -620,7 +621,9 @@ class CliTests(unittest.TestCase):
         events = [
             json.loads(line) for line in out.getvalue().splitlines() if line.strip()
         ]
-        # First two events must be input(16000) followed by stored commit 0
+        # A receiver can still have partials of the process before, so it hears first that a new one goes on.
+        self.assertEqual(events.pop(0), {"type": "resume", "recordingId": "stream"})
+        # The next two events must be input(16000) followed by stored commit 0
         self.assertEqual(
             events[0], {"type": "input", "recordingId": "stream", "endSample": 16000}
         )
@@ -917,6 +920,101 @@ class HeardEngine:
 
     def close(self) -> None:
         pass
+
+
+class FailsOnce(HeardEngine):
+    """It never understands the second of three utterances, the one at 2 s."""
+
+    def run(self, request: RecognitionRequest) -> Recognition:
+        if 24_000 < request.start_sample < 40_000:
+            raise RuntimeError("model error")
+        return super().run(request)
+
+
+def no_engine() -> HeardEngine:
+    raise EngineError("engine-unavailable", "no model", "install it")
+
+
+class RealStreamTests(unittest.TestCase):
+    """`stream` with the real session, journal, spool and engine process."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = tmp.name
+
+    def stream(self, pcm: bytes, *options: str, engine: object = HeardEngine) -> tuple[int, list[dict[str, object]], str]:
+        from local_voice_runtime.vad import EnergyVad
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("local_voice_runtime.engines.select_engine", return_value=engine),
+            patch("local_voice_runtime.vad.select_vad", EnergyVad),
+        ):
+            code = main(["stream", *options], stdin=io.BytesIO(pcm), stdout=out, stderr=err)
+        return code, [json.loads(line) for line in out.getvalue().splitlines()], err.getvalue()
+
+    def test_input_never_promises_audio_that_was_refused(self) -> None:
+        code, events, _ = self.stream(_tone(65.0), engine=no_engine)
+        self.assertEqual(code, EXIT_BAD_INPUT)
+        self.assertEqual(events[-1]["type"], "end")
+        inputs = [event["endSample"] for event in events if event["type"] == "input"]
+        self.assertGreater(len(inputs), 100)
+        self.assertEqual(max(inputs), events[-1]["endSample"])
+
+    def test_one_bad_utterance_can_become_a_gap(self) -> None:
+        pcm = (_tone(1.0) + bytes(32_000)) * 3
+        code, events, _ = self.stream(pcm, "--on-engine-error", "gap", engine=FailsOnce)
+        self.assertEqual((code, events[-1]["state"], events[-1]["gaps"]), (EXIT_OK, "completed", 1))
+        self.assertEqual([event["text"] for event in events if event.get("isFinal") and event["text"]], ["heard"] * 2)
+        kinds = [event["type"] for event in events]
+        at = kinds.index("error")
+        self.assertEqual(kinds[at + 1 : at + 3], ["resume", "gap"])
+        code, events, _ = self.stream(pcm, engine=FailsOnce)  # The default is still to stop.
+        self.assertEqual((code, events[-1]["state"]), (EXIT_INCOMPLETE, "failed"))
+
+    def crashed(self) -> None:
+        """What a killed process leaves: 1 s with text, and 2 s of speech without."""
+        with Journal.open(self.folder, "stream", fsync=False) as store, Spool(self.folder, "stream") as spool:
+            store.append(Commit(0, 16_000, 0, "speech", revision=1, text="stored"))
+            spool.write(16_000, _tone(2.0))
+
+    def test_a_spool_brings_back_the_audio_of_a_killed_process(self) -> None:
+        self.crashed()
+        code, events, _ = self.stream(bytes(32_000), "--journal", self.folder, "--spool")
+        self.assertEqual((code, events[-1]["endSample"], events[-1]["gaps"]), (EXIT_OK, 64_000, 0))
+        self.assertEqual([event["text"] for event in events if event.get("isFinal") and event["text"]], ["stored", "heard"])
+        self.assertEqual(list(Path(self.folder).glob("*.audio/*.pcm")), [])
+
+    def test_a_start_position_names_the_audio_that_nobody_kept(self) -> None:
+        self.crashed()
+        code, events, _ = self.stream(_tone(1.0) + bytes(32_000), "--journal", self.folder, "--start-sample", "128000")
+        self.assertEqual((code, events[-1]["endSample"], events[-1]["gaps"]), (EXIT_OK, 160_000, 1))
+        gap = next(event for event in events if event["type"] == "gap")
+        self.assertEqual((gap["startSample"], gap["endSample"], gap["reason"]), (16_000, 128_000, "discontinuity"))
+
+    def test_a_start_position_before_the_end_of_the_journal_repeats_nothing(self) -> None:
+        self.crashed()
+        code, events, _ = self.stream(bytes(16_000) + _tone(1.0), "--journal", self.folder, "--start-sample", "8000")
+        self.assertEqual((code, events[-1]["endSample"], events[-1]["gaps"]), (EXIT_OK, 32_000, 0))
+
+    def test_a_full_spool_ends_as_incomplete_and_can_continue(self) -> None:
+        with patch("local_voice_runtime.__main__.Spool", partial(Spool, max_seconds=1)):
+            code, events, err = self.stream(_tone(3.0), "--journal", self.folder, "--spool")
+        self.assertEqual((code, events[-1]["type"], events[-1]["state"]), (EXIT_INCOMPLETE, "end", "failed"))
+        self.assertIn("reason=storage-failed", err)
+        self.assertIn("--spool", err)
+        self.assertIn("--start-sample", err)
+        with Journal.open(self.folder, "stream") as store:
+            self.assertFalse(store.stored.ended)
+
+    def test_wrong_options_are_refused_before_an_engine_loads(self) -> None:
+        for options, word in (
+            (("--spool",), "--journal"), (("--start-sample", "-1"), "start_sample"), (("--phrase", "a" * 1025), "invalid-options"),
+        ):
+            code, events, err = self.stream(b"", *options, engine=None)
+            self.assertEqual((code, events), (EXIT_BAD_INPUT, []))
+            self.assertIn(word, err)
 
 
 @unittest.skipIf(sys.platform == "win32", "Windows cannot send Ctrl+C to one child process")

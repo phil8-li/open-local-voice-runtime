@@ -605,6 +605,8 @@ function longAudioSnapshot(raw, sessionId) {
                 return null;
             return { type, recordingId, reason: wellFormed(reason), retryHint: wellFormed(retryHint), recoverable };
         }
+        if (type === "resume")
+            return { type, recordingId };
         const endSample = field(raw, "endSample");
         if (!isOffset(endSample))
             return null;
@@ -649,7 +651,8 @@ function longAudioSnapshot(raw, sessionId) {
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
  * contiguous range; even silence needs an empty final, and audio that was never
  * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
- * error replay from retryFromSample on resume. A producer's `end` finishes the session.
+ * error replay from retryFromSample on resume(). A producer that sends again itself
+ * says so with a `resume` event. Its `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_SEGMENTS, collectText = true, }) {
@@ -719,6 +722,12 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
         finals = transcriptJoiner();
         error = null;
     }
+    function resume() {
+        if (status === "recoverable") {
+            status = "recording";
+            error = null;
+        }
+    }
     function push(raw) {
         if (terminal())
             return { status: "ignored", reason: "terminal" };
@@ -733,6 +742,11 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
             interrupt(event.reason, event.retryHint, event.recoverable);
             return { status: "accepted", commits: [] };
         }
+        if (event.type === "resume") {
+            pending.clear(); // Partials of a producer that is gone would refuse the lower revisions of the new one.
+            resume();
+            return { status: "accepted", commits: [] };
+        }
         if (event.type === "input") {
             // Continue measuring missing audio during a disconnect, without retaining it.
             if (event.endSample < input)
@@ -742,8 +756,11 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
         }
         if (event.type === "end") {
             input = Math.max(input, event.endSample);
-            if (event.state === "completed")
+            if (event.state === "completed") {
+                if (status !== "recording")
+                    return { status: "ignored", reason: "paused" };
                 complete(true);
+            }
             else if (event.state === "cancelled")
                 cancel();
             else
@@ -792,10 +809,7 @@ export function createLongAudioSession({ recordingId, maxSegments = DEFAULT_MAX_
     return {
         push, state,
         resume() {
-            if (status === "recoverable") {
-                status = "recording";
-                error = null;
-            }
+            resume();
             return state();
         },
         finish() {

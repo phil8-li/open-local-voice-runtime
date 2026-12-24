@@ -31,6 +31,7 @@ const line = (text) => process.stdout.write(`${clear}${text}\n`)
 
 let session
 let ignored = 0
+let problem // The reason that was printed last.
 for await (const text of process.argv.includes("--demo") ? demo() : createInterface({ input: process.stdin })) {
   if (!text.trim()) continue
   if (!session) {
@@ -39,14 +40,20 @@ for await (const text of process.argv.includes("--demo") ? demo() : createInterf
     } catch { ignored++; continue } // Not JSON, or no usable recording ID.
   }
   const result = session.push(text)
-  if (result.status !== "accepted") { ignored++; continue }
+  if (result.status !== "accepted") {
+    if (result.reason !== "stale-or-duplicate") ignored++ // A producer that starts again repeats what it stored.
+    continue
+  }
   for (const commit of result.commits) {
     if (commit.kind === "gap") {
       line(`${clock(commit.startSample)}  (${((commit.endSample - commit.startSample) / RATE).toFixed(1)} s missing: ${commit.reason})`)
     } else if (commit.text) line(`${clock(commit.startSample)}  ${commit.text}`)
   }
   const { partialText, stableText, error } = session.state()
-  if (error) line(`${error.reason}: ${error.retryHint}`)
+  if (error?.reason !== problem) {
+    problem = error?.reason
+    line(error ? `${error.reason}: ${error.retryHint}` : "(it goes on)")
+  }
   // Stable text is plain, text that can still change is dim. A pipe gets commits only.
   if (terminal) process.stdout.write(`${clear}${stableText}\x1b[2m${partialText.slice(stableText.length)}\x1b[0m`)
 }

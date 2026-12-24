@@ -19,6 +19,8 @@ from .contracts import (
     Vad,
 )
 
+SKIPPABLE = ("engine-failed", "engine-timeout")  # Problems of one utterance, which can become a gap.
+
 
 def transcribe_file(
     path: str | Path,
@@ -57,7 +59,7 @@ def transcribe_file(
                 if (
                     on_engine_error == "gap"
                     and event.recoverable
-                    and event.code in ("engine-failed", "engine-timeout")
+                    and event.code in SKIPPABLE
                     and session_ref
                 ):
                     session_ref[0].resume(skip_utterance=True)

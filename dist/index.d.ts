@@ -200,11 +200,16 @@ export type LongAudioEndEvent = {
     state: "completed" | "cancelled" | "failed";
     endSample: number;
 };
+/** The producer goes on, after an `error` or in a new process, with the first sample that has no final. */
+export type LongAudioResumeEvent = {
+    type: "resume";
+    recordingId: string;
+};
 export type LongAudioEvent = {
     type: "input";
     recordingId: string;
     endSample: number;
-} | LongAudioSegment | LongAudioGapEvent | LongAudioEndEvent | ({
+} | LongAudioResumeEvent | LongAudioSegment | LongAudioGapEvent | LongAudioEndEvent | ({
     type: "error";
     recordingId: string;
 } & LongAudioError);
@@ -259,7 +264,8 @@ export declare function joinTranscript(parts: Iterable<string>): string;
  * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
  * contiguous range; even silence needs an empty final, and audio that was never
  * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
- * error replay from retryFromSample on resume. A producer's `end` finishes the session.
+ * error replay from retryFromSample on resume(). A producer that sends again itself
+ * says so with a `resume` event. Its `end` finishes the session.
  * The host owns capture, transport, transcript approval and unique recording IDs.
  */
 export declare function createLongAudioSession({ recordingId, maxSegments, collectText, }: LongAudioSessionOptions): LongAudioSession;
