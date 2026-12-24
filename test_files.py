@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import io
 import json
@@ -94,6 +95,14 @@ class _FakeEngineStatus:
     memory_mb: int | None
     reason: str
     install: str
+
+
+@contextmanager
+def _installed(modules: dict[str, ModuleType]):
+    """Replace runtime modules for one test. `from . import live` reads the package, which can hold the real one."""
+    names = {name.rpartition(".")[2]: module for name, module in modules.items()}
+    with patch.dict(sys.modules, modules), patch.multiple("local_voice_runtime", create=True, **names):
+        yield
 
 
 def _make_fake_modules(
@@ -318,7 +327,7 @@ def _make_fake_modules(
                 "Qwen3-ASR-0.6B-8bit",
                 1400,
                 "" if not engine_unavailable else "mlx-audio not installed",
-                "pip install 'open-local-voice-runtime[mlx]'",
+                "pip install '.[mlx]'",
             ),
             _FakeEngineStatus(
                 "pocketsphinx",
@@ -340,7 +349,7 @@ def _make_fake_modules(
             raise EngineError(
                 "engine-unavailable",
                 "no local engine available",
-                "pip install 'open-local-voice-runtime[whisper]'",
+                "pip install '.[whisper]'",
             )
         return lambda: None
 
@@ -377,7 +386,7 @@ class FilesTests(unittest.TestCase):
 
         # 1. Default options disable partials & speculation, feed uses timeout=None
         mods, state = _make_fake_modules(transcripts=["one", "two", "three"])
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             report = transcribe_file(wav_path, lambda: None)
         self.assertEqual(report.state, "completed")
         self.assertEqual(report.text, "one two three")
@@ -392,7 +401,7 @@ class FilesTests(unittest.TestCase):
             fail_on_segment=1, transcripts=["one", "two", "three"]
         )
         with Journal.open(jdir, "rec-1", fsync=False) as store:
-            with patch.dict(sys.modules, mods_fail):
+            with _installed(mods_fail):
                 rep1 = transcribe_file(
                     wav_path, lambda: None, store=store, on_engine_error="stop"
                 )
@@ -404,7 +413,7 @@ class FilesTests(unittest.TestCase):
         # Resume from confirmed_sample (16000) -> feeds only the remaining 1.5 s
         mods_ok, state_ok = _make_fake_modules(transcripts=["one", "two", "three"])
         with Journal.open(jdir, "rec-1", fsync=False) as store:
-            with patch.dict(sys.modules, mods_ok):
+            with _installed(mods_ok):
                 rep2 = transcribe_file(wav_path, lambda: None, store=store)
             self.assertEqual(rep2.state, "completed")
             self.assertTrue(store.stored.ended)
@@ -417,7 +426,7 @@ class FilesTests(unittest.TestCase):
             fail_on_segment=1, transcripts=["one", "two", "three"]
         )
         events: list[object] = []
-        with patch.dict(sys.modules, mods_gap):
+        with _installed(mods_gap):
             rep_gap = transcribe_file(
                 wav_path, lambda: None, on_event=events.append, on_engine_error="gap"
             )
@@ -431,7 +440,7 @@ class FilesTests(unittest.TestCase):
             _make_wav(16000, 1, _tone(1.0, 16000), riff_size=0, data_size=0)
         )
         mods, _ = _make_fake_modules()
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             with self.assertRaises(InvalidAudioError):
                 transcribe_file(wav_path, lambda: None, repair=False)
             rep = transcribe_file(wav_path, lambda: None, repair=True)
@@ -448,7 +457,7 @@ class CliTests(unittest.TestCase):
 
     def test_doctor_text_and_json(self) -> None:
         mods, _ = _make_fake_modules()
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             out, err = io.StringIO(), io.StringIO()
             rc = main(["doctor", "--json"], stdout=out, stderr=err)
             self.assertEqual(rc, EXIT_OK)
@@ -467,7 +476,7 @@ class CliTests(unittest.TestCase):
         wav_path.write_bytes(_make_wav(16000, 1, _tone(2.0, 16000)))
         mods, _ = _make_fake_modules(transcripts=["你好", "世界"])
 
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             # text
             out, err = io.StringIO(), io.StringIO()
             self.assertEqual(
@@ -524,7 +533,7 @@ class CliTests(unittest.TestCase):
 
         # No engine -> exit 2 with exact install command on stderr
         mods_unavail, _ = _make_fake_modules(engine_unavailable=True)
-        with patch.dict(sys.modules, mods_unavail):
+        with _installed(mods_unavail):
             out, err = io.StringIO(), io.StringIO()
             rc = main(["transcribe", str(wav_path)], stdout=out, stderr=err)
             self.assertEqual(rc, EXIT_BAD_INPUT)
@@ -535,7 +544,7 @@ class CliTests(unittest.TestCase):
         mods_inc, _ = _make_fake_modules(
             fail_on_segment=1, transcripts=["SECRET_TRANSCRIPT_WORD", "two"]
         )
-        with patch.dict(sys.modules, mods_inc):
+        with _installed(mods_inc):
             out, err = io.StringIO(), io.StringIO()
             rc = main(
                 ["transcribe", str(wav_path), "--journal", str(jdir)],
@@ -550,7 +559,7 @@ class CliTests(unittest.TestCase):
 
         # Re-running with the same --journal resumes and exits 0 with combined text
         mods_ok, _ = _make_fake_modules(transcripts=["SECRET_TRANSCRIPT_WORD", "two"])
-        with patch.dict(sys.modules, mods_ok):
+        with _installed(mods_ok):
             out, err = io.StringIO(), io.StringIO()
             rc = main(
                 ["transcribe", str(wav_path), "--journal", str(jdir)],
@@ -575,7 +584,7 @@ class CliTests(unittest.TestCase):
             transcripts=["stored-first", "live-second"], emit_partials=True
         )
 
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             rc = main(
                 [
                     "stream",
@@ -620,7 +629,7 @@ class CliTests(unittest.TestCase):
 
         # Invalid sample rate -> exit 2 before touching engine
         out2, err2 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             rc2 = main(
                 ["stream", "--rate", "100"],
                 stdin=io.BytesIO(b""),
@@ -632,7 +641,7 @@ class CliTests(unittest.TestCase):
     def test_stream_refuses_already_ended_journal_completed_and_cancelled(self) -> None:
         jdir = self.dir / "stream_rerun"
         mods1, _ = _make_fake_modules(transcripts=["monday one", "monday two"])
-        with patch.dict(sys.modules, mods1):
+        with _installed(mods1):
             rc1 = main(
                 ["stream", "--journal", str(jdir)],
                 stdin=io.BytesIO(_tone(2.0)),
@@ -644,7 +653,7 @@ class CliTests(unittest.TestCase):
         # Second dictation with the same recording ID must be refused, not silently drop stdin
         mods2, _ = _make_fake_modules(transcripts=["tuesday one", "tuesday two"])
         stdin2, out2, err2 = io.BytesIO(_tone(2.0)), io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods2):
+        with _installed(mods2):
             rc2 = main(
                 ["stream", "--journal", str(jdir)],
                 stdin=stdin2,
@@ -662,7 +671,7 @@ class CliTests(unittest.TestCase):
             j.append(Commit(0, 16000, 0, "speech", text="first"))
             j.finish(End("cancelled", 80000, 1, 0))
         out3, err3 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods2):
+        with _installed(mods2):
             rc3 = main(
                 ["stream", "--journal", str(jdir_cancel)],
                 stdin=io.BytesIO(_tone(1.0)),
@@ -678,7 +687,7 @@ class CliTests(unittest.TestCase):
         wav_path.write_bytes(_make_wav(16000, 1, _tone(2.0)))
         mods1, _ = _make_fake_modules(transcripts=["monday", "end"])
         out1, err1 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods1):
+        with _installed(mods1):
             rc1 = main(
                 ["transcribe", str(wav_path), "--journal", str(jdir)],
                 stdout=out1,
@@ -691,7 +700,7 @@ class CliTests(unittest.TestCase):
         wav_path.write_bytes(_make_wav(16000, 1, _tone(3.0, freq=900)))
         mods2, state2 = _make_fake_modules(transcripts=["tuesday", "is", "new"])
         out2, err2 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods2):
+        with _installed(mods2):
             rc2 = main(
                 ["transcribe", str(wav_path), "--journal", str(jdir)],
                 stdout=out2,
@@ -705,7 +714,7 @@ class CliTests(unittest.TestCase):
         jdir2 = self.dir / "j_rep_partial"
         wav_path.write_bytes(_make_wav(16000, 1, _tone(2.0)))
         mods3, _ = _make_fake_modules(transcripts=["monday", "end"], fail_on_segment=1)
-        with patch.dict(sys.modules, mods3):
+        with _installed(mods3):
             rc3 = main(
                 ["transcribe", str(wav_path), "--journal", str(jdir2)],
                 stdout=io.StringIO(),
@@ -716,7 +725,7 @@ class CliTests(unittest.TestCase):
         wav_path.write_bytes(_make_wav(16000, 1, _tone(3.0, freq=900)))
         mods4, _ = _make_fake_modules(transcripts=["tuesday", "is", "new"])
         out4, err4 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods4):
+        with _installed(mods4):
             rc4 = main(
                 ["transcribe", str(wav_path), "--journal", str(jdir2)],
                 stdout=out4,
@@ -728,7 +737,7 @@ class CliTests(unittest.TestCase):
     def test_stream_drops_trailing_partial_frame_and_finishes_utterance(self) -> None:
         mods, _ = _make_fake_modules(transcripts=["first", "last"])
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             rc = main(
                 ["stream"],
                 stdin=io.BytesIO(_tone(1.5) + b"\x01"),
@@ -753,7 +762,7 @@ class CliTests(unittest.TestCase):
                     fail_on_segment=1, transcripts=["one", "two", "three"]
                 )
                 out, err = io.StringIO(), io.StringIO()
-                with patch.dict(sys.modules, mods):
+                with _installed(mods):
                     rc = main(
                         [
                             "transcribe",
@@ -774,7 +783,7 @@ class CliTests(unittest.TestCase):
         r_fd, w_fd = os.pipe()
         mods, state = _make_fake_modules()
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             reader = os.fdopen(r_fd, "rb")
             t = threading.Thread(
                 target=main,
@@ -801,7 +810,7 @@ class CliTests(unittest.TestCase):
         wav_path = self.dir / "cjk.wav"
         wav_path.write_bytes(_make_wav(16000, 1, _tone(1.0)))
         mods, _ = _make_fake_modules(transcripts=["你好"])
-        with patch.dict(sys.modules, mods), patch.object(sys, "stdin", None):
+        with _installed(mods), patch.object(sys, "stdin", None):
             out_doc, err_doc = io.StringIO(), io.StringIO()
             self.assertEqual(main(["doctor"], stdout=out_doc, stderr=err_doc), EXIT_OK)
             out_tx, err_tx = io.StringIO(), io.StringIO()
@@ -819,7 +828,7 @@ class CliTests(unittest.TestCase):
         raw_buf = io.BytesIO()
         cp1252_out = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
         err_buf = io.StringIO()
-        with patch.dict(sys.modules, mods):
+        with _installed(mods):
             rc = main(["transcribe", str(wav_path)], stdout=cp1252_out, stderr=err_buf)
         cp1252_out.flush()
         self.assertEqual(rc, EXIT_OK)
@@ -834,7 +843,7 @@ class CliTests(unittest.TestCase):
         # 1. Incomplete without --journal explains progress was not saved
         mods_fail, _ = _make_fake_modules(fail_on_segment=1)
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods_fail):
+        with _installed(mods_fail):
             rc = main(["transcribe", str(wav_path)], stdout=out, stderr=err)
         self.assertEqual(rc, EXIT_INCOMPLETE)
         self.assertIn("Progress was not saved", err.getvalue())
@@ -857,7 +866,7 @@ class CliTests(unittest.TestCase):
             j.finish(End("cancelled", 32000, 1, 0))
         mods_ok, _ = _make_fake_modules()
         out3, err3 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods_ok):
+        with _installed(mods_ok):
             rc3 = main(
                 [
                     "transcribe",
@@ -876,7 +885,7 @@ class CliTests(unittest.TestCase):
         # 4. Missing file does not leak local file path in stderr
         secret_missing = self.dir / "secret_missing_name.wav"
         out4, err4 = io.StringIO(), io.StringIO()
-        with patch.dict(sys.modules, mods_ok):
+        with _installed(mods_ok):
             rc4 = main(["transcribe", str(secret_missing)], stdout=out4, stderr=err4)
         self.assertEqual(rc4, EXIT_BAD_INPUT)
         self.assertNotIn("secret_missing_name", err4.getvalue())
