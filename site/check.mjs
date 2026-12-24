@@ -228,8 +228,8 @@ pass("css-units", "no 100vw, bare vh, or transition: all");
 
 // 5. Public hygiene scan across published files
 const pubFiles = [
-  "site/index.html", "site/styles.css", "site/app.js", "site/shader.js", "site/family-shader.js",
-  "site/index.md", "site/setup.md", "site/llms.txt", "site/robots.txt", "site/sitemap.xml",
+  "site/index.html", "site/styles.css", "site/app.js", "site/shader.js", "site/family-shader.js", "site/track.js",
+  "site/index.md", "site/setup.md", "site/llms.txt", "site/llms-full.txt", "site/robots.txt", "site/sitemap.xml",
   "site/compare/index.html", "site/compare/index.md", "DESIGN.md", "CONTRIBUTING.md", "README.md",
 ];
 for (const rel of pubFiles) {

@@ -1,0 +1,239 @@
+# Open Local Voice Runtime — Complete Documentation
+
+> Canonical single-file documentation combining Overview (`index.md`), Setup Runbook (`setup.md`), and Comparison & FAQ (`compare/index.md`).
+
+- Site: https://phil8-li.github.io/open-local-voice-runtime/
+- Repository: https://github.com/phil8-li/open-local-voice-runtime
+- Packages: `@phil8-li/open-local-voice-runtime` / `open-local-voice-runtime` (MIT)
+- Index: https://phil8-li.github.io/open-local-voice-runtime/llms.txt
+
+---
+
+# Open Local Voice Runtime
+
+> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+
+- **Author:** Haoyang (Phil) Li (`phil8-li`)
+- **License:** MIT
+- **Version:** 0.1.0
+- **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
+- **Repository:** https://github.com/phil8-li/open-local-voice-runtime
+- **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
+- **Python Package / CLI:** `open-local-voice-runtime` / `local-voice` (Python 3.10+)
+
+## Core user outcome
+
+A speaker cancels dictation and starts again. A late final from the first recording must never affect the second draft.
+
+## Verified bounds and counts
+
+| Metric | Verified value |
+| --- | --- |
+| Automated tests | 85 total (68 Python `unittest` + 17 Node 24 TypeScript) |
+| Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
+| Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
+| Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
+| Maximum WAV metadata chunks | 1,024 chunks scanned before recognizer startup |
+| Wire JSON & text bounds (TS) | 65,536 UTF-8 wire bytes / 32,768 UTF-8 text bytes |
+| Default queue bounds | 256 buffered events (TS circular FIFO) / 64 chunks (Python `DecodeSession`) |
+| Default segment cap (TS) | 4,096 segments per session/reducer |
+
+## Capabilities
+
+- Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)
+- Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption
+- Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines
+- Zero-dependency TypeScript ESM wire-event parser (parseVoiceStreamEvent) enforcing 65,536-byte wire JSON limits, 32,768-byte text bounds, and own-data-property snapshots
+- Monotonic transcript revision reducer (createVoiceStreamTranscriptReducer) that replaces provisional previews, permanently locks finals, and drops stale or duplicate revisions
+- Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) guaranteeing late finals from cancelled recording A never contaminate recording B
+- Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()
+- Exact-once teardown contract running onReleaseDevice() before onTerminal() across completion, cancel, revoke, and error without masking primary exceptions
+- Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation
+
+## Quickstart
+
+### Python CLI & offline decoder
+
+```sh
+git clone https://github.com/phil8-li/open-local-voice-runtime.git
+cd open-local-voice-runtime && pip install .
+ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav
+local-voice clip.wav
+```
+
+### TypeScript recording-isolated voice sessions
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e
+```
+
+```ts
+import { createRecordingRouter } from "@phil8-li/open-local-voice-runtime";
+
+const router = createRecordingRouter({ maxRecordings: 16, maxBufferedEvents: 256 });
+const rec = router.register("rec-B", {
+  onReleaseDevice: () => releaseMic(),
+  onTerminal: (outcome) => handleTerminal(outcome),
+});
+router.push({ type: "transcript", recordingId: "rec-B", segmentId: "s1", revision: 0, text: "Go forward ten meters.", isFinal: true });
+const events = rec.drainEvents();
+```
+
+## Further reading
+
+- [Coding-agent setup runbook](./setup.md)
+- [Runtime comparison & FAQ](./compare/index.md)
+- [llms.txt index](./llms.txt)
+- [Architecture](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/ARCHITECTURE.md)
+- [Verification & benchmarks](https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/TESTING.md)
+
+---
+
+# Open Local Voice Runtime — Setup Runbook for Coding Agents & Developers
+
+This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by Haoyang (Phil) Li (`phil8-li`).
+
+## Prerequisites
+
+- **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; `typescript` is a devDependency for building).
+- **Python offline decoder**: Python 3.10+ (standard library runs all 68 model-independent tests; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
+- **Audio conversion (optional)**: `ffmpeg` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
+
+## Path 1 — Install the TypeScript package (no Python required)
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0f4ded03b5a046739e482e99fe9a247597bc002e
+```
+
+### Smoke verification (Node 24+ ESM)
+
+```sh
+node --input-type=module -e '
+import assert from "node:assert/strict";
+import {
+  parseVoiceStreamEvent,
+  createVoiceStreamTranscriptReducer,
+  createVoiceSession,
+  createRecordingRouter,
+} from "@phil8-li/open-local-voice-runtime";
+
+const router = createRecordingRouter({ maxRecordings: 8, maxBufferedEvents: 64 });
+const recA = router.register("rec-A");
+const parsed = parseVoiceStreamEvent(JSON.stringify({
+  type: "transcript", recordingId: "rec-A", segmentId: "s1", revision: 0, text: "draft a", isFinal: false
+}));
+assert.ok(parsed);
+assert.equal(router.push(parsed).status, "accepted");
+assert.equal(recA.cancel("restarted").status, "cancelled");
+
+const recB = router.register("rec-B");
+assert.equal(
+  router.push({ type: "transcript", recordingId: "rec-A", segmentId: "s1", revision: 1, text: "late final", isFinal: true }).reason,
+  "recording-mismatch"
+);
+assert.equal(
+  router.push({ type: "transcript", recordingId: "rec-B", segmentId: "s1", revision: 0, text: "clean draft", isFinal: true }).status,
+  "accepted"
+);
+assert.equal(recB.drainEvents()[0].text, "clean draft");
+console.log("OK: recording isolation verified");
+'
+```
+
+## Path 2 — Install the Python decoder & CLI
+
+```sh
+git clone https://github.com/phil8-li/open-local-voice-runtime.git
+cd open-local-voice-runtime
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/local-voice --help
+```
+
+Convert any input recording to the required WAV contract and transcribe offline:
+
+```sh
+ffmpeg -i input.m4a -ac 1 -ar 16000 -c:a pcm_s16le clip.wav
+.venv/bin/local-voice clip.wav
+```
+
+## Run full repository verification (85 tests)
+
+```sh
+npm ci
+npm run typecheck
+npm test
+python3 -m unittest -v
+python3 bench_wer_cer.py --json
+```
+
+Expected results:
+- `npm test`: 17 passing Node 24 tests, 0 failures.
+- `python3 -m unittest -v`: 68 passing Python tests, 0 failures.
+- `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/index.ts`).
+
+## Failure handling & consumer rules
+
+1. **Never recycle a `recordingId`**: `createRecordingRouter` deletes terminated IDs on teardown and does not keep tombstones. Generate a fresh ID per recording.
+2. **Handle backpressure explicitly**: When `session.push()` returns `{ status: "backpressure" }` (or Python `DecodeSession.feed()` returns `False`), call `drain()` / `drainEvents()` and retry. Control events (`end`, `error`) are never blocked by backpressure.
+3. **Never log raw transcripts**: Retain `stats()` for telemetry; it deliberately excludes recording IDs, transcript text, and error reasons.
+4. **Invalid WAV inputs**: Catch `InvalidAudioError` (subclass of `ValueError`) and re-encode to mono 16 kHz signed 16-bit LE PCM within 5 minutes (9,600,000 bytes).
+5. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply `--recognizer module:factory` to `bench_wer_cer.py --manifest` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.
+
+---
+
+# Compare Open Local Voice Runtime with Local and Cloud Speech Runtimes
+
+Open Local Voice Runtime focuses on strict offline PCM/WAV validation, deterministic recording isolation, bounded memory, and zero-dependency TypeScript stream handling rather than shipping large multi-gigabyte neural models.
+
+## Feature comparison matrix
+
+| Capability | Open Local Voice Runtime | whisper.cpp / faster-whisper | Browser Web Speech API | Cloud STT SDKs |
+| --- | --- | --- | --- | --- |
+| Execution model | 100% local CPU (Python) + pure ESM state machine (TS/Browser) | Local CPU/GPU neural inference | Browser-managed (often cloud-backed) | Remote cloud API |
+| Recording-ID cross-talk isolation | Built-in (createRecordingRouter + createVoiceSession) | Host must build | Not built-in | Host must build |
+| Exact-once device release -> terminal | Enforced in DecodeSession and createVoiceSession | Host must build | Best-effort browser events | Host must build |
+| Bounded FIFO backpressure & text-free stats() | Built-in (64 chunks Py / 256 events TS) | Host must build | No queue bounds | Varies by SDK |
+| Default English model footprint | ~30-40 MiB PocketSphinx US English (pluggable Recognizer) | 75 MiB to 3+ GiB weights | None locally | Remote hosted |
+| Mandarin / multilingual neural accuracy | Requires plugging external offline Recognizer | Strong built-in multilingual | Depends on browser vendor | Strong cloud multilingual |
+| English WER & Chinese CER harness | Built-in zero-dep bench_wer_cer.py | Separate tooling | None | Separate tooling |
+| License | MIT (PocketSphinx separate dep) | MIT | Proprietary browser API | Commercial / SaaS |
+
+## When Open Local Voice Runtime fits best
+
+- You need deterministic recording isolation so a cancelled dictation's late final can never overwrite or append to the next draft.
+- You want strict 16 kHz mono 16-bit WAV/PCM validation, split-sample carry, bounded memory, and single-terminal teardown guarantees.
+- You want a zero-dependency TypeScript ESM session/router layer in Node 24+ or the browser paired with any offline or custom transport.
+- You need a lightweight CPU-only US English baseline or a clean Recognizer protocol to plug in your own offline English or Mandarin engine.
+
+## When another tool fits better
+
+- You need out-of-the-box high-accuracy multilingual or noisy-far-field neural transcription without wiring an external model (use whisper.cpp or faster-whisper behind the Recognizer protocol).
+- You need real-time speaker diarization, punctuation restoration, or hosted streaming billing out of the box (use a dedicated ASR server or cloud SDK).
+- You need browser microphone capture UI and OS permission prompts included (Open Local Voice Runtime keeps device ownership and UI strictly in the host).
+
+## Frequently asked questions
+
+### Does Open Local Voice Runtime make any network calls or log user transcripts?
+
+No. Neither the Python decoder nor the TypeScript runtime performs network calls or writes audio or transcript logs. The stats() method deliberately omits recording IDs, transcript text, and error reasons so hosts can collect telemetry without storing speech content.
+
+### How does it prevent a late final from a cancelled recording from contaminating the next draft?
+
+Assign a fresh, never-recycled recordingId to each dictation via createRecordingRouter().register(id) or createVoiceSession({ recordingId }) and tag wire events with that ID. When recording A is cancelled or revoked, the router removes its registration immediately before firing onReleaseDevice and onTerminal, so any late event tagged for recording A returns { status: "ignored", reason: "recording-mismatch" }.
+
+### Can I use the TypeScript package without installing Python or PocketSphinx?
+
+Yes. The Python decoder (local_voice.py) and the TypeScript package (@phil8-li/open-local-voice-runtime) are completely independent with zero runtime coupling. The TypeScript build has zero runtime npm dependencies and runs in Node 24+ ESM and modern browsers.
+
+### Is Mandarin (Chinese) speech recognition bundled by default?
+
+No. The default Python dependency (pocketsphinx>=5.0.4,<6) bundles a US English model only. To transcribe or evaluate Mandarin Chinese CER, plug in a separate offline Mandarin engine through the Recognizer protocol or pass --recognizer module:factory to bench_wer_cer.py --manifest with licensed local audio fixtures.
+
+### What audio format does the Python decoder accept?
+
+transcribe() validates uncompressed mono, 16 kHz, signed 16-bit little-endian PCM WAV files (PCM tag 1 or WAVE_FORMAT_EXTENSIBLE PCM subtype) from 1 frame up to 5 minutes (4,800,000 frames / 9,600,000 bytes) with at most 1,024 RIFF chunks. Invalid inputs raise InvalidAudioError before starting the recognizer.
+
+### How are backpressure and teardown handled during bursts or permission revocation?
+
+In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: "backpressure" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs exactly once before onTerminal.

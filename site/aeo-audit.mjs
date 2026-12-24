@@ -87,7 +87,7 @@ const readSite = (rel) => fs.readFileSync(path.join(SITE, rel), "utf8");
   check("robots-sitemap", robots.includes(`Sitemap: ${BASE}sitemap.xml`), `${BASE}sitemap.xml`);
 
   const sitemap = readSite("sitemap.xml");
-  for (const loc of [BASE, E.compareUrl, `${BASE}index.md`, `${BASE}setup.md`, `${BASE}llms.txt`, `${BASE}compare/index.md`]) {
+  for (const loc of [BASE, E.compareUrl, `${BASE}index.md`, `${BASE}setup.md`, `${BASE}llms.txt`, `${BASE}llms-full.txt`, `${BASE}compare/index.md`]) {
     check(`sitemap-has-${loc.replace(BASE, "/")}`, sitemap.includes(`<loc>${loc}</loc>`));
   }
 }
@@ -97,12 +97,14 @@ const readSite = (rel) => fs.readFileSync(path.join(SITE, rel), "utf8");
   const indexMd = readSite("index.md");
   const setupMd = readSite("setup.md");
   const llms = readSite("llms.txt");
+  const llmsFull = readSite("llms-full.txt");
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   const indexHtml = readSite("index.html");
 
   check("index-md-nonempty", indexMd.length > 1000 && indexMd.includes(E.name), `${indexMd.length} chars`);
   check("setup-md-nonempty", setupMd.length > 1000 && setupMd.includes(E.downloadUrl), `${setupMd.length} chars`);
-  check("llms-txt-links", llms.includes("setup.md") && llms.includes("index.md") && llms.includes("compare/index.md"), `${llms.length} chars`);
+  check("llms-txt-links", llms.includes("setup.md") && llms.includes("index.md") && llms.includes("compare/index.md") && llms.includes("llms-full.txt"), `${llms.length} chars`);
+  check("llms-full-combined", llmsFull.includes(`# ${E.name}`) && llmsFull.includes("Setup Runbook") && llmsFull.includes("## Frequently asked questions"), `${llmsFull.length} chars`);
   check("pin-sha-consistent",
     indexHtml.includes(E.pinnedSha.slice(0, 20)) &&
     indexMd.includes(E.pinnedSha) &&
@@ -121,6 +123,8 @@ if (LIVE_URL) {
     "index.md",
     "setup.md",
     "llms.txt",
+    "llms-full.txt",
+    "favicon.ico",
     "compare/index.md",
     "robots.txt",
     "sitemap.xml",
