@@ -292,6 +292,7 @@ class Journal:
         self._fsync = fsync
         self._broken = False
         self._end: End | None = end
+        self._reopened = False  # An earlier run wrote this file, perhaps without a commit.
 
     @classmethod
     def open(
@@ -489,7 +490,9 @@ class Journal:
                 ended=ended,
                 dropped_bytes=dropped_bytes,
             )
-            return cls(fd, file_path, stored, good_size, fsync=fsync, end=end_record)
+            journal = cls(fd, file_path, stored, good_size, fsync=fsync, end=end_record)
+            journal._reopened = True
+            return journal
         except BaseException:
             _unlock_fd(fd)
             os.close(fd)

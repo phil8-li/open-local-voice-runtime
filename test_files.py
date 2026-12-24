@@ -44,6 +44,7 @@ from local_voice_runtime.contracts import (
 )
 from local_voice_runtime.files import transcribe_file
 from local_voice_runtime.journal import Journal, Spool
+from local_voice_runtime.vad import EnergyVad
 
 
 def _make_wav(
@@ -614,7 +615,8 @@ class CliTests(unittest.TestCase):
                 stderr=err,
             )
         self.assertEqual(rc, EXIT_OK)
-        self.assertEqual(err.getvalue(), "")
+        # Only where a second run goes on. A killed run could not say it.
+        self.assertRegex(err.getvalue(), r"\AThe input goes on at sample 16000 .*--start-sample.*\n\Z")
         self.assertEqual(state["isolations"], ["process"])
         self.assertEqual(state["closed_hosts"], 1)
 
@@ -944,8 +946,6 @@ class RealStreamTests(unittest.TestCase):
         self.folder = tmp.name
 
     def stream(self, pcm: bytes, *options: str, engine: object = HeardEngine) -> tuple[int, list[dict[str, object]], str]:
-        from local_voice_runtime.vad import EnergyVad
-
         out, err = io.StringIO(), io.StringIO()
         with (
             patch("local_voice_runtime.engines.select_engine", return_value=engine),
@@ -985,6 +985,39 @@ class RealStreamTests(unittest.TestCase):
         self.assertEqual((code, events[-1]["endSample"], events[-1]["gaps"]), (EXIT_OK, 64_000, 0))
         self.assertEqual([event["text"] for event in events if event.get("isFinal") and event["text"]], ["stored", "heard"])
         self.assertEqual(list(Path(self.folder).glob("*.audio/*.pcm")), [])
+
+    def test_a_second_run_says_where_it_goes_on(self) -> None:
+        """A killed run cannot name --start-sample, and the audio that it lost left no gap and no message."""
+        pcm = bytes(32_000)
+        self.assertEqual(self.stream(pcm)[2], "")  # No journal.
+        self.assertEqual(self.stream(pcm, "--journal", self.folder, "--recording-id", "new")[2], "")
+        for name, options, sample in (("a", (), 16_000), ("b", ("--spool",), 48_000)):
+            self.folder = str(Path(self.folder, name))
+            self.crashed()
+            code, events, err = self.stream(pcm, "--journal", self.folder, *options)
+            self.assertEqual((code, len(err.splitlines())), (EXIT_OK, 1))
+            self.assertIn(f"sample {sample} ", err)
+            self.assertIn("--start-sample", err)
+            self.assertEqual(events[-1]["endSample"], sample + 16_000)
+        Journal.open(self.folder, "killed before a commit").close()
+        _, _, err = self.stream(pcm, "--journal", self.folder, "--recording-id", "killed before a commit")
+        self.assertIn("sample 0 ", err)
+        self.folder = str(Path(self.folder, "c"))
+        self.crashed()
+        self.assertEqual(self.stream(pcm, "--journal", self.folder, "--start-sample", "16000")[2], "")
+
+    def test_a_closed_standard_error_does_not_end_a_second_run(self) -> None:
+        class Closed(io.StringIO):
+            def write(self, _text: str) -> int:
+                raise BrokenPipeError
+
+        self.crashed()
+        with (
+            patch("local_voice_runtime.engines.select_engine", return_value=HeardEngine),
+            patch("local_voice_runtime.vad.select_vad", EnergyVad),
+        ):
+            options = ["stream", "--journal", self.folder]
+            self.assertEqual(main(options, stdin=io.BytesIO(bytes(32_000)), stdout=io.StringIO(), stderr=Closed()), EXIT_OK)
 
     def test_a_start_position_names_the_audio_that_nobody_kept(self) -> None:
         self.crashed()

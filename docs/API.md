@@ -234,7 +234,7 @@ To start `stream` again after a crash without a hidden loss:
 | `--spool` | Keeps the audio without final text in the folder of `--journal`, and decodes it in the next run. **It stores speech** |
 | `--start-sample N` | Where the first sample of the input sits in the recording, in 16 kHz samples. A recorder that went on passes its own position, and the audio that nobody got becomes a gap. An earlier position repeats nothing |
 
-Without `--start-sample` the input follows directly on what was kept. The highest `endSample` that the new run writes before it reads is that position. If the recorder waited there, nothing is missing. **If it went on, the loss leaves no gap.**
+Without `--start-sample` the input follows directly on what was kept. The highest `endSample` that the new run writes before it reads is that position. With a journal from an earlier run, a line on standard error names it too. If the recorder waited there, nothing is missing. **If it went on, the loss leaves no gap.**
 
 | Exit code | Meaning |
 | --- | --- |

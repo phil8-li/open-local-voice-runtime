@@ -55,7 +55,7 @@ Reasons of a gap: `discontinuity` (`start_sample` jumped), `overrun` (a full buf
 | Gaps with reason `overrun` | The same, with `overflow="gap"` | The same |
 | Gaps with reason `discontinuity` | The source skipped samples | Check the capture callback. In a browser, other work may block the page |
 | Partials change a lot | Normal for text after the stable part | Show `pending` in a lighter style, and insert commits only |
-| After a restart all times are too early, and no gap | The recorder went on while nothing listened, and the new run did not know | Pass `start_sample`, or `--start-sample` to `stream`. `--spool` keeps the audio that had arrived |
+| After a restart all times are too early, and no gap | The recorder went on while nothing listened, and the new run did not know | Pass `start_sample`, or `--start-sample` to `stream`. `--spool` keeps the audio that had arrived. A second run of `stream` names its position on standard error |
 | The final differs from the partial | `revised` is true: the engine had more context | Insert commits only |
 | Fan or music is taken for speech | The energy detector is in use | Install an extra with the neural detector. `doctor` names the detector |
 | A cut in the middle of a sentence | A pause longer than `endpoint_ms`, or 20 s without a pause | Raise `endpoint_ms`. `forced` marks a cut at the length limit |

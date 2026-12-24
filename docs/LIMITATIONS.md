@@ -29,7 +29,7 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 
 - A journal survives the end of the process. After a power loss, the last commits can be missing if the drive did not write its own cache.
 - Journals and spools are not encrypted, and nothing deletes them by itself.
-- **Without a spool, a crash loses the audio after the last commit, and what a recorder sent while nothing ran is lost with any option.** The next run cannot know how much that was. Tell it with `start_sample`, or `--start-sample` for `stream`: the loss then becomes a gap. If you do not, the recording can end as `completed` with 0 gaps, and all later times are too early.
+- **Without a spool, a crash loses the audio after the last commit, and what a recorder sent while nothing ran is lost with any option.** The next run cannot know how much that was. Tell it with `start_sample`, or `--start-sample` for `stream`: the loss then becomes a gap. `stream` names its position on standard error when it goes on with a journal, but it cannot see a loss. If you do not tell it, the recording can end as `completed` with 0 gaps, and all later times are too early.
 - One process writes a recording at a time.
 - Bounds: 1 MiB for one journal line; 10 minutes of audio in a spool by default. A full spool refuses audio with `storage-failed`. One long utterance or silence can fill a spool that is shorter than `max_buffered_s`, and then nothing frees it.
 

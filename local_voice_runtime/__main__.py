@@ -54,6 +54,15 @@ def _write_text(stream: TextIO, text: str) -> None:
             stream.write(text.encode("ascii", "backslashreplace").decode("ascii"))
 
 
+def _notice(err: TextIO, text: str) -> None:
+    """Say something that must not end the work, also when nobody reads the messages."""
+    try:
+        err.write(text)
+        err.flush()
+    except (AttributeError, OSError, ValueError):  # Without a standard error, the stream is None.
+        pass
+
+
 def _fix(hint: str) -> str:
     """The hint of select_engine, with the option of this command in place of its argument."""
     return hint.replace("increase memory_mb to at least", "add --memory-mb").replace("memory_mb", "--memory-mb")
@@ -576,6 +585,9 @@ def _cmd_stream(
                 session.skip(start_sample - session.next_sample, "discontinuity")
             with emit_lock:
                 _write_lines(encoder.input(session.next_sample))
+            if store is not None and store._reopened and args.start_sample is None:
+                # A killed run could not say this, and a loss without a gap looks like a complete recording.
+                _notice(err, f"The input goes on at sample {session.next_sample} (16 kHz). {_LIVE_SOURCE}\n")
             normalizer = PcmNormalizer(args.rate, args.channels, args.sample_format, start_sample=start_sample)
             refused = False
             while not stop_requested.is_set():
