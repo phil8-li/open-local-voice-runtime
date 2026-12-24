@@ -1,20 +1,49 @@
 # Performance
 
-**These are development-machine numbers, not product claims.** Apple M5 Pro, 15 cores, 48 GB, macOS 27.2. Other work used the same processor and GPU, with a load average from 50 to 250. So times are upper bounds, and nobody has repeated them on a quiet machine yet. Run the commands before you rely on a number.
+**These are development-machine numbers, not product claims.** Apple M5 Pro, 15 cores, 48 GB, macOS 27.2. Other work used the same processor and GPU, with a load average from 50 to 290. So times are upper bounds, and nobody has repeated them on a quiet machine yet. Run the commands before you rely on a number.
 
 "0.1.0" is commit `63d456a`, and "0.2.0" is commit `b6d0691` unless a line names another one. p95 is the value that 95% of the measurements stay below.
 
 ## Accuracy on human speech
 
-Recordings from public corpora, without added noise: LibriSpeech test-clean (read English), FLEURS (read Mandarin), ASCEND (conversation in Mandarin and English). 200 whole clips for each language, 4,649 s together. Commit `d838daa`; the engine code is unchanged since then.
+Recordings from public corpora: LibriSpeech test-clean (read English), FLEURS (read Mandarin), ASCEND (conversation in Mandarin and English). 200 whole clips for each language, 4,649 s together. Commit `df65c73`, scored with the rules of commit `460c664`.
 
 | Error rate | Qwen3-ASR 1.7B | Qwen3-ASR 0.6B | Target |
 | --- | --- | --- | --- |
-| English, words | 2.1% | 2.8% | 5% |
+| English, words | 2.0% | 2.7% | 5% |
 | Mandarin, characters | 2.9% (raw 6.2%) | 3.2% (raw 6.9%) | 5% |
-| Mixed | **10.2%, missed** (raw 9.9%) | **10.9%, missed** (raw 11.1%) | 10% |
+| Mixed | 10.0%, at the limit | **10.8%, missed** | 10% |
 
-"Raw" counts `二十` against `20` as an error. The normalized rate does not. The runtime never changes the text. The scorer of this run did not read a number word before a full stop as a number, which is why the normalized rate can be above the raw one. That is fixed, and these clips were not scored again.
+"Raw" counts `二十` against `20` as an error. The normalized rate does not. The runtime never changes the text. In English and mixed speech the two rates differ by about 0.1 points or less.
+
+### Numbers and negations
+
+How many of the numbers and negations in the reference texts are also in the transcript of the same clip. `twenty five`, `二十五` and `25` are equal. The same 600 clips without noise.
+
+| Found | Qwen3-ASR 1.7B | Qwen3-ASR 0.6B | Target |
+| --- | --- | --- | --- |
+| Numbers, English | **23 of 24, missed** | **23 of 24, missed** | 99% |
+| Numbers, Mandarin | **158 of 162, missed** | **158 of 162, missed** | 99% |
+| Numbers, mixed | **78 of 82, missed** | **80 of 82, missed** | 99% |
+| Negations, English | 69 of 69 | 69 of 69 | 99% |
+| Negations, Mandarin | 63 of 63 | 63 of 63 | 99% |
+| Negations, mixed | **48 of 49, missed** | **48 of 49, missed** | 99% |
+
+The samples are small: with fewer than 100 cases, one miss is already below 99%. A number that the engine invents does not show here. Amounts of money are among the numbers and were not counted alone. PocketSphinx, the default engine of 0.1.0, found 31 of 41 numbers and 55 of 69 negations in the same English clips, with a rule that counts each number word.
+
+### Noise and quiet speech
+
+The first 30 clips of each language, changed by a program. This is not a recording in a noisy place.
+
+| Error rate, normalized | 1.7B: unchanged | White noise, 15 dB below the speech | 30 dB quieter | 0.6B: unchanged | White noise | 30 dB quieter |
+| --- | --- | --- | --- | --- | --- | --- |
+| English, words | 2.3% | 2.6% | 2.6% | 3.8% | 4.5% | 3.9% |
+| Mandarin, characters | 2.6% | 3.1% | 3.4% | 2.5% | 4.2% | 3.0% |
+| Mixed | 11.7% | **15.7%** | 11.4% | 11.7% | **12.6%** | 10.8% |
+
+No target was set for noise. Names, dates, acronyms, code words, fast speech and several speakers were [not measured](LIMITATIONS.md#not-verified).
+
+### Other engines, silence and memory
 
 faster-whisper `small` ran on 20 clips for each language, commit `b6d0691`: 7.0% English, 19.0% Mandarin, 40.2% mixed. It misses all three targets. PocketSphinx, the default engine of 0.1.0, made 34.9% word errors on 200 clips of the same English corpus, and knows no other language.
 
@@ -26,19 +55,42 @@ The highest memory of the process was 3,673 MB with the 1.7B model, 2,166 MB wit
 
 ## Delay of live text
 
-60 clips, played on a virtual clock: audio arrives at real speed, and the measured engine time is added. This is not a microphone.
+20 clips for each language through the shipped `LiveSession`, measured by `bench_live.py` at a load average of about 200. "Real" plays the audio at real speed. "Virtual" uses a made-up clock: audio arrives at real speed, and the measured engine time is added. Neither is a microphone. Each value is the median, then p95. All p95 values miss their target, except one.
 
-| Measure, p95 (median) | 0.1.0 | 1.7B | 0.6B | Target |
-| --- | --- | --- | --- | --- |
-| End of speech to final text | 27.98 s (14.48) | **1.34 s (0.89), missed** | **1.34 s (0.73), missed** | 0.8 s |
-| End of the utterance to final text | No live path | **826 ms (379), missed** | **825 ms (218), missed** | 250 ms |
-| First partial text | No live path | **1,123 ms (630), missed** | **1,070 ms (566), missed** | 800 ms |
-| Engine time for one second of audio | Not measured | 0.087 s | 0.064 s | 0.1 s |
-| Stable words that the final changed, of 62 utterances | No partials | **9.7%, missed** | **11.3%, missed** | 8% |
+| End of speech to final text, target 800 ms | English | Mandarin | Mixed |
+| --- | --- | --- | --- |
+| 1.7B, real | 1,348, 3,609 ms | 1,328, 1,814 ms | 896, 1,514 ms |
+| 1.7B, virtual | 2,699, 5,628 ms | 3,390, 9,929 ms | 1,380, 3,009 ms |
+| 0.6B, real | 931, 10,683 ms | 775, 2,516 ms | 1,257, 2,299 ms |
+| 0.6B, virtual | 842, 1,710 ms | 1,338, 2,888 ms | 850, 1,677 ms |
 
-- The 0.1.0 value is for 180 clips with 1 s pauses between them, with a formula for the engine time: 0.04 s, plus 0.027 s for each second of audio. The delay comes from its session, which waits for up to 30 s of audio.
-- The first three rows have fixed parts: 320 ms of speech before the first partial, and 500 ms of silence before an utterance ends. The rest is engine time and grows with the load.
-- With faster-whisper `small` on the busy processor, one second of audio took 1.08 s, so it was slower than speech.
+| End of the utterance to final text, target 250 ms | English | Mandarin | Mixed |
+| --- | --- | --- | --- |
+| 1.7B, real | 917, 3,109 ms | 828, 1,318 ms | 391, 1,014 ms |
+| 1.7B, virtual | 2,200, 5,123 ms | 2,890, 9,441 ms | 849, 2,489 ms |
+| 0.6B, real | 380, 10,183 ms | 291, 2,020 ms | 767, 1,959 ms |
+| 0.6B, virtual | 361, 1,235 ms | 838, 2,548 ms | 408, 1,189 ms |
+
+| First partial text, target 800 ms | English | Mandarin | Mixed |
+| --- | --- | --- | --- |
+| 1.7B, real | 935, 2,365 ms | 825, 2,025 ms | 688, 2,044 ms |
+| 1.7B, virtual | 2,398 ms, too few for p95 | 1,732 ms, too few | 999 ms, too few |
+| 0.6B, real | 590, 2,133 ms | 561, **732 ms, met** | 915, 1,904 ms |
+| 0.6B, virtual | 561, 2,458 ms | 666, 1,480 ms | 764, 2,344 ms |
+
+- **These are the values of a busy machine, and they move a lot with its load.** In other runs, a harness outside the repository that repeats the rules of the session in its own loop gave p95 values from 1.3 to 9.2 s for the end of speech to the final text. It is a model of the session and not the session, so its best run is no result.
+- 0.1.0 needed 14.5 s in the middle case and 28.0 s for p95: its session waits for up to 30 s of audio. That is for 180 clips with 1 s pauses between them, with a formula for the engine time: 0.04 s, plus 0.027 s for each second of audio.
+- Two parts are fixed: 320 ms of speech before the first partial, and 500 ms of silence before an utterance ends. The rest is engine time and grows with the load.
+
+| Engine time for one second of audio, target 0.1 s | 1.7B | 0.6B |
+| --- | --- | --- |
+| 60 clips | 0.087 s | 0.064 s |
+| 600 clips, busier machine | **0.229 s, missed** | **0.182 s, missed** |
+| 780 clips, the run of the accuracy table | **0.196 s, missed** | **0.107 s, missed** |
+
+With faster-whisper `small` on the busy processor, one second of audio took 1.08 s, so it was slower than speech.
+
+The final changed words that a partial had shown as stable in 12 of 113 utterances with the 0.6B model (**10.6%, missed**, target 8%) and in 3 of 75 with the 1.7B model (4.0%).
 
 ```sh
 python3 bench_live.py manifest.json --engine qwen-mlx --json   # Your recordings. The format is in docs/TESTING.md

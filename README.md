@@ -131,7 +131,7 @@ console.log(session.state().state) // completed
 
 - An utterance is cut after 20 s, or 30 s at most. A recording has no length limit.
 - The buffer holds 60 s of audio by default, and 10 minutes at most.
-- On human speech, Qwen3-ASR 0.6B had 2.8% word errors in English and 3.2% character errors in Mandarin. Names, numbers and amounts need a check by a person.
+- On clear human speech, Qwen3-ASR 0.6B had 2.7% word errors in English, 3.2% character errors in Mandarin and 10.8% in mixed speech. It missed 7 of 268 spoken numbers. Names, numbers and amounts need a check by a person. [Values with noise](docs/PERFORMANCE.md#noise-and-quiet-speech).
 - On a very busy Mac the final text came 0.8 to 3.4 s after the end of the speech in the middle case, and up to 10.7 s for the slowest 5%. The target of 0.8 s for 95% is not reached. [All values](docs/PERFORMANCE.md#delay-of-live-text).
 - **Not verified:** real microphones, Bluetooth changes, sleep, and engines on Windows and Linux.
 
