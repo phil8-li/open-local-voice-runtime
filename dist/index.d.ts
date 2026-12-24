@@ -46,9 +46,12 @@ export type VoiceStreamTranscriptReducerOptions = {
 };
 export type VoiceStreamTranscriptReducer = (event: VoiceTranscriptEvent) => VoiceTranscript | null;
 export type VoiceSessionTerminalStatus = "end" | "error" | "cancelled" | "revoked";
-export type VoiceSessionTerminalEvent = {
+export type VoiceSessionTerminalEvent = 
+/** droppedSegments: see VoiceTranscriptOptions. Only the headless consumer sets it. */
+{
     status: "end";
     recordingId?: string;
+    droppedSegments?: number;
 } | {
     status: "error";
     code: VoiceErrorCode;
@@ -295,7 +298,17 @@ export type VoiceConfirmedSegment = {
     recordingId?: string;
     timestamps?: VoiceTranscriptTimestamps;
 };
-export type VoiceStreamReplayOptions = {
+export type VoiceTranscriptOptions = {
+    /**
+     * What happens to a new segment above maxSegments. "drop" (default) refuses it, and the result has
+     * `droppedSegments`, the number of refused finals: the text is then incomplete, also with status "end".
+     * "throw" throws an Error.
+     */
+    onOverflow?: "drop" | "throw";
+    /** How finals become one text. "space" (default): one space between all. "script": the rule of joinTranscript. */
+    join?: "space" | "script";
+};
+export type VoiceStreamReplayOptions = VoiceTranscriptOptions & {
     recordingId?: string;
     maxSegments?: number;
     abortAfterEventIndex?: number;
@@ -308,6 +321,8 @@ export type VoiceStreamReplayResult = {
     confirmedSegments: VoiceConfirmedSegment[];
     confirmedText: string;
     rejectedCounts: VoiceSessionStats["rejections"];
+    /** Finals refused at maxSegments. Present only when there are some, and then the text is incomplete. */
+    droppedSegments?: number;
 };
 export type HeadlessTranscriptConsumer = {
     push(rawOrEvent: unknown): VoiceSessionPushResult;
@@ -318,8 +333,11 @@ export type HeadlessTranscriptConsumer = {
     confirmedText(): string;
     confirmedSegments(): VoiceConfirmedSegment[];
     state(): VoiceSessionState;
-    stats(): VoiceSessionStats;
+    /** droppedSegments counts the finals refused so far. */
+    stats(): VoiceSessionStats & {
+        droppedSegments?: number;
+    };
 };
-export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionOptions): HeadlessTranscriptConsumer;
+export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionOptions & VoiceTranscriptOptions): HeadlessTranscriptConsumer;
 export declare function replayVoiceStreamEvents(events: Iterable<unknown>, options?: VoiceStreamReplayOptions): VoiceStreamReplayResult;
 export {};
