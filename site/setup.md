@@ -5,7 +5,7 @@ This runbook provides exact, deterministic commands to install, verify, and inte
 ## Prerequisites
 
 - **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; `typescript` is a devDependency for building).
-- **Python offline decoder**: Python 3.10+ (the standard library runs the 138 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
+- **Python offline decoder**: Python 3.10+ (the standard library runs the 382 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
 - **Audio conversion (optional)**: `ffmpeg` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
 
 ## Path 1 — Install the TypeScript package (no Python required)
@@ -74,7 +74,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (194 tests)
+## Run full repository verification (452 tests)
 
 ```sh
 npm ci
@@ -85,8 +85,8 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 56 passing Node 24 tests, 0 failures.
-- `python3 -m unittest -v`: 138 passing Python tests, 0 failures.
+- `npm test`: 70 passing Node 24 tests, 0 failures.
+- `python3 -m unittest -v`: 382 Python tests, 0 failures. Tests of an engine that is not installed are skipped.
 - `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 
 ## Failure handling & consumer rules
@@ -97,4 +97,4 @@ Expected results:
 4. **Invalid WAV inputs**: Catch `InvalidAudioError` (subclass of `ValueError`) and re-encode to mono 16 kHz signed 16-bit LE PCM within 5 minutes (9,600,000 bytes).
 5. **Lost audio**: A live recording can complete with gaps. Check `gaps` before you treat its text as whole.
 6. **Stored speech**: A journal holds transcript text and a spool holds audio. Both are off unless the host passes them.
-7. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply `--recognizer module:factory` to `bench_wer_cer.py --manifest` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.
+7. **Accuracy on your speech**: Run `bench_live.py manifest.json --json` with your engine and licensed recordings that stay outside the repo. PocketSphinx knows US English only.

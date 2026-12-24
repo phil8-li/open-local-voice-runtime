@@ -37,9 +37,9 @@
   },
   "sameAs": ["https://github.com/phil8-li/open-local-voice-runtime"],
   "counts": {
-    "totalTests": 194,
-    "pythonTests": 138,
-    "typescriptTests": 56,
+    "totalTests": 452,
+    "pythonTests": 382,
+    "typescriptTests": 70,
     "npmRuntimeDeps": 0,
     "sampleRateHz": 16000,
     "maxClipSeconds": 300,
@@ -54,16 +54,16 @@
   "featureList": [
     "Live sessions on any engine that transcribes clips: stable and pending partial text, a final decode that starts before the endpoint, retries, cancellation and named gaps",
     "Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default",
-    "Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any CPU) that never download a model by themselves",
+    "Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves",
     "Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)",
     "Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)",
     "Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption",
     "Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines",
     "Zero-dependency TypeScript ESM wire-event parser (parseVoiceStreamEvent) enforcing 65,536-byte wire JSON limits, 32,768-byte text bounds, and own-data-property snapshots",
     "Monotonic transcript revision reducer (createVoiceStreamTranscriptReducer) that replaces provisional previews, permanently locks finals, and drops stale or duplicate revisions",
-    "Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) guaranteeing late finals from cancelled recording A never contaminate recording B",
+    "Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) that keep late finals of cancelled recording A out of recording B",
     "Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()",
-    "Exact-once teardown contract running onReleaseDevice() before onTerminal() across completion, cancel, revoke, and error without masking primary exceptions",
+    "One teardown for each session: onReleaseDevice() runs once, before onTerminal(), after completion, cancel, revoke and error, and never hides the first exception",
     "Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation"
   ],
   "comparison": {
@@ -72,7 +72,7 @@
     "rows": [
       ["Execution model", "Local engines behind one session (Python) + pure ESM receiver (TS/Browser)", "Local CPU/GPU neural inference", "Browser-managed (often cloud-backed)", "Remote cloud API"],
       ["Recording-ID cross-talk isolation", "Built-in (createRecordingRouter + createVoiceSession)", "Host must build", "Not built-in", "Host must build"],
-      ["Exact-once device release -> terminal", "Enforced in DecodeSession and createVoiceSession", "Host must build", "Best-effort browser events", "Host must build"],
+      ["One device release, then one terminal event", "Enforced in DecodeSession and createVoiceSession", "Host must build", "Best-effort browser events", "Host must build"],
       ["Bounded FIFO backpressure & text-free stats()", "Built-in (64 chunks Py / 256 events TS)", "Host must build", "No queue bounds", "Varies by SDK"],
       ["Default English model footprint", "~30-40 MiB PocketSphinx US English (pluggable Recognizer)", "75 MiB to 3+ GiB weights", "None locally", "Remote hosted"],
       ["Mandarin / multilingual neural accuracy", "Optional local engines: Qwen3-ASR, faster-whisper", "Strong built-in multilingual", "Depends on browser vendor", "Strong cloud multilingual"],
@@ -81,14 +81,14 @@
     ],
     "whenFits": [
       "You need deterministic recording isolation so a cancelled dictation's late final can never overwrite or append to the next draft.",
-      "You want strict 16 kHz mono 16-bit WAV/PCM validation, split-sample carry, bounded memory, and single-terminal teardown guarantees.",
+      "You want strict 16 kHz mono 16-bit WAV/PCM validation, split-sample carry, bounded memory, and one teardown for each session.",
       "You want a zero-dependency TypeScript ESM session/router layer in Node 24+ or the browser paired with any offline or custom transport.",
       "You need live text, long recordings or recovery after a crash from an engine that only transcribes finished clips."
     ],
     "whenAnotherFits": [
       "You need one self-contained binary or a mobile library for a single model (use whisper.cpp).",
       "You need real-time speaker diarization, punctuation restoration, or hosted streaming billing out of the box (use a dedicated ASR server or cloud SDK).",
-      "You need browser microphone capture UI and OS permission prompts included (Open Local Voice Runtime keeps device ownership and UI strictly in the host)."
+      "You need browser microphone capture UI and OS permission prompts included (the host owns the device and the UI; an example page shows the capture)."
     ],
     "faq": [
       {
@@ -113,7 +113,7 @@
       },
       {
         "question": "How are backpressure and teardown handled during bursts or permission revocation?",
-        "answer": "In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: \"backpressure\" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs exactly once before onTerminal."
+        "answer": "In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: \"backpressure\" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal."
       }
     ]
   }

@@ -1,20 +1,30 @@
 # Compatibility
 
-| | Supported | Checked in CI |
+"Development machine" is a Mac with Apple M5 Pro and macOS 27.2, where 0.2.0 was tested. "CI" lists the jobs of [test.yml](../.github/workflows/test.yml); the badge in the README shows their last result.
+
+## Runtimes
+
+| | Supported | Development machine | CI |
+| --- | --- | --- | --- |
+| Python | 3.10 and later | All tests on 3.10, 3.12 and 3.14 without packages, on 3.11 and 3.13 with PocketSphinx, on 3.12 with the neural detector and Qwen3-ASR | 3.10, 3.12, 3.14 without packages; 3.11, 3.13 installed |
+| Node | 24 and later | All tests on 24.24 and 26.8. 22.24 passes too, but `package.json` does not promise it | 24, 26 |
+| TypeScript | Strict, with `exactOptionalPropertyTypes` | 5.9.3 | 5.9.3 |
+| macOS | 15 and later | 27.2, Apple silicon | macOS 15, Python 3.12, without packages |
+| Linux | Yes | Not tested | Ubuntu |
+| Windows | Audio, journal and state machine | Not tested | Those three test files, Python 3.12 |
+| Browsers | Current versions with ES modules. Capture needs `AudioWorklet` and a secure page | Headless Chromium, with synthetic audio | None |
+
+Not tested: Intel Macs, Firefox, Safari, mobile browsers, Electron, and any real microphone.
+
+## Engines
+
+| Engine | Runs on | Tested with real speech |
 | --- | --- | --- |
-| Python | 3.10 and later | 3.10, 3.12, 3.14 without packages; 3.11, 3.13 installed |
-| Node | 24 and later | 24, 26 |
-| Browsers | Current versions with ES modules. Capture needs `AudioWorklet` and a secure page | Not in CI |
-| Linux, macOS | Yes | Ubuntu, macOS 15 |
-| Windows | Audio, journal and state machine | `windows-latest`, those tests only |
+| `qwen-mlx` | macOS on Apple silicon | 0.6B and 1.7B, 8-bit, `mlx-audio` 0.6.9, Python 3.12 |
+| `faster-whisper` | Any processor that CTranslate2 supports. No GPU | `small`, version 1.2.1, on the same Mac |
+| `pocketsphinx` | Any processor | Version 5.1.1 |
 
-| Engine | macOS, Apple silicon | macOS, Intel | Linux | Windows |
-| --- | --- | --- | --- | --- |
-| `qwen-mlx` | Yes | No | No | No |
-| `faster-whisper` | CPU | CPU | CPU | Not tested |
-| `pocketsphinx` | Yes | Yes | Yes | Not tested |
-
-PocketSphinx 5.1.1 has ready builds for Python 3.11 and 3.13. With other versions, `pip` compiles it and needs a C compiler.
+PocketSphinx 5.1.1 has ready builds for Python 3.11 and 3.13. With other versions, `pip` compiles it and needs a C compiler. The live runtime itself never imports it unless you select it.
 
 ## What stays stable
 
@@ -34,4 +44,4 @@ In all 0.x releases:
 | 0.2.0, no gaps | 0.1.0 | Works. `end` is ignored, so call `finish()` |
 | 0.2.0 with gaps | 0.1.0 | The gap is ignored, and the recording ends as `recoverable`. It is never reported as complete |
 
-`npm run test:compatibility` compares 5,000 random event streams with the 0.1.0 build, and compiles a strict host that was written for 0.1.0.
+`npm run test:compatibility` compares 5,000 random event streams with the 0.1.0 build, and `npm test` compiles strict hosts written for 0.1.0 and 0.2.0.

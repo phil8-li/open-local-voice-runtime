@@ -245,11 +245,11 @@ import { createRecordingRouter } from "${E.packageName}";
 
 const router = createRecordingRouter({ maxRecordings: 16, maxBufferedEvents: 256 });
 const rec = router.register("rec-B", {
-  onReleaseDevice: () => releaseMic(),
-  onTerminal: (outcome) => handleTerminal(outcome),
+  onReleaseDevice: () => console.log("release the microphone"),
+  onTerminal: ({ status }) => console.log(status),
 });
 router.push({ type: "transcript", recordingId: "rec-B", segmentId: "s1", revision: 0, text: "Go forward ten meters.", isFinal: true });
-const events = rec.drainEvents();
+console.log(rec.drainEvents()[0]?.text); // Go forward ten meters.
 \`\`\`
 
 ## Further reading
@@ -257,8 +257,11 @@ const events = rec.drainEvents();
 - [Coding-agent setup runbook](./setup.md)
 - [Runtime comparison & FAQ](./compare/index.md)
 - [llms.txt index](./llms.txt)
+- [API reference](${E.codeRepository}/blob/main/docs/API.md)
 - [Architecture](${E.codeRepository}/blob/main/docs/ARCHITECTURE.md)
-- [Verification & benchmarks](${E.codeRepository}/blob/main/docs/TESTING.md)
+- [Performance, with the missed targets](${E.codeRepository}/blob/main/docs/PERFORMANCE.md)
+- [Limitations](${E.codeRepository}/blob/main/docs/LIMITATIONS.md)
+- [Tests](${E.codeRepository}/blob/main/docs/TESTING.md)
 `;
 }
 
@@ -351,7 +354,7 @@ python3 bench_wer_cer.py --json
 
 Expected results:
 - \`npm test\`: ${E.counts.typescriptTests} passing Node 24 tests, 0 failures.
-- \`python3 -m unittest -v\`: ${E.counts.pythonTests} passing Python tests, 0 failures.
+- \`python3 -m unittest -v\`: ${E.counts.pythonTests} Python tests, 0 failures. Tests of an engine that is not installed are skipped.
 - \`git diff --exit-code dist/\`: clean (compiled \`dist/\` matches \`src/\`).
 
 ## Failure handling & consumer rules
@@ -362,7 +365,7 @@ Expected results:
 4. **Invalid WAV inputs**: Catch \`InvalidAudioError\` (subclass of \`ValueError\`) and re-encode to mono 16 kHz signed 16-bit LE PCM within 5 minutes (9,600,000 bytes).
 5. **Lost audio**: A live recording can complete with gaps. Check \`gaps\` before you treat its text as whole.
 6. **Stored speech**: A journal holds transcript text and a spool holds audio. Both are off unless the host passes them.
-7. **Mandarin CER evaluation**: PocketSphinx ships US English only. Supply \`--recognizer module:factory\` to \`bench_wer_cer.py --manifest\` with your own trusted local Mandarin recognizer and licensed audio fixtures outside the repo.
+7. **Accuracy on your speech**: Run \`bench_live.py manifest.json --json\` with your engine and licensed recordings that stay outside the repo. PocketSphinx knows US English only.
 `;
 }
 
@@ -385,12 +388,14 @@ function generateLlmsTxt() {
 - [Troubleshooting](${E.codeRepository}/blob/main/docs/TROUBLESHOOTING.md)
 - [Performance](${E.codeRepository}/blob/main/docs/PERFORMANCE.md)
 - [Limitations](${E.codeRepository}/blob/main/docs/LIMITATIONS.md)
+- [Compatibility](${E.codeRepository}/blob/main/docs/COMPATIBILITY.md)
 - [Migration](${E.codeRepository}/blob/main/docs/MIGRATION.md)
 - [Architecture](${E.codeRepository}/blob/main/docs/ARCHITECTURE.md)
 - [Product requirements](${E.codeRepository}/blob/main/docs/REQUIREMENTS.md)
-- [Verification & stress benchmarks](${E.codeRepository}/blob/main/docs/TESTING.md)
+- [Tests and measurements](${E.codeRepository}/blob/main/docs/TESTING.md)
 - [Maintainer handoff](${E.codeRepository}/blob/main/docs/HANDOFF.md)
 - [Contributing guide](${E.codeRepository}/blob/main/CONTRIBUTING.md)
+- [AGENTS.md: map, rules, features and releases](${E.codeRepository}/blob/main/AGENTS.md)
 
 ## Verified key facts
 

@@ -8,7 +8,7 @@ Open Local Voice Runtime focuses on strict offline PCM/WAV validation, determini
 | --- | --- | --- | --- | --- |
 | Execution model | Local engines behind one session (Python) + pure ESM receiver (TS/Browser) | Local CPU/GPU neural inference | Browser-managed (often cloud-backed) | Remote cloud API |
 | Recording-ID cross-talk isolation | Built-in (createRecordingRouter + createVoiceSession) | Host must build | Not built-in | Host must build |
-| Exact-once device release -> terminal | Enforced in DecodeSession and createVoiceSession | Host must build | Best-effort browser events | Host must build |
+| One device release, then one terminal event | Enforced in DecodeSession and createVoiceSession | Host must build | Best-effort browser events | Host must build |
 | Bounded FIFO backpressure & text-free stats() | Built-in (64 chunks Py / 256 events TS) | Host must build | No queue bounds | Varies by SDK |
 | Default English model footprint | ~30-40 MiB PocketSphinx US English (pluggable Recognizer) | 75 MiB to 3+ GiB weights | None locally | Remote hosted |
 | Mandarin / multilingual neural accuracy | Optional local engines: Qwen3-ASR, faster-whisper | Strong built-in multilingual | Depends on browser vendor | Strong cloud multilingual |
@@ -18,7 +18,7 @@ Open Local Voice Runtime focuses on strict offline PCM/WAV validation, determini
 ## When Open Local Voice Runtime fits best
 
 - You need deterministic recording isolation so a cancelled dictation's late final can never overwrite or append to the next draft.
-- You want strict 16 kHz mono 16-bit WAV/PCM validation, split-sample carry, bounded memory, and single-terminal teardown guarantees.
+- You want strict 16 kHz mono 16-bit WAV/PCM validation, split-sample carry, bounded memory, and one teardown for each session.
 - You want a zero-dependency TypeScript ESM session/router layer in Node 24+ or the browser paired with any offline or custom transport.
 - You need live text, long recordings or recovery after a crash from an engine that only transcribes finished clips.
 
@@ -26,7 +26,7 @@ Open Local Voice Runtime focuses on strict offline PCM/WAV validation, determini
 
 - You need one self-contained binary or a mobile library for a single model (use whisper.cpp).
 - You need real-time speaker diarization, punctuation restoration, or hosted streaming billing out of the box (use a dedicated ASR server or cloud SDK).
-- You need browser microphone capture UI and OS permission prompts included (Open Local Voice Runtime keeps device ownership and UI strictly in the host).
+- You need browser microphone capture UI and OS permission prompts included (the host owns the device and the UI; an example page shows the capture).
 
 ## Frequently asked questions
 
@@ -52,4 +52,4 @@ The live runtime reads PCM WAV, RF64 and BW64 files of any length, from 8 to 192
 
 ### How are backpressure and teardown handled during bursts or permission revocation?
 
-In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: "backpressure" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs exactly once before onTerminal.
+In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: "backpressure" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal.

@@ -1,26 +1,28 @@
 # Limitations
 
+What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.md). Measured numbers and missed targets are in [performance](PERFORMANCE.md).
+
 ## Not verified
 
-- **Real microphones.** No automated test records audio. Device changes, Bluetooth, sleep, background tabs and permission changes need the [device protocol](DEVICE_PROTOCOL.md).
-- **4 and 8 hours at real speed.** Accelerated runs prove the bookkeeping, not eight hours of a real device. [Performance](PERFORMANCE.md) says which is which.
-- **Energy use.** Not measured.
-- **Windows.** CI tests audio, the journal and the state machine there. No one ran an engine on it.
+- **Real microphones.** No automated test records audio. Device changes, Bluetooth, sleep, background tabs and permission changes need the [device protocol](DEVICE_PROTOCOL.md). No result has been recorded yet.
+- **4 and 8 hours at real speed.** Accelerated runs prove the bookkeeping, not eight hours of a real device. The longest run at real speed is 62 minutes.
+- **Energy use, power loss, and a Mac with 8 GB.** Not measured.
+- **Windows and Linux with an engine.** CI runs tests there, with no engine except PocketSphinx on Linux. [Compatibility](COMPATIBILITY.md) has the matrix.
 
 ## Audio
 
 - Input is PCM. Convert compressed formats first.
-- One utterance is at most 30 s. A longer one is cut at its quietest point, which can still fall inside a word. `forced` marks the cut.
+- One utterance is at most 30 s, by default 20 s. A longer one is cut at its quietest point, which can still fall inside a word. `forced` marks the cut.
 - Overlapping speakers become one text. There are no speaker names, no noise removal and no punctuation repair.
 - Without `onnxruntime` the detector works on loudness only. Fans, music and keyboards can fool it.
+- **A source that sends no `start_sample` cannot learn that its capture lost audio.** The session puts the next chunk right after the last one.
 
 ## Text
 
 - Accuracy belongs to the engine. The runtime never rewrites what an engine returned.
 - Engines can write a number as `20` or as `二十`, and can miss a negation. Do not act on amounts, dates or commands without a confirmation.
 - A final can change words that a partial showed as stable. `revised` marks it. Insert commits only.
-- No engine here reports a confidence value.
-- Word times exist only when `EngineInfo.word_times` is true.
+- No engine here reports a confidence value. Word times exist only when `EngineInfo.word_times` is true: not with `qwen-mlx`.
 
 ## Storage
 
@@ -28,30 +30,35 @@
 - Journals and spools are not encrypted, and nothing deletes them by itself.
 - Without a spool, a crash loses the audio after the last commit. At most this is the utterance in progress and what waits in the buffer.
 - One process writes a recording at a time.
+- Bounds: 1 MiB for one journal line; 10 minutes of audio in a spool by default. A full spool refuses audio with `storage-failed`.
 
 ## Engine host
 
 - With `isolation="thread"`, a call that hangs cannot be stopped. New work waits until it returns.
-- `isolation="process"` needs a factory that `pickle` accepts and a script with a `__main__` guard.
+- faster-whisper cannot stop inside one decode window, up to 30 s of audio. Cancellation waits for it, or use `isolation="process"`.
+- faster-whisper can loop on noise with many phrases. The engine then reports `engine-failed` with `output-limit` instead of the invented text.
 
 ## TypeScript
 
 - The package receives events and converts audio. It does not recognize speech.
 - `finalText` grows with the recording. Use `collectText: false` and store the commits for bounded memory.
-- `gaps` lists the first 1,000 gaps. `gapSamples` counts all.
-- **`createVoiceSession`, `createHeadlessTranscriptConsumer` and `replayVoiceStreamEvents` take 4,096 segments by default.** Later segments are refused, and the session can still end with status `end`. That is about 2 hours of speech at one sentence every 2 seconds. Read `segment-limit` in the result of `push()`, in `stats().rejections` or in `rejectedCounts`; set `maxSegments` higher; or use `createLongAudioSession`, which has no such limit. `replay_voice_stream_events` in Python has the same limit and `rejectedCounts`.
-- `confirmedText` puts one space between segments, also between Chinese segments and around an empty one. Existing hosts rely on it. Use `joinTranscript(confirmedSegments().map((segment) => segment.text))`.
-
-## Differences between Python and TypeScript
-
-- An empty recording: `LongAudioSession.finish()` in Python says `completed`. `createLongAudioSession` says `recoverable`, unless the producer sends `end`.
-- A release callback that raises: Python's `DecodeSession` ends as `error` without text. The TypeScript session keeps its status and its text.
-- A lone half of a surrogate pair in text is accepted by both. Python then fails when you encode that text as UTF-8.
+- **`createVoiceSession`, `createHeadlessTranscriptConsumer` and `replayVoiceStreamEvents` take 4,096 segments by default**, about 2 hours at one sentence every 2 seconds. Later segments are refused, and the status can still be `end`. The consumer and the replay then have `droppedSegments`, the number of refused finals. Set `onOverflow: "throw"` or a higher `maxSegments`, or use `createLongAudioSession`, which has no such limit. `createVoiceSession` reports only `segment-limit`, in `push()` and in `stats().rejections`. `replay_voice_stream_events` in Python has the same limit, key and option.
+- `confirmedText` puts one space between segments, also between Chinese ones. `join: "script"` uses the rule of `joinTranscript`.
 
 ## The older clip tools
 
-These stay as they were, so that existing results do not change. Use the live runtime to avoid them.
+An application written for 0.1.0 can depend on these, so they stay. The new way avoids each one.
 
-- `iter_wav_pcm(resample=True)` has no anti-aliasing filter.
-- `LongAudioSession` skips speech below about -50 dBFS, blocks while the engine works, and ends on an engine error.
+| Stays | New way |
+| --- | --- |
+| Without `on_event`, a release callback that raises gives `DecodeSession` the status `error` | The text is in `outcome.text`. With `on_event`, and in TypeScript, the status is not changed |
+| `parseVoiceStreamEvent` returns a lone half of a surrogate pair | The consumer, the replay, `createLongAudioSession` and the Python functions replace it by U+FFFD |
+| `LongAudioSession.feed()` ends the session when a value is no buffer | `LiveSession.feed()` raises and changes nothing |
+| `local-voice` prints the recognizer's own error text, without the folders that a rule finds | `local-voice-live` prints codes and names of exceptions only |
+
+- `iter_wav_pcm(resample=True)` has no anti-aliasing filter. Use `open_audio`.
+- `LongAudioSession` skips speech below about -50 dBFS, blocks while the engine works, and ends on most engine errors. Use `LiveSession`.
+- At a forced cut in `LongAudioSession`, when the engine gives a word other times in its second pass, that word can be lost or, rarely, written twice. A cut can also leave a piece of a word. `LiveSession` decodes each sample for one commit only.
+- `LongAudioSession` without `start_sample` finds refused audio by its bytes. It can miss a lost chunk that is equal to a later one, for example digital silence, and it compares only the first minute.
 - `local-voice` accepts at most five minutes without `--long`.
+- A capability descriptor in Python uses `{"status": ...}`. TypeScript also takes `true` and a list of languages.

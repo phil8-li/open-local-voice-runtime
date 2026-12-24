@@ -2,27 +2,43 @@
 
 ## From 0.1 to 0.2
 
-Nothing to convert: 0.1 stored no data. Update the package, run your tests, and check two results that changed because they were wrong:
+Nothing to convert: 0.1 stored no data. All its exports, flags and events still work.
+
+1. Update the pin and install.
+2. Run your tests.
+3. Check the results below. They changed because they were wrong.
 
 | Result | 0.1 | 0.2 |
 | --- | --- | --- |
 | Finals joined by `LongAudioProgress.text` and `finalText` | `我们明天 再讨论` | `我们明天再讨论` |
-| A word at a forced cut in `LongAudioSession` | Could appear twice: `hel hello` | Once. The cut moves before the word |
+| A word at a forced cut in `LongAudioSession` | Could appear twice, or in pieces: `hel hello` | The cut moves before the word, and a second reading is left out. [Rare cases stay](LIMITATIONS.md#the-older-clip-tools) |
+| `LongAudioSession`: audio that was refused during a pause and never sent again | `completed` | `recoverable`, reason `missing-input`, with the gap |
+| `LongAudioSession.finish()` without any audio | `completed` | `recoverable`, as in TypeScript. `finish(end_sample=0)` completes it |
+| `LongAudioSession`: an engine result outside its audio | Reason `ValueError` | Reason `invalid-engine-result` |
+| `DecodeSession` with a release callback that raises | No text | The text stays in `outcome.text` |
+| `iter_wav_pcm(resample=True)` below 4,000 Hz | Up to 16,000 times the input | `InvalidAudioError` |
+| `probeVoiceProviderCapabilities` with `hotwords: true` or `timestamps: true` for `pocketsphinx`, `pocketsphinx-en-us` or `pocketsphinx_en_us` | Accepted | `unavailable`. Give your own adapter another name |
+| Error rates of accented words in `bench_wer_cer.py` | Accents dropped or split | Whole words. `tokenizer_version` is 2 |
 
-`probeVoiceProviderCapabilities` no longer accepts `hotwords: true` or `timestamps: true` from a descriptor named `pocketsphinx`, `pocketsphinx-en-us` or `pocketsphinx_en_us`. Give your own adapter another name.
+In TypeScript, `LongAudioEvent` has two more members, `gap` and `end`: an exhaustive `switch` needs two more cases. A recording can now be `completed` with gaps, but only when the producer sends `gap` events. Check `state().gaps`.
 
-`confirmedText` of the headless consumer and of the replay still puts one space between segments.
+`confirmedText` still puts one space between segments. Pass `join: "script"` for Chinese and Japanese.
 
 ## Move to the live runtime
 
 Do it when you want partial text, a fast final, a journal, or an engine other than PocketSphinx.
 
 ```python
+from local_voice import FasterWhisperRecognizer, LongAudioSession
+from local_voice_runtime import LiveSession, select_engine
+
 # 0.1: blocks while the engine works, text every 30 s
-session = LongAudioSession(FasterWhisperRecognizer(model), on_segment=receive)
+old = LongAudioSession(FasterWhisperRecognizer("small"), on_segment=print)
+old.finish()
 
 # 0.2: returns at once, partial text, final text after each pause
-session = LiveSession(select_engine("faster-whisper"), on_event=receive)
+new = LiveSession(select_engine("faster-whisper"), on_event=print)
+new.finish()
 ```
 
 | 0.1 | 0.2 |
@@ -34,19 +50,16 @@ session = LiveSession(select_engine("faster-whisper"), on_event=receive)
 | A recognizer with `recognize()` | The same, inside `SegmentEngine(recognizer, EngineInfo("name"))` |
 | `iter_wav_pcm(path, resample=True)` | `open_audio(path).read()` |
 
-## TypeScript
-
-- `createLongAudioSession` may now report `completed` for a recording with gaps. Only a producer that sends `gap` events can cause it. Check `state().gaps`.
-- `LongAudioEvent` has two more members, `gap` and `end`. An exhaustive `switch` over it needs two more cases.
-
 ## Go back to 0.1
 
 1. Stop the process.
 2. Install the older commit.
 
-Journals stay on disk. 0.1 does not read them and does not change them. Each line is JSON with a `text` field, so you can read them with any tool. When you install 0.2 again, the recording continues at its last commit.
+Journals stay on disk. 0.1 does not open them and does not change them. Each line is JSON with a `text` field, so you can read them with any tool, and [the TypeScript session](API.md#gaps-end-and-optional-fields) of 0.1 reads the lines too. When you install 0.2 again, an open recording continues after its last commit. This order was rehearsed with one journal: 0.1, 0.2 (killed), 0.1, 0.2, 0.1.
 
-To turn off one new behavior and stay on 0.2:
+Audio in a spool also stays. 0.1 does not know it, so delete the folders `*.audio` if you do not come back.
+
+## Turn off one part and stay on 0.2
 
 | Behavior | Turn it off with |
 | --- | --- |
@@ -55,3 +68,4 @@ To turn off one new behavior and stay on 0.2:
 | Engine in its own process | `EngineHost(..., isolation="thread")` |
 | Neural speech detector | `select_vad("energy")` |
 | Automatic engine choice | `select_engine("pocketsphinx")` or another name |
+| Journal and spool | Do not pass them. They are off by default |

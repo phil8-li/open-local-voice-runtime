@@ -1,58 +1,46 @@
-# Contributing to Open Local Voice Runtime
+# Contributing
 
-Thank you for helping improve **Open Local Voice Runtime**. This repository contains the live runtime (`local_voice_runtime/`), the clip tools (`local_voice.py`), a zero-dependency TypeScript receiver and PCM converter (`src/`), evaluation harnesses (`bench_*.py`), and a static site without a build step (`site/`). [AGENTS.md](AGENTS.md) has the module map and the rules that a change must keep.
+Thank you for your help. [AGENTS.md](AGENTS.md) has the map of the files, the rules that a change must keep, and the steps for a feature and a release. It is written for people and for coding agents.
 
-## Prerequisites
+## Set up
 
-- **Node.js 24+** (`npm ci` installs only `typescript` as a devDependency)
-- **Python 3.10+** (the standard library is enough for the tests; install into a virtual environment with `pip install '.[whisper]'` or `'.[mlx]'` to run an engine)
-
-## Local development workflow
-
-1. Fork and clone the repository, then install Node dev dependencies:
-   ```sh
-   npm ci
-   ```
-2. Run the full TypeScript and Python test suites:
-   ```sh
-   npm run typecheck
-   npm test
-   python3 -m unittest -v
-   ```
-3. Keep compiled `dist/` synchronized whenever you edit `src/`:
-   ```sh
-   npm run build
-   git diff --exit-code dist/
-   ```
-4. Verify package cleanliness so `site/` tooling never enters npm or Python artifacts:
-   ```sh
-   npm pack --dry-run
-   ```
-
-## Working on the landing page (`site/`)
-
-The landing page imports the real compiled `./dist/index.js` module with zero bundling:
+You need Node.js 24 or later and Python 3.10 or later. The tests need no Python package.
 
 ```sh
-# Stage allowlisted static output + dist/ into .site/
-node site/stage.mjs
-
-# Serve locally on http://127.0.0.1:4321/open-local-voice-runtime/
-node site/serve.mjs --root .site --subpath /open-local-voice-runtime/
-
-# Run static checks and SEO/AEO checks
-node site/aeo-gen.mjs --check
-node site/check.mjs --only static
-node site/aeo-audit.mjs
+git clone https://github.com/phil8-li/open-local-voice-runtime.git && cd open-local-voice-runtime
+npm ci
+npm run test:regression
 ```
 
-When updating tokens in `site/styles.css` (`:root` block), update the matching YAML frontmatter in `DESIGN.md` so `site/check.mjs` stays green.
+To run an engine, use a virtual environment and `pip install '.[mlx]'` on Apple silicon, or `pip install '.[whisper]'` elsewhere. `pip install` copies the code, so repeat it after a change, or run `python -m local_voice_runtime` from the repository root.
 
-## Pull request checklist
+## Before a pull request
 
-- [ ] `npm run typecheck && npm test` passes (all TypeScript tests)
-- [ ] `python3 -m unittest -v` passes (all Python tests)
-- [ ] `dist/` matches `npm run build` if `src/` changed
-- [ ] `package.json#files` still ships `["dist"]` only
-- [ ] `node site/check.mjs --only static` and `node site/aeo-audit.mjs` pass if `site/` or docs changed
-- [ ] No real speech recordings, user transcripts, or third-party licensed fixtures are committed to the repository
+```sh
+npm run test:regression                 # Types, Node tests, Python tests
+git status --porcelain -- dist          # Commit dist/ when you changed src/
+npm pack --dry-run                      # Only dist/, README, LICENSE and package.json
+node site/aeo-gen.mjs --check && node site/check.mjs --only static && node site/aeo-audit.mjs
+```
+
+- A fix comes with a test that fails without it.
+- Say in the commit message why the change exists.
+- Add a line to [CHANGELOG.md](CHANGELOG.md) when a user can see the change.
+- Never commit real speech, transcripts or audio with an unclear license.
+
+[Tests](docs/TESTING.md) lists the other commands and how to score your own recordings.
+
+## The landing page
+
+The page in `site/` has no build step and imports the real `dist/index.js`.
+
+```sh
+node site/stage.mjs                     # Copies the published files into .site/
+node site/serve.mjs --root .site --subpath /open-local-voice-runtime/
+```
+
+Then open `http://127.0.0.1:4321/open-local-voice-runtime/`. `site/entity.json` holds the facts, and `node site/aeo-gen.mjs` writes `index.md`, `setup.md`, `llms.txt`, `compare/`, `robots.txt` and `sitemap.xml` from it: do not edit those by hand. When you change a token in `site/styles.css`, change it in the head of [DESIGN.md](DESIGN.md) too.
+
+## Report a bug
+
+[Troubleshooting](docs/TROUBLESHOOTING.md#report-a-bug) says what to include. Do not attach recordings or journals.
