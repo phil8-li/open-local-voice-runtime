@@ -928,6 +928,8 @@ class InterruptTests(unittest.TestCase):
             "import sys; from functools import partial; from test_files import HeardEngine;"
             "import local_voice_runtime.engines as engines, local_voice_runtime.__main__ as command;"
             f"engines.select_engine = lambda *_, **__: partial(HeardEngine, {hangs});"
+            # A neural detector, where one is installed, rightly hears no speech in a tone.
+            "import local_voice_runtime.vad as vad; vad.select_vad = lambda *_: vad.EnergyVad();"
             f"sys.exit(command.main(['stream', '--journal', {journal!r}]))"
         )
         process = subprocess.Popen(
@@ -938,6 +940,9 @@ class InterruptTests(unittest.TestCase):
             stderr=subprocess.PIPE,
         )
         self.addCleanup(process.kill)
+        limit = threading.Timer(60, process.kill)  # Without an event, the loop below would wait for ever.
+        limit.start()
+        self.addCleanup(limit.cancel)
         assert process.stdin is not None and process.stdout is not None
         process.stdin.write(_tone(2.0, 16000, amp=8000))  # No pause, so no text is final. The pipe stays open.
         process.stdin.flush()

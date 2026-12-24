@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 import unittest
 
 from local_voice_runtime import (
@@ -126,6 +127,8 @@ class PipelineTests(unittest.TestCase):
         script = (
             "import sys; from test_integration import Listener; import local_voice_runtime.engines as engines,"
             "local_voice_runtime.__main__ as command; engines.select_engine = lambda *_, **__: Listener;"
+            # A neural detector, where one is installed, rightly hears no speech in a tone.
+            "import local_voice_runtime.vad as vad; vad.select_vad = lambda *_: vad.EnergyVad();"
             "sys.exit(command.main(['stream', '--journal', sys.argv[1], '--recording-id', 'note']))"
         )
         with tempfile.TemporaryDirectory() as folder:
@@ -133,6 +136,9 @@ class PipelineTests(unittest.TestCase):
                 process = subprocess.Popen([sys.executable, "-c", script, folder], cwd=REPO, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 self.addCleanup(process.kill)
+                limit = Timer(60, process.kill)  # Without a final, the loop below would wait for ever.
+                limit.start()
+                self.addCleanup(limit.cancel)
                 return process
 
             whole = start()
