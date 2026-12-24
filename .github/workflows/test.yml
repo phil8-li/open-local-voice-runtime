@@ -5,6 +5,7 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -21,7 +22,11 @@ jobs:
         with:
           node-version: 24
       - run: "python -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt"
-      - run: python -m pip install --no-deps --no-build-isolation .
+      - name: Install the package as a wheel with its own hash
+        run: |
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$RUNNER_TEMP/wheel" .
+          python requirements/wheel_hash.py "$RUNNER_TEMP"/wheel/*.whl > "$RUNNER_TEMP/wheel.txt"
+          python -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/wheel.txt"
       - run: python -m unittest -v
       - run: python -O examples/replay_parity.py --json
       - run: python bench_wer_cer.py --json
@@ -34,7 +39,8 @@ jobs:
           python -m venv "$TMPDIR/venv"
           python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$TMPDIR" .
           "$TMPDIR/venv/bin/python" -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
-          "$TMPDIR/venv/bin/python" -m pip install --no-deps "$TMPDIR"/*.whl
+          python requirements/wheel_hash.py "$TMPDIR"/*.whl > "$TMPDIR/wheel.txt"
+          "$TMPDIR/venv/bin/python" -m pip install --no-deps --require-hashes -r "$TMPDIR/wheel.txt"
           mkdir -p "$TMPDIR/examples"
           cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py "$TMPDIR/examples/"
           (
@@ -85,6 +91,7 @@ jobs:
   # The core needs only the standard library, so this job installs nothing.
   python-core:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +115,7 @@ jobs:
   # The journal lock uses another system call on Windows. The benchmarks need Unix.
   python-windows:
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,6 +127,7 @@ jobs:
 
   typescript:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +209,7 @@ jobs:
 
   parity-and-examples:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -216,7 +226,8 @@ jobs:
           python -m venv "$TMPDIR/venv"
           python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$TMPDIR" .
           "$TMPDIR/venv/bin/python" -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
-          "$TMPDIR/venv/bin/python" -m pip install --no-deps "$TMPDIR"/*.whl
+          python requirements/wheel_hash.py "$TMPDIR"/*.whl > "$TMPDIR/wheel.txt"
+          "$TMPDIR/venv/bin/python" -m pip install --no-deps --require-hashes -r "$TMPDIR/wheel.txt"
           TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
           mkdir -p "$TMPDIR/examples"
           cp examples/*.py examples/*.mjs "$TMPDIR/examples/"

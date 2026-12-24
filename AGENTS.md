@@ -69,9 +69,9 @@ Do not call a file that is replayed at real speed a microphone test, or accelera
    | When a partial, final or cut happens | `core.py` | `test_live_core` |
    | Threads, buffer, callbacks | `live.py`, `host.py` | `test_live_session`, `test_engine_host` |
    | Files on disk | `journal.py`. A new format needs a new version number | `test_journal` |
-   | The filter | `audio.py` **and** `src/pcm.ts` | `test_audio`, `test_pcm.mjs` |
+   | The filter | `audio.py` **and** `src/pcm.ts` | `test_audio`, `test_pcm.mjs`, `test_integration` |
    | The join rule | `join_transcript`, its copy in `local_voice.py`, **and** `joinTranscript` | `test_long_audio`, `test.mjs` |
-   | Event fields | `to_wire` in `contracts.py` **and** `src/index.ts` | `npm run test:compatibility` |
+   | Event fields and lines | `to_wire` and `WireEncoder` in `contracts.py` **and** `src/index.ts` | `npm run test:compatibility` |
    | An engine | `engines.py`: a probe, a builder, its place in `select_engine`, its memory in `MODEL_MEMORY_MB` | `test_engines`, then `bench_live.py` with real speech |
 
 3. Add new public names to [API](docs/API.md): `test_docs.py` fails without them. Add a line to the [changelog](CHANGELOG.md).
@@ -95,4 +95,6 @@ The project is not on PyPI or npm. **Never print an install command with the bar
 - The comparisons with 0.1.0 read that build from the Git history. A shallow clone skips them.
 - With the neural detector installed, a test tone is silence. Tests must pass their own detector.
 - A test that replaces a module of the package must replace the attribute of the package too, not only `sys.modules`.
+- The checks of Windows and Linux in CI see things that a Mac hides: an open file cannot be deleted on Windows, `signal.SIGKILL` does not exist there, and Linux reads the memory of a process from `/proc`.
+- `pip install .` and `pip install *.whl` have no hash. CI writes the hash of its own wheel with `requirements/wheel_hash.py`.
 - A YAML value with a colon and a space needs quotes, or GitHub reads no job of the workflow.

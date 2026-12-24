@@ -29,7 +29,7 @@ Run one part alone with `node --test test_pcm.mjs` or `python3 -m unittest -v te
 | `test_vad.py`, `test_engines.py`, `test_bench_live.py` | Detectors, engine choice, scoring |
 | `test_voice.py`, `test_long_audio.py`, `test_bench_wer_cer.py`, `test_examples.py`, `test.mjs` | The clip tools, the event sessions and the examples. Many of these tests are from 0.1.0 |
 | `test_hardening.py`, `test_hardening.mjs` | Random models for cuts, pauses and lost audio |
-| `test_integration.py`, `test_package.mjs`, `test_docs.py` | The parts together, the npm archive, and the documents against the code |
+| `test_integration.py`, `test_package.mjs`, `test_docs.py` | The parts together, one receiver over a killed and a new `stream`, both converters on the same captures with holes, the npm archive, and the documents and their samples against the code |
 
 `fixtures/consumer-0.1.0.mts` is a host written for 0.1.0. Do not edit it to make a change compile. The comparisons with 0.1.0 read that build from the Git history and are skipped in a shallow clone.
 
@@ -37,7 +37,10 @@ CI installs the Python packages like this. The hashes cover CPython 3.11 and 3.1
 
 ```sh
 python3 -m pip install --require-hashes --only-binary :all: -r requirements/ci.txt
-python3 -m pip install --no-deps --no-build-isolation .
+folder="$(mktemp -d)"
+python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir "$folder" .
+python3 requirements/wheel_hash.py "$folder"/*.whl > "$folder/wheel.txt"   # A local wheel needs a hash too.
+python3 -m pip install --no-deps --require-hashes -r "$folder/wheel.txt"
 ```
 
 `npm test` already installs the packed npm archive in an empty folder. For the Python wheel, run `python3 -m pip wheel --no-deps --wheel-dir "$(mktemp -d)" .` and install the file in a new virtual environment. [test.yml](../.github/workflows/test.yml) does both.
