@@ -24,7 +24,6 @@ import os
 from pathlib import Path
 import random
 import re
-import resource
 import runpy
 import statistics
 import struct
@@ -1331,6 +1330,10 @@ def _max_rss_kib() -> int:
                         return int(parts[1])
         except OSError:
             pass
+    try:
+        import resource
+    except ImportError:  # Windows. 0 means not measured.
+        return 0
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # macOS reports ru_maxrss in bytes; Linux/BSD report KiB.
     if sys.platform == "darwin":
@@ -2196,7 +2199,7 @@ def run_30min_segmented_replay(
     if not already_tracing:
         tracemalloc.start()
 
-    ru_before = resource.getrusage(resource.RUSAGE_SELF)
+    cpu_before = os.times()
     rapl_before = _read_rapl_energy_uj()
     rapl_max_range = _read_rapl_energy_uj(_RAPL_MAX_RANGE_PATH)
     t0 = time.perf_counter()
@@ -2227,7 +2230,7 @@ def run_30min_segmented_replay(
             engine_refs.append(eng_ref)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        ru_after = resource.getrusage(resource.RUSAGE_SELF)
+        cpu_after = os.times()
         rapl_after = _read_rapl_energy_uj()
 
         gc.collect()
@@ -2242,8 +2245,8 @@ def run_30min_segmented_replay(
     surviving_engines = sum(1 for ref in engine_refs if ref() is not None)
     leaked_sessions = active_counter[0]
 
-    cpu_user_ms = round((ru_after.ru_utime - ru_before.ru_utime) * 1000.0, 3)
-    cpu_sys_ms = round((ru_after.ru_stime - ru_before.ru_stime) * 1000.0, 3)
+    cpu_user_ms = round((cpu_after.user - cpu_before.user) * 1000.0, 3)
+    cpu_sys_ms = round((cpu_after.system - cpu_before.system) * 1000.0, 3)
     rapl_energy = _compute_rapl_energy_delta(rapl_before, rapl_after, rapl_max_range)
 
     passed = (

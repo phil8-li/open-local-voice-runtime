@@ -237,6 +237,7 @@ class BenchLiveFakeSessionTests(unittest.TestCase):
 
             self.assertEqual(report["clock_mode"], "virtual")
             self.assertEqual(report["normalizer"], "1")
+            self.assertEqual(report["tokenizer_version"], 2)
             self.assertEqual(len(report["groups"]), 1)
             grp = report["groups"][0]
 
@@ -458,7 +459,9 @@ class BenchLiveFakeSessionTests(unittest.TestCase):
     def test_importable_without_resource_module(self) -> None:
         code = (
             "import sys; sys.modules['resource'] = None; "
-            "import bench_live; assert bench_live._max_rss_kib() == 0"
+            "import bench_live, bench_wer_cer; assert bench_live._max_rss_kib() == 0;"
+            # One set of rules on every system: a private copy for Windows still had the old ones.
+            "assert bench_live.normalize_english_words('café') == ['café']"
         )
         proc = subprocess.run(
             [sys.executable, "-c", code],

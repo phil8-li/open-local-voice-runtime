@@ -27,105 +27,16 @@ import time
 from typing import Any, Callable, Iterable, Sequence
 import unicodedata
 
-try:
-    from bench_wer_cer import (
-        ErrorRateResult,
-        align_edit_ops,
-        entity_hits,
-        normalize_chinese_chars,
-        normalize_english_words,
-        normalize_mixed_tokens,
-    )
-except ImportError:
-    # Windows has no stdlib `resource` module (imported at top level of 0.1.0 bench_wer_cer.py).
-    _FALLBACK_EN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
-    _FALLBACK_MIX_RE = re.compile(_FALLBACK_EN_RE.pattern + r"|[^\W_]", re.UNICODE)
-    _FALLBACK_ENT_RE = re.compile(
-        r"[$¥€£%+-]|[0-9]+(?:[.,][0-9]+)+|" + _FALLBACK_MIX_RE.pattern
-    )
-
-    @dataclass(frozen=True)
-    class ErrorRateResult:  # type: ignore[no-redef]
-        rate: float
-        substitutions: int
-        deletions: int
-        insertions: int
-        reference_length: int
-        hypothesis_length: int
-
-    def _fb_fold(text: str) -> str:
-        return (
-            unicodedata.normalize("NFKC", text)
-            .lower()
-            .replace("\u2019", "'")
-            .replace("\u2018", "'")
-        )
-
-    def normalize_english_words(text: str) -> list[str]:  # type: ignore[no-redef]
-        norm = unicodedata.normalize("NFC", text).lower()
-        norm = norm.replace("\u2019", "'").replace("\u2018", "'")
-        return _FALLBACK_EN_RE.findall(norm)
-
-    def normalize_chinese_chars(text: str) -> list[str]:  # type: ignore[no-redef]
-        norm = unicodedata.normalize("NFC", text).lower()
-        return [
-            ch
-            for ch in norm
-            if not ch.isspace()
-            and not (
-                unicodedata.category(ch)
-                and unicodedata.category(ch)[0] in ("P", "Z", "C")
-            )
-        ]
-
-    def normalize_mixed_tokens(text: str) -> list[str]:  # type: ignore[no-redef]
-        return _FALLBACK_MIX_RE.findall(_fb_fold(text))
-
-    def entity_hits(expected: Sequence[str], hypothesis: str) -> tuple[int, int]:  # type: ignore[no-redef]
-        labels = Counter(
-            tuple(_FALLBACK_ENT_RE.findall(_fb_fold(label))) for label in expected
-        )
-        if () in labels:
-            raise ValueError("Empty entity label")
-        tokens = _FALLBACK_ENT_RE.findall(_fb_fold(hypothesis))
-        hits = 0
-        for label, count in labels.items():
-            i = 0
-            while count and i + len(label) <= len(tokens):
-                if tuple(tokens[i : i + len(label)]) == label:
-                    hits += 1
-                    count -= 1
-                    i += len(label)
-                else:
-                    i += 1
-        return hits, len(expected)
-
-    def align_edit_ops(ref: Sequence[str], hyp: Sequence[str]) -> tuple[int, int, int]:  # type: ignore[no-redef]
-        m, n = len(ref), len(hyp)
-        if not m or not n:
-            return 0, m, n
-        unit = max(m, n) + 1
-        prev = [j * unit for j in range(n + 1)]
-        for i in range(1, m + 1):
-            curr = [i * unit] + [0] * n
-            r_tok = ref[i - 1]
-            for j in range(1, n + 1):
-                if r_tok == hyp[j - 1]:
-                    curr[j] = prev[j - 1]
-                else:
-                    curr[j] = min(
-                        prev[j - 1] + unit + 1,
-                        prev[j] + unit,
-                        curr[j - 1] + unit,
-                    )
-            prev = curr
-        cost = prev[n]
-        edits, subs = divmod(cost, unit)
-        dels = (edits - subs + m - n) // 2
-        ins = edits - subs - dels
-        return subs, dels, ins
-
-
+from bench_wer_cer import (
+    TOKENIZER_VERSION,
+    ErrorRateResult,
+    _max_rss_kib,
+    align_edit_ops,
+    entity_hits,
+    normalize_chinese_chars,
+    normalize_english_words,
+    normalize_mixed_tokens,
+)
 from local_voice import InvalidAudioError, SAMPLE_RATE, iter_wav_pcm
 from local_voice_runtime.contracts import (
     Commit,
@@ -823,17 +734,6 @@ def _last_voiced_sample(
     return n_samples
 
 
-def _max_rss_kib() -> int:
-    try:
-        import resource
-    except ImportError:
-        return 0
-    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    if sys.platform == "darwin":
-        return usage // 1024
-    return usage
-
-
 def _extract_entity_labels(row: dict[str, Any]) -> dict[str, list[str]]:
     categories = ("numbers", "currency", "dates", "negation", "names", "acronyms")
     found: dict[str, list[str]] = {}
@@ -1487,6 +1387,7 @@ def run_live_manifest(
 
     return {
         "normalizer": NORMALIZER,
+        "tokenizer_version": TOKENIZER_VERSION,
         "pace": pace,
         "clock_mode": "real-time" if pace == 1 else "virtual",
         "groups": results,
@@ -1497,6 +1398,7 @@ def run_live_manifest(
 def _format_human(report: dict[str, Any]) -> str:
     lines = [
         f"clock_mode={report['clock_mode']} pace={report['pace']} normalizer={report['normalizer']} "
+        f"tokenizer={report['tokenizer_version']} "
         f"max_rss_kib={report['process_max_rss_kib']}"
     ]
     for grp in report["groups"]:
