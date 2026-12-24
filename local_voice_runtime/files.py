@@ -34,6 +34,25 @@ def transcribe_file(
     on_engine_error: Literal["stop", "gap"] = "stop",
 ) -> Any:
     """Transcribe a seekable WAV file, resuming from store.stored.confirmed_sample when provided."""
+    return transcribe(
+        path, engine, vad=vad, options=options, store=store, on_event=on_event, repair=repair,
+        on_engine_error=on_engine_error, call=lambda work, *args, **given: work(*args, **given),
+    )  # fmt: skip
+
+
+def transcribe(
+    path: str | Path,
+    engine: EngineFactory | Any,
+    *,
+    vad: Vad | None = None,
+    options: LiveOptions | None,
+    store: CommitStore | None,
+    on_event: Callable[[Event], None] | None,
+    repair: bool,
+    on_engine_error: str,
+    call: Callable[..., Any],
+) -> Any:
+    """`transcribe_file` for the command: `call` runs each call that waits for the engine, so that Ctrl+C can stop it."""
     if on_engine_error not in ("stop", "gap"):
         raise ValueError("Expected on_engine_error to be 'stop' or 'gap'")
 
@@ -79,11 +98,10 @@ def transcribe_file(
             for chunk in reader.read(start_sample=start_sample):
                 if stop_requested.is_set():
                     break
-                if not session.feed(chunk, start_sample=pos, timeout=None):
+                if not call(session.feed, chunk, start_sample=pos, timeout=None):
                     break
                 pos += len(chunk) // 2
-            report = session.finish()
-            return report
+            return call(session.finish)
 
 
 __all__ = ["transcribe_file"]

@@ -64,6 +64,8 @@ Rules for the end:
 
 Events arrive on the session's own thread, and the first one can arrive before the constructor returns. The callback must be quick. In it, `resume`, `cancel`, `stats` and `next_sample` are allowed; `feed`, `skip` and `finish` raise `RuntimeError`.
 
+**Ctrl+C in your program:** Python raises `KeyboardInterrupt` in the main thread, at any point, also between two steps of a lock. A session can then wait forever. Call `feed`, `finish` and `cancel` from another thread, or set a handler for `SIGINT` that only notes the signal. The command does both.
+
 | Event | Fields | Use |
 | --- | --- | --- |
 | `Partial` | `stable`, `pending`, `index`, `revision`, range, `language` | Show it. Do not insert it: the final can differ |
@@ -243,7 +245,7 @@ Without `--start-sample` the input follows directly on what was kept. The highes
 | 3 | Incomplete. The message names the command that continues it |
 | 130 | Stopped by Ctrl+C |
 
-The first Ctrl+C ends the input of `stream`: speech that was already heard still becomes text, and a complete result exits with 0. A second Ctrl+C stops at once.
+The first Ctrl+C ends the input of `stream`: speech that was already heard still becomes text, and a complete result exits with 0. A second Ctrl+C stops at once, and so does the first one of `transcribe`. If even that waits for something, for example a reader that takes no lines, one more Ctrl+C after a second ends the process. A journal survives it.
 
 ### Wire format
 

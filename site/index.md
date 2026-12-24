@@ -4,7 +4,7 @@
 
 - **Author:** Haoyang (Phil) Li (`phil8-li`)
 - **License:** MIT
-- **Version:** 0.2.0
+- **Version:** 0.2.1
 - **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
 - **Repository:** https://github.com/phil8-li/open-local-voice-runtime
 - **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)

@@ -54,6 +54,7 @@ If each push gives `backpressure`, the session waits for an earlier index. After
 | `feed` returns `False` | The buffer is full: the engine is slower than speech | Keep the chunk and offer it again. Use a smaller model, or `overflow="gap"` to go on with a named gap |
 | `feed` returns `False` also with `timeout=None` | The session is over, a problem waits for `resume()`, or the chunk is longer than 2 s and cannot fit | Read `stats()["state"]`, and feed smaller chunks |
 | `RuntimeError` from `feed`, `skip` or `finish` | You called it in `on_event` | Call it from another thread |
+| The program hangs after Ctrl+C, or ends with `release unlocked lock` | `KeyboardInterrupt` came in the middle of a call | Call the session from another thread than the main one. [Why](API.md#events) |
 | The process engine does not start | The script has no `__main__` guard, or `pickle` refuses the factory | Add `if __name__ == "__main__":`, and use a function of a module |
 | The result has `droppedSegments` | More than `maxSegments` segments: the text is incomplete | Raise `maxSegments`, or use `createLongAudioSession` |
 | Gaps with reason `overrun` | The same, with `overflow="gap"` | The same |

@@ -20,6 +20,7 @@ import time
 from types import ModuleType
 import unittest
 from unittest.mock import patch
+import wave
 
 from local_voice import InvalidAudioError
 from local_voice_runtime.__main__ import (
@@ -28,6 +29,7 @@ from local_voice_runtime.__main__ import (
     EXIT_INTERRUPTED,
     EXIT_OK,
     main,
+    _Interrupt,
 )
 from local_voice_runtime.contracts import (
     Commit,
@@ -1059,17 +1061,20 @@ class RealStreamTests(unittest.TestCase):
 class InterruptTests(unittest.TestCase):
     """The usual way to stop `recorder | local-voice-live stream` lost all speech that had no final text yet."""
 
-    def stream(self, hangs: bool, journal: str) -> subprocess.Popen[bytes]:
-        script = (
+    @staticmethod
+    def script(hangs: bool, command: list[str]) -> str:
+        return (
             "import sys; from functools import partial; from test_files import HeardEngine;"
             "import local_voice_runtime.engines as engines, local_voice_runtime.__main__ as command;"
             f"engines.select_engine = lambda *_, **__: partial(HeardEngine, {hangs});"
             # A neural detector, where one is installed, rightly hears no speech in a tone.
             "import local_voice_runtime.vad as vad; vad.select_vad = lambda *_: vad.EnergyVad();"
-            f"sys.exit(command.main(['stream', '--journal', {journal!r}]))"
+            f"sys.exit(command.main({command!r}))"
         )
+
+    def stream(self, hangs: bool, journal: str) -> subprocess.Popen[bytes]:
         process = subprocess.Popen(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", self.script(hangs, ["stream", "--journal", journal])],
             cwd=Path(__file__).resolve().parent,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1097,6 +1102,74 @@ class InterruptTests(unittest.TestCase):
         self.assertEqual(process.returncode, EXIT_OK, err)
         self.assertEqual([e["text"] for e in events if e.get("isFinal")], ["heard"])
         self.assertEqual((events[-1]["type"], events[-1]["state"]), ("end", "completed"))
+        self.assertNotIn(b"Traceback", err)
+
+    def test_a_press_never_raises_in_the_middle_of_a_call(self) -> None:
+        """An exception between two steps of a lock left it closed. The command then waited forever, or ended with a RuntimeError."""
+        begun, go_on = threading.Event(), threading.Event()
+
+        def work() -> str:
+            begun.set()
+            go_on.wait(30)
+            return "done"
+
+        with _Interrupt(2) as interrupt:
+            signal.raise_signal(signal.SIGINT)
+            self.assertTrue(interrupt.stopped)
+            self.assertEqual(interrupt.read(lambda size: b"more", 4), b"")
+            self.assertEqual(interrupt.call(lambda: "the rest"), "the rest")
+            threading.Thread(target=lambda: (begun.wait(30), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt.call(work)
+            go_on.set()
+            ran: list[int] = []
+            with self.assertRaises(KeyboardInterrupt):  # Nothing begins after the press that stops.
+                interrupt.call(ran.append, 1)
+            self.assertEqual(ran, [])
+
+        with _Interrupt(1) as interrupt:
+            signal.raise_signal(signal.SIGINT)  # No exception here: this thread could hold a lock.
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt.call(work)
+
+    def test_a_blocked_read_ends_and_keeps_what_it_has(self) -> None:
+        source, end = os.pipe()
+        self.addCleanup(os.close, end)
+        with open(source, "rb") as stream, _Interrupt(2) as interrupt:
+            os.write(end, b"abc")
+            self.assertEqual(interrupt.read(stream.read1, 4096), b"abc")
+            threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
+            self.assertEqual(interrupt.read(stream.read1, 4096), b"")
+            self.assertTrue(interrupt.stopped)
+
+    def test_an_error_of_the_call_arrives(self) -> None:
+        with _Interrupt(2) as interrupt, self.assertRaises(BrokenPipeError):
+            interrupt.call(self.fail_with, BrokenPipeError())
+
+    @staticmethod
+    def fail_with(error: Exception) -> None:
+        raise error
+
+    def test_a_press_ends_a_transcription_that_can_go_on(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            audio = Path(folder) / "a.wav"
+            with wave.open(str(audio), "wb") as file:
+                file.setparams((1, 2, 16000, 0, "NONE", ""))
+                file.writeframes(_tone(2.0, 16000, amp=8000))
+            command = ["transcribe", str(audio), "--journal", str(Path(folder) / "j"), "--recording-id", "r"]
+            process = subprocess.Popen(
+                [sys.executable, "-c", self.script(True, command)],
+                cwd=Path(__file__).resolve().parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )  # fmt: skip
+            self.addCleanup(process.kill)
+            until = time.monotonic() + 60
+            while time.monotonic() < until and not list(Path(folder).glob("j/**/*")):
+                time.sleep(0.05)
+            time.sleep(0.5)
+            process.send_signal(signal.SIGINT)
+            out, err = process.communicate(timeout=60)
+        self.assertEqual((process.returncode, out), (EXIT_INTERRUPTED, b""), err)
+        self.assertIn(b"Continue: local-voice-live transcribe", err)
         self.assertNotIn(b"Traceback", err)
 
     def test_the_second_ctrl_c_stops_at_once(self) -> None:

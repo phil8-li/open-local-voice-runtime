@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "open-local-voice-runtime"
 description = "Live and long speech-to-text on local engines: partial text, crash-safe commits and an exact sample ledger. No network calls."
-version = "0.2.0"
+version = "0.2.1"
 requires-python = ">=3.10"
 dependencies = ["pocketsphinx>=5.0.4,<6"]
 license = "MIT"
