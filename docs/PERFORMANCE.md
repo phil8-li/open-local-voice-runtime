@@ -47,7 +47,7 @@ No target was set for noise. Names, dates, acronyms, code words, fast speech and
 
 faster-whisper `small` ran on 20 clips for each language, commit `b6d0691`: 7.0% English, 19.0% Mandarin, 40.2% mixed. It misses all three targets. PocketSphinx, the default engine of 0.1.0, made 34.9% word errors on 200 clips of the same English corpus, and knows no other language.
 
-Through a live session, which cuts the speech at pauses, 20 clips for each language gave with the 0.6B model 4.8%, 2.5% and 9.8%. The same clips as whole files gave 4.5%, 2.2% and 9.6%.
+Through a live session, which cuts the speech at pauses, 20 clips for each language gave with the 0.6B model 4.8%, 2.5% and 9.6%. The same clips as whole files gave 4.5%, 2.2% and 9.6%. With the 1.7B model it was 3.2%, 2.8% and 7.8% against 2.9%, 2.0% and 8.1%.
 
 Words in 5 minutes of silence, noise, hum and clicks: 0 with the neural detector. 0.1.0 sent 8 of the 10 windows of such audio to the engine, which can invent text.
 
@@ -55,30 +55,31 @@ The highest memory of the process was 3,673 MB with the 1.7B model, 2,166 MB wit
 
 ## Delay of live text
 
-20 clips for each language through the shipped `LiveSession`, measured by `bench_live.py` at a load average of about 200. "Real" plays the audio at real speed. "Virtual" uses a made-up clock: audio arrives at real speed, and the measured engine time is added. Neither is a microphone. Each value is the median, then p95. All p95 values miss their target, except one.
+20 clips for each language through the shipped `LiveSession`, measured by `bench_live.py` at commit `5f05fe3`, with a load average of 100 to 270. "Real" plays the audio at real speed. "Virtual" uses a made-up clock: audio arrives at real speed, and the measured engine time is added. Neither is a microphone. Each cell has the median, then p95. **No p95 value meets its target.**
 
 | End of speech to final text, target 800 ms | English | Mandarin | Mixed |
 | --- | --- | --- | --- |
-| 1.7B, real | 1,348, 3,609 ms | 1,328, 1,814 ms | 896, 1,514 ms |
-| 1.7B, virtual | 2,699, 5,628 ms | 3,390, 9,929 ms | 1,380, 3,009 ms |
-| 0.6B, real | 931, 10,683 ms | 775, 2,516 ms | 1,257, 2,299 ms |
-| 0.6B, virtual | 842, 1,710 ms | 1,338, 2,888 ms | 850, 1,677 ms |
+| 1.7B, real | 1,709, 5,724 ms | 1,504, 2,234 ms | 1,090, 1,946 ms |
+| 1.7B, virtual | 1,881, 3,327 ms | 2,196, 4,894 ms | 1,471, 3,452 ms |
+| 0.6B, real | 1,032, 5,396 ms | 1,321, 1,816 ms | 1,260, 2,002 ms |
+| 0.6B, virtual | 862, 1,678 ms | 973, 1,909 ms | 1,085, 2,460 ms |
 
 | End of the utterance to final text, target 250 ms | English | Mandarin | Mixed |
 | --- | --- | --- | --- |
-| 1.7B, real | 917, 3,109 ms | 828, 1,318 ms | 391, 1,014 ms |
-| 1.7B, virtual | 2,200, 5,123 ms | 2,890, 9,441 ms | 849, 2,489 ms |
-| 0.6B, real | 380, 10,183 ms | 291, 2,020 ms | 767, 1,959 ms |
-| 0.6B, virtual | 361, 1,235 ms | 838, 2,548 ms | 408, 1,189 ms |
+| 1.7B, real | 1,309, 5,224 ms | 1,013, 1,755 ms | 571, 1,434 ms |
+| 1.7B, virtual | 1,361, 2,832 ms | 1,716, 4,406 ms | 931, 2,964 ms |
+| 0.6B, real | 555, 4,896 ms | 837, 1,344 ms | 734, 1,563 ms |
+| 0.6B, virtual | 408, 1,173 ms | 477, 1,429 ms | 566, 1,952 ms |
 
 | First partial text, target 800 ms | English | Mandarin | Mixed |
 | --- | --- | --- | --- |
-| 1.7B, real | 935, 2,365 ms | 825, 2,025 ms | 688, 2,044 ms |
-| 1.7B, virtual | 2,398 ms, too few for p95 | 1,732 ms, too few | 999 ms, too few |
-| 0.6B, real | 590, 2,133 ms | 561, **732 ms, met** | 915, 1,904 ms |
-| 0.6B, virtual | 561, 2,458 ms | 666, 1,480 ms | 764, 2,344 ms |
+| 1.7B, real | 1,065 ms, too few for p95 | 1,114, 2,354 ms | 872, 2,053 ms |
+| 1.7B, virtual | 1,023, 2,454 ms | 918, 3,099 ms | 1,247, 2,884 ms |
+| 0.6B, real | 580, 1,558 ms | 677, 1,076 ms | 851, 1,689 ms |
+| 0.6B, virtual | 550, 1,295 ms | 534, 978 ms | 730, 1,480 ms |
 
-- **These are the values of a busy machine, and they move a lot with its load.** In other runs, a harness outside the repository that repeats the rules of the session in its own loop gave p95 values from 1.3 to 9.2 s for the end of speech to the final text. It is a model of the session and not the session, so its best run is no result.
+- **These are the values of a busy machine, and they move a lot with its load.** An earlier run of the same 12 cases, with the same engine code, had medians from 0.8 to 3.4 s and p95 values from 1.5 to 10.7 s for the end of speech to the final text.
+- A harness outside the repository repeats the rules of the session in its own loop. Its p95 values for the same measure were 1.3 to 9.2 s. It is a model of the session, so its best run is no result.
 - 0.1.0 needed 14.5 s in the middle case and 28.0 s for p95: its session waits for up to 30 s of audio. That is for 180 clips with 1 s pauses between them, with a formula for the engine time: 0.04 s, plus 0.027 s for each second of audio.
 - Two parts are fixed: 320 ms of speech before the first partial, and 500 ms of silence before an utterance ends. The rest is engine time and grows with the load.
 
@@ -90,7 +91,7 @@ The highest memory of the process was 3,673 MB with the 1.7B model, 2,166 MB wit
 
 With faster-whisper `small` on the busy processor, one second of audio took 1.08 s, so it was slower than speech.
 
-The final changed words that a partial had shown as stable in 12 of 113 utterances with the 0.6B model (**10.6%, missed**, target 8%) and in 3 of 75 with the 1.7B model (4.0%).
+The final changed words that a partial had shown as stable in 24 of 234 utterances with the 0.6B model (**10.3%, missed**, target 8%) and in 7 of 173 with the 1.7B model (4.0%), in both runs together.
 
 ```sh
 python3 bench_live.py manifest.json --engine qwen-mlx --json   # Your recordings. The format is in docs/TESTING.md
@@ -104,7 +105,7 @@ python3 bench_live.py manifest.json --engine qwen-mlx --json   # Your recordings
 | Lost samples and repeated commits after 200 `SIGKILL` of a session with journal and spool | Nothing on disk | 0 and 0 | 0 |
 | Missing samples and repeated commits, 15 lengths from 10 s to 8 h, about 1,000 times real speed | No session that reports it | 0 and 0 | 0 |
 | Memory growth in 8 hours, the same | Not comparable | 3.2 MB (one run) | 5 MB |
-| 100 sessions on one engine of 20 ms that stop together: longest wait | No shared engine | 2,466 ms | 2,500 ms |
+| 100 sessions on one engine of 20 ms that stop together: longest wait | No shared engine | 2,466 ms. **2,588 ms, missed**, in a second run on a busier machine | 2,500 ms |
 | Restart of a killed engine process, p95 of 30 | None | 203 ms | 1,000 ms |
 | Journal append with sync, p95 of 1,000 | No journal | 0.19 ms | 20 ms |
 | Open a journal with 6,000 commits, p95 of 30 | No journal | 135 ms | 200 ms |
@@ -131,9 +132,9 @@ python3 bench_runtime.py --only soak --minutes 60
 
 | Measure | 0.1.0 | 0.2.0 | Target |
 | --- | --- | --- | --- |
-| Commit 28,800 finals, 8 hours of one-second segments, processor time | 13.4 ms | 14.5 ms: 3% to 9% more in five runs | 10% more at most |
+| Commit 28,800 finals, 8 hours of one-second segments, processor time | 13.4 ms | 14.5 ms: 3% to 10% more in eleven runs | 10% more at most |
 | Convert one second of 48 kHz stereo to 16 kHz, processor time | No converter | 4.0 ms | 10 ms |
-| `dist/index.js`, gzip | 8,810 B | **11,269 B: 2,459 more, missed** | 1,536 B more at most |
+| `dist/index.js`, gzip | 8,810 B | **11,274 B: 2,464 more, missed** | 1,536 B more at most |
 | `dist/pcm.js`, gzip | No converter | 2,044 B | 2,048 B |
 
 ```sh
@@ -141,7 +142,7 @@ git worktree add /tmp/voice-0.1.0 63d456aac28a8795c0b2a7e34dbd5b881a942fc7   # T
 npm run build && node bench_web.mjs --baseline /tmp/voice-0.1.0
 ```
 
-Node 24.24.0. The times are the middle one of five runs. Each run takes the median of 66 sessions for each build, both in one process and in turns, and of 60 conversions of 10 s of noise in blocks of 128 frames. The machine was too busy for a stable wall time, so nobody has a wall time yet.
+Node 24.24.0. The times are the middle one of the first five runs. Each run takes the median of 66 sessions for each build, both in one process and in turns, and of 60 conversions of 10 s of noise in blocks of 128 frames. The machine was too busy for a stable wall time, so nobody has a wall time yet.
 
 ## Older measurements
 
