@@ -815,8 +815,9 @@ class EndTests(SessionCase):
             session, events = self.session(English, options=LiveOptions(**options))
             self.assertEqual(session.finish().state, "failed")
             self.assertEqual([(type(e), getattr(e, "recoverable", None)) for e in events], [(Problem, False), (End, None)])
-        session, _ = self.session(English, options=LiveOptions(language="en-US"))
-        self.assertEqual(session.finish().state, "completed")
+        for language in ("en-US", "en_US", "EN"):  # select_engine takes all of them.
+            session, _ = self.session(English, options=LiveOptions(language=language))
+            self.assertEqual(session.finish().state, "completed")
         for bad in ({"phrases": ("a",) * 65}, {"phrases": ("a" * 1025,)}):
             with self.assertRaises(ValueError):
                 LiveSession(Markers, vad=SoundVad(), options=LiveOptions(**bad))

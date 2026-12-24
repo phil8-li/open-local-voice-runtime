@@ -581,7 +581,8 @@ class LiveSession:
         if self._core is None:
             refused = self._refusal(value)
             if refused is not None:
-                self._emit(Problem("engine-unavailable", refused, False, self._confirmed, "Choose another engine"))
+                hint = "Choose another engine, or a language code such as en or zh"
+                self._emit(Problem("engine-unavailable", refused, False, self._confirmed, hint))
                 self._stop("failed", False)
                 return
             core = LiveCore(self._options, value, self._vad.frame_samples, self._stored)
@@ -599,7 +600,8 @@ class LiveSession:
         if options.phrases and not info.phrases:
             return "The engine does not use phrases"
         if options.language is not None and info.languages is not None:
-            if not {options.language, options.language.split("-")[0]} & set(info.languages):
+            code = options.language.strip().lower().replace("_", "-")  # As select_engine reads it.
+            if not {code, code.split("-")[0]} & {language.lower() for language in info.languages}:
                 return "The engine does not declare this language"
         return None
 
