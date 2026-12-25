@@ -17,7 +17,7 @@ writeFileSync(join(folder, "package.json"), JSON.stringify({ private: true, type
 run(npm, ["install", "--offline", "--no-audit", "--no-fund", `./${packed.filename}`])
 
 test("the archive holds the build, its types and the license, and nothing else", () => {
-  assert.deepEqual(packed.files.map(({ path }) => path).sort(), ["LICENSE", "README.md", "dist/index.d.ts", "dist/index.js",
+  assert.deepEqual(packed.files.map(({ path }) => path).sort(), ["LICENSE", "README.md", "dist/display.d.ts", "dist/display.js", "dist/index.d.ts", "dist/index.js",
     "dist/pcm.d.ts", "dist/pcm.js", "package.json"])
   assert.deepEqual(readdirSync(join(folder, "node_modules")).filter((name) => !name.startsWith(".")), ["@phil8-li"])
 })
@@ -36,6 +36,13 @@ test("captured audio and a session work from the installed package", () => {
   assert.deepEqual(JSON.parse(output), [3200, "completed", "你好世界 ok"])
 })
 
+test("the optional display entry point works from the installed package", () => {
+  const output = run(process.execPath, ["--input-type=module", "-e", `
+    import { formatTranscriptDisplay } from "@phil8-li/open-local-voice-runtime/display"
+    console.log(formatTranscriptDisplay(["3", { text: ".14", continuity: "continuous" }]).displayText)`])
+  assert.equal(output.trim(), "3.14")
+})
+
 test("hosts written for 0.1.0 and 0.2.0 compile against the installed types", () => {
   const names = readdirSync(join(root, "fixtures")).filter((name) => name.endsWith(".mts"))
   for (const name of names) copyFileSync(join(root, "fixtures", name), join(folder, name))
@@ -52,6 +59,7 @@ test("the examples run from a copy beside the installed package", () => {
 
 test("the published size stays within 3% of the measured one", () => {
   const size = (name) => gzipSync(readFileSync(join(root, "dist", name)), { level: 9 }).length
+  assert.ok(size("display.js") <= Math.ceil(9450 * 1.03), `display.js has ${size("display.js")} bytes`)
   assert.ok(size("index.js") <= 11145 * 1.03, `index.js has ${size("index.js")} bytes`)
   assert.ok(size("pcm.js") <= 2044 * 1.03, `pcm.js has ${size("pcm.js")} bytes`)
 })
