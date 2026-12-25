@@ -48,7 +48,7 @@
     </script>
     <link rel="stylesheet" href="./styles.css">
     <!-- AEO:JSONLD:START -->
-    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://phil8-li.github.io/open-local-voice-runtime/#author","name":"Haoyang (Phil) Li","alternateName":"phil8-li","url":"https://github.com/phil8-li","sameAs":["https://github.com/phil8-li"]},{"@type":"WebSite","@id":"https://phil8-li.github.io/open-local-voice-runtime/#website","url":"https://phil8-li.github.io/open-local-voice-runtime/","name":"Open Local Voice Runtime","inLanguage":"en","publisher":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"}},{"@type":"SoftwareApplication","@id":"https://phil8-li.github.io/open-local-voice-runtime/#software","name":"Open Local Voice Runtime","alternateName":["@phil8-li/open-local-voice-runtime","open-local-voice-runtime"],"description":"Open Local Voice Runtime by Haoyang (Phil) Li: live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).","disambiguatingDescription":"MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).","applicationCategory":"DeveloperApplication","applicationSubCategory":"Offline speech-to-text runtime and voice session state machine","operatingSystem":"Linux, macOS, Windows, Web (TypeScript ESM)","softwareRequirements":"Python 3.10+ (for local_voice.py) and/or Node.js 24+ (for TypeScript ESM runtime)","softwareVersion":"0.2.1","programmingLanguage":["Python","TypeScript","JavaScript"],"runtimePlatform":["Python 3.10+","Node.js 24+","Web browser (ESM)"],"license":"https://opensource.org/licenses/MIT","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://phil8-li.github.io/open-local-voice-runtime/","downloadUrl":"https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e","codeRepository":"https://github.com/phil8-li/open-local-voice-runtime","featureList":["Live sessions on any engine that transcribes clips: stable and pending partial text, a final decode that starts before the endpoint, retries, cancellation and named gaps","Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default","Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves","Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)","Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)","Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption","Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines","Zero-dependency TypeScript ESM wire-event parser (parseVoiceStreamEvent) enforcing 65,536-byte wire JSON limits, 32,768-byte text bounds, and own-data-property snapshots","Monotonic transcript revision reducer (createVoiceStreamTranscriptReducer) that replaces provisional previews, permanently locks finals, and drops stale or duplicate revisions","Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) that keep late finals of cancelled recording A out of recording B","Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()","One teardown for each session: onReleaseDevice() runs once, before onTerminal(), after completion, cancel, revoke and error, and never hides the first exception","Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation"],"author":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"publisher":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"sameAs":["https://github.com/phil8-li/open-local-voice-runtime"],"dateModified":"2026-12-24"},{"@type":"WebPage","@id":"https://phil8-li.github.io/open-local-voice-runtime/#webpage","url":"https://phil8-li.github.io/open-local-voice-runtime/","name":"Open Local Voice Runtime — Offline WAV/PCM decoder & isolated voice sessions","description":"Open Local Voice Runtime by Haoyang (Phil) Li: live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).","isPartOf":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#website"},"about":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#software"},"inLanguage":"en","dateModified":"2026-12-24"}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://phil8-li.github.io/open-local-voice-runtime/#author","name":"Phil Li","alternateName":"Haoyang Li","url":"https://www.haoyangli.com","sameAs":["https://github.com/phil8-li","https://www.linkedin.com/in/haoyang-li/"]},{"@type":"WebSite","@id":"https://phil8-li.github.io/open-local-voice-runtime/#website","url":"https://phil8-li.github.io/open-local-voice-runtime/","name":"Open Local Voice Runtime","inLanguage":"en","publisher":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"}},{"@type":"SoftwareApplication","@id":"https://phil8-li.github.io/open-local-voice-runtime/#software","name":"Open Local Voice Runtime","alternateName":["@phil8-li/open-local-voice-runtime","open-local-voice-runtime"],"description":"Open Local Voice Runtime by Phil Li (Haoyang Li): live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).","disambiguatingDescription":"MIT-licensed open-source offline voice runtime v0.2.1 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).","applicationCategory":"DeveloperApplication","applicationSubCategory":"Offline speech-to-text runtime and voice session state machine","operatingSystem":"Linux, macOS, Windows, Web (TypeScript ESM)","softwareRequirements":"Python 3.10+ (for local_voice.py) and/or Node.js 24+ (for TypeScript ESM runtime)","softwareVersion":"0.2.1","programmingLanguage":["Python","TypeScript","JavaScript"],"runtimePlatform":["Python 3.10+","Node.js 24+","Web browser (ESM)"],"license":"https://opensource.org/licenses/MIT","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://phil8-li.github.io/open-local-voice-runtime/","downloadUrl":"https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e","codeRepository":"https://github.com/phil8-li/open-local-voice-runtime","featureList":["Live sessions on any engine that transcribes clips: stable and pending partial text, a final decode that starts before the endpoint, retries, cancellation and named gaps","Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default","Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves","Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)","Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)","Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption","Pluggable Recognizer protocol (start_utt, process_raw, optional synchronous process_view, end_utt, hyp) supporting PocketSphinx 5.0.4+ US English or external offline engines","Zero-dependency TypeScript ESM wire-event parser (parseVoiceStreamEvent) enforcing 65,536-byte wire JSON limits, 32,768-byte text bounds, and own-data-property snapshots","Monotonic transcript revision reducer (createVoiceStreamTranscriptReducer) that replaces provisional previews, permanently locks finals, and drops stale or duplicate revisions","Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) that keep late finals of cancelled recording A out of recording B","Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()","One teardown for each session: onReleaseDevice() runs once, before onTerminal(), after completion, cancel, revoke and error, and never hides the first exception","Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation"],"author":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"publisher":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"sameAs":["https://github.com/phil8-li/open-local-voice-runtime"],"dateModified":"2026-12-25"},{"@type":"SoftwareSourceCode","@id":"https://phil8-li.github.io/open-local-voice-runtime/#source","name":"Open Local Voice Runtime","description":"Open Local Voice Runtime by Phil Li (Haoyang Li): live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).","url":"https://phil8-li.github.io/open-local-voice-runtime/","codeRepository":"https://github.com/phil8-li/open-local-voice-runtime","programmingLanguage":["Python","TypeScript","JavaScript"],"runtimePlatform":["Python 3.10+","Node.js 24+","Web browser (ESM)"],"version":"0.2.1","license":"https://opensource.org/licenses/MIT","author":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"image":"https://phil8-li.github.io/open-local-voice-runtime/og.jpg"},{"@type":"WebPage","@id":"https://phil8-li.github.io/open-local-voice-runtime/#webpage","url":"https://phil8-li.github.io/open-local-voice-runtime/","name":"Open Local Voice Runtime — Offline WAV/PCM decoder & isolated voice sessions","description":"Open Local Voice Runtime by Phil Li (Haoyang Li): live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).","isPartOf":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#website"},"about":[{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#software"},{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#source"}],"author":{"@id":"https://phil8-li.github.io/open-local-voice-runtime/#author"},"inLanguage":"en","dateModified":"2026-12-25"}]}</script>
     <!-- AEO:JSONLD:END -->
   </head>
   <body>
@@ -129,7 +129,7 @@
             </h1>
             <span class="visually-hidden" id="token-hint">Activate to cycle featured runtime capability.</span>
             <p class="hero-sub">
-              An MIT-licensed offline speech-to-text runtime by Haoyang (Phil) Li (phil8-li). It gives local engines live text and a record that survives a crash, and its TypeScript sessions keep a late final out of the next draft.
+              An MIT-licensed offline speech-to-text runtime (v0.2.1) by Phil Li (Haoyang Li, phil8-li). It gives local engines live text and a record that survives a crash, and its TypeScript sessions keep a late final out of the next draft.
             </p>
             <div class="hero-actions">
               <a class="btn btn-primary" href="#demo">Try the live lab</a>
@@ -515,6 +515,79 @@
         </div>
       </section>
 
+      <section class="section" id="compatibility" aria-labelledby="compat-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="compat-title">Compatibility, limits and maturity</h2>
+            <p class="section-lead">
+              Test results from <a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> (matrix recorded for v0.2.0 on Apple M5 Pro; current release v0.2.1, active 0.x). Exports, event fields, and journal format 1 remain compatible across 0.x updates. Page updated 2026-12-25.
+            </p>
+          </div>
+
+          <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="compat-title">
+            <table class="compat-table">
+              <thead>
+                <tr>
+                  <th scope="col">Surface</th>
+                  <th scope="col">Support</th>
+                  <th scope="col">What was tested</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Python core &amp; CLI</th>
+                  <td>Python 3.10+</td>
+                  <td>417 unittest cases across Python 3.10–3.14; PocketSphinx prebuilt wheels for 3.11 and 3.13</td>
+                </tr>
+                <tr>
+                  <th scope="row">TypeScript / Node ESM</th>
+                  <td>Node.js 24+ &amp; TS 5.9 strict</td>
+                  <td>74 Node tests on Node 24 &amp; 26, zero runtime deps, browser ESM + <code>AudioWorklet</code> example</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local engines</th>
+                  <td><code>qwen-mlx</code> (macOS arm64), <code>faster-whisper</code> (CPU), <code>pocketsphinx</code> (CPU)</td>
+                  <td>Tested with real speech on Apple silicon; engines are optional extras and never auto-download models</td>
+                </tr>
+                <tr>
+                  <th scope="row">Operating systems</th>
+                  <td>macOS 15+, Ubuntu Linux, Windows (partial)</td>
+                  <td>macOS &amp; Ubuntu CI; Windows runs audio, journal, and state-machine tests (sessions/engines/CLI untested on Windows)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Not verified</th>
+                  <td>Intel Macs, Safari, Firefox, mobile, Electron, real microphones</td>
+                  <td>Browser capture tested in headless Chromium with synthetic audio; real microphones, Bluetooth, and sleep untested</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="limits-grid">
+            <article class="path-card">
+              <h3>Honest limitations</h3>
+              <ul class="limits-list">
+                <li><strong>Host owns capture and approval:</strong> No microphone UI, speaker diarization, or translation; never auto-commits numbers or names without user review.</li>
+                <li><strong>Measured speech accuracy &amp; delay:</strong> Qwen3-ASR 0.6B measured 2.7% EN WER / 3.2% ZH CER (missed 7/268 spoken numbers); p95 final delay reached 10.7 s under heavy Mac load.</li>
+                <li><strong>Storage is opt-in and unencrypted:</strong> The journal and audio spool stay off by default and store plain local files when enabled.</li>
+              </ul>
+            </article>
+            <article class="path-card">
+              <h3>Documentation</h3>
+              <p>Read the full runtime contracts, benchmarks, and device test checklist in the repository:</p>
+              <ul class="doc-links">
+                <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/API.md" target="_blank" rel="noopener">API reference</a></li>
+                <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/COMPATIBILITY.md" target="_blank" rel="noopener">Compatibility</a></li>
+                <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/LIMITATIONS.md" target="_blank" rel="noopener">Limitations</a></li>
+                <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/PERFORMANCE.md" target="_blank" rel="noopener">Performance</a></li>
+                <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/TROUBLESHOOTING.md" target="_blank" rel="noopener">Troubleshooting</a></li>
+                <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/docs/DEVICE_PROTOCOL.md" target="_blank" rel="noopener">Device protocol</a></li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
       <section class="section" id="start" aria-labelledby="start-title">
         <div class="wrap">
           <div class="section-head">
@@ -729,7 +802,7 @@
       <div class="footer-band" id="footer-band">
         <div class="footer-lead">
           <p class="footer-promise">Keep cancelled audio out of the next draft.</p>
-          <p class="footer-line">MIT offline Python decoder and TypeScript voice session runtime by Haoyang (Phil) Li.</p>
+          <p class="footer-line">MIT offline Python decoder and TypeScript voice session runtime (v0.2.1) by <a href="https://www.haoyangli.com">Phil Li (Haoyang Li)</a>.</p>
           <div class="footer-actions">
             <a class="btn btn-primary" href="#demo">Try the live lab</a>
             <a class="btn btn-secondary" href="https://github.com/phil8-li/open-local-voice-runtime" target="_blank" rel="noopener">
@@ -755,10 +828,10 @@
             <ul>
               <li><a href="https://github.com/phil8-li/open-local-voice-runtime" target="_blank" rel="noopener">GitHub</a></li>
               <li><a href="https://github.com/phil8-li/open-local-voice-runtime/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
-              <li><a href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">Open Note Editor</a></li>
-              <li><a href="https://github.com/phil8-li/open-design-system" target="_blank" rel="noopener">Open Design System</a></li>
-              <li><a href="https://github.com/phil8-li/open-icon-library" target="_blank" rel="noopener">Open Icon Library</a></li>
-              <li><a href="https://github.com/phil8-li/open-illustration" target="_blank" rel="noopener">Open Illustration</a></li>
+              <li><a href="https://phil8-li.github.io/open-note-editor/" target="_blank" rel="noopener">Open Note Editor</a></li>
+              <li><a href="https://phil8-li.github.io/open-design-system/" target="_blank" rel="noopener">Open Design System</a></li>
+              <li><a href="https://phil8-li.github.io/open-icon-library/" target="_blank" rel="noopener">Open Icon Library</a></li>
+              <li><a href="https://phil8-li.github.io/open-illustration/" target="_blank" rel="noopener">Open Illustration</a></li>
             </ul>
           </div>
           <div>
@@ -766,10 +839,10 @@
             <ul>
               <li><a href="https://github.com/phil8-li/open-local-voice-runtime/issues" target="_blank" rel="noopener">Report a bug</a></li>
               <li><a href="./llms.txt">llms.txt</a></li>
-              <li><a href="https://github.com/phil8-li/open-answer-markdown" target="_blank" rel="noopener">Open Answer Markdown</a></li>
-              <li><a href="https://github.com/phil8-li/open-genui-protocol" target="_blank" rel="noopener">Open GenUI Protocol</a></li>
-              <li><a href="https://github.com/phil8-li/open-ios-web-shell" target="_blank" rel="noopener">Open iOS Web Shell</a></li>
-              <li><a href="https://github.com/phil8-li/open-resumable-chat-stream" target="_blank" rel="noopener">Open Resumable Chat Stream</a></li>
+              <li><a href="https://phil8-li.github.io/open-answer-markdown/" target="_blank" rel="noopener">Open Answer Markdown</a></li>
+              <li><a href="https://phil8-li.github.io/open-genui-protocol/" target="_blank" rel="noopener">Open GenUI Protocol</a></li>
+              <li><a href="https://phil8-li.github.io/open-ios-web-shell/" target="_blank" rel="noopener">Open iOS Web Shell</a></li>
+              <li><a href="https://phil8-li.github.io/open-resumable-chat-stream/" target="_blank" rel="noopener">Open Resumable Chat Stream</a></li>
             </ul>
           </div>
         </div>

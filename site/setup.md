@@ -1,6 +1,6 @@
 # Open Local Voice Runtime — Setup Runbook for Coding Agents & Developers
 
-This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by Haoyang (Phil) Li (`phil8-li`).
+This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** `v0.2.1` (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`).
 
 ## Prerequisites
 

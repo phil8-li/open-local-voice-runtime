@@ -50,7 +50,7 @@ const readSite = (rel) => fs.readFileSync(path.join(SITE, rel), "utf8");
     .trim();
   const first60 = text.split(" ").slice(0, 60).join(" ");
   check("home-first-60-brand", first60.includes(E.name), E.name);
-  check("home-first-60-author", first60.includes("Haoyang (Phil) Li") && first60.includes("phil8-li"), "author + handle");
+  check("home-first-60-author", first60.includes(E.owner.name) && first60.includes(E.owner.alternateName) && first60.includes(E.owner.handle), "author + alternate + handle");
   check("home-first-60-license", /\bMIT\b/.test(first60), "MIT license");
   check("home-first-60-category", /offline speech-to-text/i.test(first60), "category");
 }
@@ -62,20 +62,30 @@ const readSite = (rel) => fs.readFileSync(path.join(SITE, rel), "utf8");
   check("home-jsonld-present", blocks.length === 1, `${blocks.length} block`);
   if (blocks.length === 1) {
     const parsed = JSON.parse(blocks[0][1]);
-    const types = new Set((parsed["@graph"] || []).map((n) => n["@type"]));
-    check("home-jsonld-types", types.has("Person") && types.has("WebSite") && types.has("SoftwareApplication") && types.has("WebPage"), [...types].join(", "));
+    const graph = parsed["@graph"] || [];
+    const byType = (t) => graph.find((n) => n["@type"] === t);
+    const types = new Set(graph.map((n) => n["@type"]));
+    check("home-jsonld-types", types.has("Person") && types.has("WebSite") && types.has("SoftwareApplication") && types.has("SoftwareSourceCode") && types.has("WebPage"), [...types].join(", "));
+    const person = byType("Person");
+    check("home-person-entity", person?.name === E.owner.name && person?.alternateName === E.owner.alternateName && person?.url === E.owner.url && JSON.stringify(person?.sameAs) === JSON.stringify(E.owner.sameAs), person?.url || "missing");
+    check("home-software-version", byType("SoftwareApplication")?.softwareVersion === E.softwareVersion && byType("SoftwareSourceCode")?.version === E.softwareVersion && !("softwareVersion" in (byType("SoftwareSourceCode") || {})), E.softwareVersion);
+    check("home-webpage-date", byType("WebPage")?.dateModified === E.updatedDate, byType("WebPage")?.dateModified || "missing");
     check("home-no-hidden-faq", !types.has("FAQPage"), "no hidden FAQPage on home");
   }
 
   const cmpHtml = readSite("compare/index.html");
+  check("compare-meta-tags", cmpHtml.includes('name="twitter:image:alt"') && cmpHtml.includes('rel="alternate" type="text/plain" href="../llms.txt"') && cmpHtml.includes('property="og:site_name"'), "twitter:image:alt + llms.txt alternate + og:site_name");
   const cmpBlocks = [...cmpHtml.matchAll(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi)];
   check("compare-jsonld-present", cmpBlocks.length === 1, `${cmpBlocks.length} block`);
   if (cmpBlocks.length === 1) {
     const parsed = JSON.parse(cmpBlocks[0][1]);
-    const faqNode = (parsed["@graph"] || []).find((n) => n["@type"] === "FAQPage");
+    const graph = parsed["@graph"] || [];
+    const types = new Set(graph.map((n) => n["@type"]));
+    check("compare-jsonld-types", types.has("Person") && types.has("WebSite") && types.has("SoftwareApplication") && types.has("SoftwareSourceCode") && types.has("WebPage") && types.has("BreadcrumbList") && types.has("FAQPage"), [...types].join(", "));
+    const faqNode = graph.find((n) => n["@type"] === "FAQPage");
     const qCount = faqNode?.mainEntity?.length || 0;
     const h3Count = [...cmpHtml.matchAll(/<article class="faq-item"><h3>([\s\S]*?)<\/h3>/g)].length;
-    check("compare-faq-1to1", qCount > 0 && qCount === h3Count, `${qCount} visible == ${h3Count} JSON-LD`);
+    check("compare-faq-1to1", qCount >= 10 && qCount === h3Count, `${qCount} visible == ${h3Count} JSON-LD`);
   }
 }
 
@@ -103,7 +113,8 @@ const readSite = (rel) => fs.readFileSync(path.join(SITE, rel), "utf8");
 
   check("index-md-nonempty", indexMd.length > 1000 && indexMd.includes(E.name), `${indexMd.length} chars`);
   check("setup-md-nonempty", setupMd.length > 1000 && setupMd.includes(E.downloadUrl), `${setupMd.length} chars`);
-  check("llms-txt-links", llms.includes("setup.md") && llms.includes("index.md") && llms.includes("compare/index.md") && llms.includes("llms-full.txt"), `${llms.length} chars`);
+  check("llms-txt-links", llms.includes("setup.md") && llms.includes("index.md") && llms.includes("compare/index.md") && llms.includes("llms-full.txt") && llms.includes(E.softwareVersion) && llms.includes(`npm install ${E.downloadUrl}`), `${llms.length} chars`);
+  check("readme-version", readme.includes(E.softwareVersion), E.softwareVersion);
   check("llms-full-combined", llmsFull.includes(`# ${E.name}`) && llmsFull.includes("Setup Runbook") && llmsFull.includes("## Frequently asked questions"), `${llmsFull.length} chars`);
   check("pin-sha-consistent",
     indexHtml.includes(E.pinnedSha.slice(0, 20)) &&

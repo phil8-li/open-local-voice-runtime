@@ -2538,6 +2538,85 @@ html:not(.js-ready) .footer-cols {
   grid-column: auto;
 }
 
+/* ---------- Compatibility & Limits ---------- */
+
+.compat-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-frame);
+  background: var(--surface);
+}
+
+.compat-table {
+  width: 100%;
+  min-width: 40rem;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  text-align: left;
+}
+
+.compat-table th,
+.compat-table td {
+  padding: 14px 18px;
+  vertical-align: top;
+  color: var(--text-2);
+}
+
+.compat-table thead th {
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--display);
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+
+.compat-table tbody th {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.compat-table tbody tr + tr {
+  border-top: 1px solid var(--line);
+}
+
+.limits-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 22px;
+}
+
+.limits-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding-left: 18px;
+  list-style: disc;
+  color: var(--text-2);
+  font-size: 0.9375rem;
+}
+
+.limits-list strong {
+  color: var(--text);
+}
+
+.doc-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9375rem;
+}
+
+@media (max-width: 820px) {
+  .limits-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---------- Reduced Motion & Forced Colors ---------- */
 
 @media (prefers-reduced-motion: reduce) {

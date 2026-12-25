@@ -1,6 +1,6 @@
 # Open Local Voice Runtime
 
-Live and long speech-to-text on engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, and an exact record of every audio sample that reached it. With a journal and a spool, that record survives a crash.
+Open Local Voice Runtime (`v0.2.1`, active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) brings live and long speech-to-text to engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, and an exact record of every audio sample that reached it. With a journal and a spool, that record survives a crash.
 
 [![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [Live site](https://phil8-li.github.io/open-local-voice-runtime/) · [Setup runbook](https://phil8-li.github.io/open-local-voice-runtime/setup.md) · [Compare](https://phil8-li.github.io/open-local-voice-runtime/compare/) · [llms.txt](https://phil8-li.github.io/open-local-voice-runtime/llms.txt) · [MIT License](LICENSE)
 

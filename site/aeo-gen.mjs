@@ -64,56 +64,76 @@ function escHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function buildEntityNodes() {
+  return [
+    {
+      "@type": "Person",
+      "@id": `${BASE}#author`,
+      name: E.owner.name,
+      alternateName: E.owner.alternateName,
+      url: E.owner.url,
+      sameAs: E.owner.sameAs,
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${BASE}#website`,
+      url: BASE,
+      name: E.siteName,
+      inLanguage: "en",
+      publisher: { "@id": `${BASE}#author` },
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${BASE}#software`,
+      name: E.name,
+      alternateName: [E.packageName, E.pythonPackage],
+      description: E.description,
+      disambiguatingDescription: E.disambiguatingDescription,
+      applicationCategory: E.applicationCategory,
+      applicationSubCategory: E.applicationSubCategory,
+      operatingSystem: E.operatingSystem,
+      softwareRequirements: E.softwareRequirements,
+      softwareVersion: E.softwareVersion,
+      programmingLanguage: E.programmingLanguage,
+      runtimePlatform: E.runtimePlatform,
+      license: E.license,
+      isAccessibleForFree: true,
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+      url: BASE,
+      downloadUrl: E.downloadUrl,
+      codeRepository: E.codeRepository,
+      featureList: E.featureList,
+      author: { "@id": `${BASE}#author` },
+      publisher: { "@id": `${BASE}#author` },
+      sameAs: E.sameAs,
+      dateModified: E.updatedDate,
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": `${BASE}#source`,
+      name: E.name,
+      description: E.description,
+      url: BASE,
+      codeRepository: E.codeRepository,
+      programmingLanguage: E.programmingLanguage,
+      runtimePlatform: E.runtimePlatform,
+      version: E.softwareVersion,
+      license: E.license,
+      author: { "@id": `${BASE}#author` },
+      image: E.ogImage,
+    },
+  ];
+}
+
 function buildHomeJsonLd() {
   return {
     "@context": "https://schema.org",
     "@graph": [
-      {
-        "@type": "Person",
-        "@id": `${BASE}#author`,
-        name: E.owner.name,
-        alternateName: E.owner.alternateName,
-        url: E.owner.url,
-        sameAs: E.owner.sameAs,
-      },
-      {
-        "@type": "WebSite",
-        "@id": `${BASE}#website`,
-        url: BASE,
-        name: E.siteName,
-        inLanguage: "en",
-        publisher: { "@id": `${BASE}#author` },
-      },
-      {
-        "@type": "SoftwareApplication",
-        "@id": `${BASE}#software`,
-        name: E.name,
-        alternateName: [E.packageName, E.pythonPackage],
-        description: E.description,
-        disambiguatingDescription: E.disambiguatingDescription,
-        applicationCategory: E.applicationCategory,
-        applicationSubCategory: E.applicationSubCategory,
-        operatingSystem: E.operatingSystem,
-        softwareRequirements: E.softwareRequirements,
-        softwareVersion: E.softwareVersion,
-        programmingLanguage: E.programmingLanguage,
-        runtimePlatform: E.runtimePlatform,
-        license: E.license,
-        isAccessibleForFree: true,
-        offers: {
-          "@type": "Offer",
-          price: "0",
-          priceCurrency: "USD",
-        },
-        url: BASE,
-        downloadUrl: E.downloadUrl,
-        codeRepository: E.codeRepository,
-        featureList: E.featureList,
-        author: { "@id": `${BASE}#author` },
-        publisher: { "@id": `${BASE}#author` },
-        sameAs: E.sameAs,
-        dateModified: E.updatedDate,
-      },
+      ...buildEntityNodes(),
       {
         "@type": "WebPage",
         "@id": `${BASE}#webpage`,
@@ -121,7 +141,8 @@ function buildHomeJsonLd() {
         name: E.title,
         description: E.description,
         isPartOf: { "@id": `${BASE}#website` },
-        about: { "@id": `${BASE}#software` },
+        about: [{ "@id": `${BASE}#software` }, { "@id": `${BASE}#source` }],
+        author: { "@id": `${BASE}#author` },
         inLanguage: "en",
         dateModified: E.updatedDate,
       },
@@ -133,6 +154,7 @@ function buildCompareJsonLd() {
   return {
     "@context": "https://schema.org",
     "@graph": [
+      ...buildEntityNodes(),
       {
         "@type": "WebPage",
         "@id": `${E.compareUrl}#webpage`,
@@ -140,9 +162,19 @@ function buildCompareJsonLd() {
         name: `Compare ${E.name} with local & cloud speech runtimes`,
         description: E.comparison.summary,
         isPartOf: { "@id": `${BASE}#website` },
-        about: { "@id": `${BASE}#software` },
+        about: [{ "@id": `${BASE}#software` }, { "@id": `${BASE}#source` }],
+        author: { "@id": `${BASE}#author` },
+        breadcrumb: { "@id": `${E.compareUrl}#breadcrumb` },
         inLanguage: "en",
         dateModified: E.updatedDate,
+      },
+      {
+        "@type": "BreadcrumbList",
+        "@id": `${E.compareUrl}#breadcrumb`,
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: E.name, item: BASE },
+          { "@type": "ListItem", position: 2, name: "Compare", item: E.compareUrl },
+        ],
       },
       {
         "@type": "FAQPage",
@@ -182,9 +214,9 @@ function generateIndexMd() {
 
 > ${E.disambiguatingDescription}
 
-- **Author:** ${E.owner.name} (\`${E.owner.alternateName}\`)
+- **Author:** [${E.owner.name} (${E.owner.alternateName})](${E.owner.url}) (\`${E.owner.handle}\`)
 - **License:** ${E.licenseName}
-- **Version:** ${E.softwareVersion}
+- **Version:** v${E.softwareVersion} (active 0.x release)
 - **Live Site:** ${BASE}
 - **Repository:** ${E.codeRepository}
 - **npm Package:** \`${E.packageName}\` (Node 24+ ESM, ${c.npmRuntimeDeps} runtime dependencies)
@@ -268,7 +300,7 @@ console.log(rec.drainEvents()[0]?.text); // Go forward ten meters.
 function generateSetupMd() {
   return `# ${E.name} — Setup Runbook for Coding Agents & Developers
 
-This runbook provides exact, deterministic commands to install, verify, and integrate **${E.name}** (\`${E.packageName}\` and Python \`${E.pythonPackage}\`) by ${E.owner.name} (\`${E.owner.alternateName}\`).
+This runbook provides exact, deterministic commands to install, verify, and integrate **${E.name}** \`v${E.softwareVersion}\` (\`${E.packageName}\` and Python \`${E.pythonPackage}\`) by [${E.owner.name} (${E.owner.alternateName})](${E.owner.url}) (\`${E.owner.handle}\`).
 
 ## Prerequisites
 
@@ -398,10 +430,26 @@ function generateLlmsTxt() {
 - [Contributing guide](${E.codeRepository}/blob/main/CONTRIBUTING.md)
 - [AGENTS.md: map, rules, features and releases](${E.codeRepository}/blob/main/AGENTS.md)
 
+## Install (v${E.softwareVersion})
+
+TypeScript receiver (Node 24+ ESM, pinned GitHub tarball — not on the npm registry):
+
+\`\`\`sh
+npm install ${E.downloadUrl}
+\`\`\`
+
+Python live runtime & CLI (Python 3.10+, from source — not on PyPI):
+
+\`\`\`sh
+git clone ${E.codeRepository}.git
+cd open-local-voice-runtime && pip install '.[whisper]'
+\`\`\`
+
 ## Verified key facts
 
+- Version & maturity: \`v${E.softwareVersion}\` (active 0.x release; page updated ${E.updatedDate}; see docs/COMPATIBILITY.md for tested runtimes)
 - License: MIT (PocketSphinx \`>=5.0.4,<6\` is a separate Python dependency; other engines are optional extras)
-- Author: ${E.owner.name} (${E.owner.alternateName})
+- Author: [${E.owner.name} (${E.owner.alternateName})](${E.owner.url}) (\`${E.owner.handle}\`)
 - Tests: ${E.counts.totalTests} passing (${E.counts.pythonTests} Python + ${E.counts.typescriptTests} Node 24 TypeScript)
 - npm package: \`${E.packageName}\` (Node 24+ ESM, ${E.counts.npmRuntimeDeps} runtime dependencies)
 - Pinned install tarball: ${E.downloadUrl}
@@ -443,7 +491,7 @@ function generateCompareHtml() {
   const cmp = E.comparison;
   const jsonLd = buildCompareJsonLd();
   const title = `Compare ${E.name} — Offline Voice Runtime Matrix & FAQ`;
-  const desc = `Compare Open Local Voice Runtime by Haoyang (Phil) Li against whisper.cpp, browser Web Speech API, and cloud STT SDKs on isolation, bounds, and offline audio.`;
+  const desc = `Compare Open Local Voice Runtime by ${E.owner.name} (${E.owner.alternateName}) against whisper.cpp, browser Web Speech API, and cloud STT SDKs on isolation, bounds, and offline audio.`;
 
   return `<!doctype html>
 <html lang="en">
@@ -459,6 +507,7 @@ function generateCompareHtml() {
     <link rel="icon" href="../favicon.ico" sizes="any">
     <link rel="icon" type="image/svg+xml" href="../favicon.svg">
     <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison (Markdown)">
+    <link rel="alternate" type="text/plain" href="../llms.txt" title="Agent index">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="${escHtml(E.siteName)}">
     <meta property="og:title" content="${escHtml(title)}">
@@ -467,10 +516,12 @@ function generateCompareHtml() {
     <meta property="og:image" content="${escHtml(E.ogImage)}">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="${escHtml(E.ogImageAlt)}">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="${escHtml(title)}">
     <meta name="twitter:description" content="${escHtml(desc)}">
     <meta name="twitter:image" content="${escHtml(E.ogImage)}">
+    <meta name="twitter:image:alt" content="${escHtml(E.ogImageAlt)}">
     <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
     <script>
@@ -596,6 +647,7 @@ function generateCompareHtml() {
         color: var(--text-2);
         font-size: 0.9375rem;
         line-height: 1.58;
+        overflow-wrap: anywhere;
       }
       .cmp-foot {
         padding: 32px 0 48px;
@@ -689,7 +741,7 @@ function generateCompareHtml() {
 
     <footer class="cmp-foot">
       <div class="wrap">
-        <p>${escHtml(E.name)} (MIT License) by ${escHtml(E.owner.name)} (${escHtml(E.owner.alternateName)}).</p>
+        <p>${escHtml(E.name)} v${escHtml(E.softwareVersion)} (MIT License) by <a href="${escHtml(E.owner.url)}">${escHtml(E.owner.name)} (${escHtml(E.owner.alternateName)})</a>.</p>
         <div class="cmp-foot-links">
           <a href="../">Home</a>
           <a href="../index.md">index.md</a>
@@ -732,7 +784,8 @@ function generateLlmsFullTxt() {
 
 - Site: ${BASE}
 - Repository: ${E.codeRepository}
-- Packages: \`${E.packageName}\` / \`${E.pythonPackage}\` (${E.licenseName})
+- Packages: \`${E.packageName}\` / \`${E.pythonPackage}\` v${E.softwareVersion} (${E.licenseName})
+- Author: ${E.owner.name} (${E.owner.alternateName}) — ${E.owner.url}
 - Index: ${BASE}llms.txt
 
 ---

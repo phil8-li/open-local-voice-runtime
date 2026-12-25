@@ -53,3 +53,19 @@ The live runtime reads PCM WAV, RF64 and BW64 files of any length, from 8 to 192
 ### How are backpressure and teardown handled during bursts or permission revocation?
 
 In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: "backpressure" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal.
+
+### How do I install Open Local Voice Runtime v0.2.1?
+
+Open Local Voice Runtime is not published on npm or PyPI. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e), or clone the repository in Python 3.10+ and run pip install '.[mlx]' on Apple silicon, pip install '.[whisper]' on other CPUs, or pip install . for PocketSphinx.
+
+### Which runtimes, operating systems, and engines are verified?
+
+Python 3.10–3.14, Node.js 24 and 26, TypeScript 5.9 strict mode, macOS 15+ (Apple silicon), Ubuntu Linux, headless Chromium, and Windows (audio, journal, and state machine) are tested. qwen-mlx runs on Apple silicon, while faster-whisper and pocketsphinx run on any CPU. Intel Macs, Safari, Firefox, mobile browsers, Electron, and physical microphones are not yet verified.
+
+### How does crash recovery work with the optional journal and audio spool?
+
+Both storage options are off by default. When enabled, the journal writes each commit before delivering it to the host, and the spool stores uncommitted audio. After a crash such as kill -9, the next process replays committed text, decodes spooled audio, and emits named gaps for audio lost while nothing ran. Neither file is encrypted.
+
+### What accuracy and latency limits were measured on real speech?
+
+Utterances are segmented at 20 to 30 seconds and the default audio buffer holds 60 seconds (10 minutes maximum). On clear speech, Qwen3-ASR 0.6B measured 2.7% English WER, 3.2% Mandarin CER, and 10.8% mixed CER, missing 7 of 268 spoken numbers, so a person should verify names, numbers, and amounts. Under heavy Mac load, p95 final latency reached 10.7 seconds.

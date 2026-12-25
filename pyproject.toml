@@ -28,5 +28,6 @@ py-modules = ["local_voice"]
 packages = ["local_voice_runtime"]
 
 [project.urls]
+Homepage = "https://phil8-li.github.io/open-local-voice-runtime/"
 Repository = "https://github.com/phil8-li/open-local-voice-runtime"
 Issues = "https://github.com/phil8-li/open-local-voice-runtime/issues"

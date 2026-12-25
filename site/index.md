@@ -1,10 +1,10 @@
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime v0.2.1 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
 
-- **Author:** Haoyang (Phil) Li (`phil8-li`)
+- **Author:** [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
 - **License:** MIT
-- **Version:** 0.2.1
+- **Version:** v0.2.1 (active 0.x release)
 - **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
 - **Repository:** https://github.com/phil8-li/open-local-voice-runtime
 - **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)

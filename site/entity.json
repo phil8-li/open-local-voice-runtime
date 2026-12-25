@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-24",
+  "updatedDate": "2026-12-25",
   "name": "Open Local Voice Runtime",
   "packageName": "@phil8-li/open-local-voice-runtime",
   "pythonPackage": "open-local-voice-runtime",
@@ -12,9 +12,9 @@
   "ogImage": "https://phil8-li.github.io/open-local-voice-runtime/og.jpg",
   "ogImageAlt": "Open Local Voice Runtime landing page showing the live recording-isolation console dropping a late final from a cancelled recording.",
   "title": "Open Local Voice Runtime — Offline WAV/PCM decoder & isolated voice sessions",
-  "description": "Open Local Voice Runtime by Haoyang (Phil) Li: live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).",
+  "description": "Open Local Voice Runtime by Phil Li (Haoyang Li): live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).",
   "githubDescription": "Offline Python WAV/PCM speech-to-text decoder with PocketSphinx and zero-dependency TypeScript recording-isolated voice sessions, bounded FIFO queues, and WER/CER evaluation (MIT).",
-  "disambiguatingDescription": "MIT-licensed open-source offline voice runtime by Haoyang (Phil) Li (phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).",
+  "disambiguatingDescription": "MIT-licensed open-source offline voice runtime v0.2.1 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).",
   "applicationCategory": "DeveloperApplication",
   "applicationSubCategory": "Offline speech-to-text runtime and voice session state machine",
   "operatingSystem": "Linux, macOS, Windows, Web (TypeScript ESM)",
@@ -30,10 +30,14 @@
   "downloadUrl": "https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e",
   "owner": {
     "type": "Person",
-    "name": "Haoyang (Phil) Li",
-    "alternateName": "phil8-li",
-    "url": "https://github.com/phil8-li",
-    "sameAs": ["https://github.com/phil8-li"]
+    "name": "Phil Li",
+    "alternateName": "Haoyang Li",
+    "handle": "phil8-li",
+    "url": "https://www.haoyangli.com",
+    "sameAs": [
+      "https://github.com/phil8-li",
+      "https://www.linkedin.com/in/haoyang-li/"
+    ]
   },
   "sameAs": ["https://github.com/phil8-li/open-local-voice-runtime"],
   "counts": {
@@ -114,6 +118,22 @@
       {
         "question": "How are backpressure and teardown handled during bursts or permission revocation?",
         "answer": "In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: \"backpressure\" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal."
+      },
+      {
+        "question": "How do I install Open Local Voice Runtime v0.2.1?",
+        "answer": "Open Local Voice Runtime is not published on npm or PyPI. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e), or clone the repository in Python 3.10+ and run pip install '.[mlx]' on Apple silicon, pip install '.[whisper]' on other CPUs, or pip install . for PocketSphinx."
+      },
+      {
+        "question": "Which runtimes, operating systems, and engines are verified?",
+        "answer": "Python 3.10–3.14, Node.js 24 and 26, TypeScript 5.9 strict mode, macOS 15+ (Apple silicon), Ubuntu Linux, headless Chromium, and Windows (audio, journal, and state machine) are tested. qwen-mlx runs on Apple silicon, while faster-whisper and pocketsphinx run on any CPU. Intel Macs, Safari, Firefox, mobile browsers, Electron, and physical microphones are not yet verified."
+      },
+      {
+        "question": "How does crash recovery work with the optional journal and audio spool?",
+        "answer": "Both storage options are off by default. When enabled, the journal writes each commit before delivering it to the host, and the spool stores uncommitted audio. After a crash such as kill -9, the next process replays committed text, decodes spooled audio, and emits named gaps for audio lost while nothing ran. Neither file is encrypted."
+      },
+      {
+        "question": "What accuracy and latency limits were measured on real speech?",
+        "answer": "Utterances are segmented at 20 to 30 seconds and the default audio buffer holds 60 seconds (10 minutes maximum). On clear speech, Qwen3-ASR 0.6B measured 2.7% English WER, 3.2% Mandarin CER, and 10.8% mixed CER, missing 7 of 268 spoken numbers, so a person should verify names, numbers, and amounts. Under heavy Mac load, p95 final latency reached 10.7 seconds."
       }
     ]
   }
