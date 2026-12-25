@@ -31,15 +31,17 @@ from local_voice_runtime import (
     SAMPLE_RATE, TranscriptDisplaySession, format_transcript_display, join_transcript, map_display_to_raw, map_raw_to_display,
     to_code_point_offset, to_utf16_offset,
 )
-from local_voice_runtime.display import _RUN
+from local_voice_runtime.display import _COMMA, _DIGITS, _FOLD, _RUN, _SPACE, _segment
 
 SEED = 20261225
 CORPUS = Path(__file__).with_name("fixtures") / "display-eval-corpus.json"
 LOCALES = ("preserve", "zh", "en")
 HOURS = 4
 GROWTH_KB = 256  # Traced memory from the first hour to the last. The budget of the runtime is 5 MB in 8 hours.
-MUST_BE_ZERO = ("falseMerge", "falseSplit", "overFlagged", "ambiguityMisrewritten", "wrongNumbers", "offsetMismatch",
-                "duplicateCommits", "changedCharacters", "streamMismatch")
+MUST_BE_ZERO = (
+    "falseMerge", "falseSplit", "overFlagged", "ambiguityMisrewritten", "missedAmbiguity",
+    "wrongNumbers", "offsetMismatch", "duplicateCommits", "missingCommits", "changedCharacters", "streamMismatch",
+)
 
 
 def solid(text: str) -> str:
@@ -61,12 +63,22 @@ def separators(texts: list[str], display: str) -> list[str]:
     return out
 
 
-def numbers(text: str) -> Counter:
-    """The numbers and codes that a reader sees in a finished text."""
-    return Counter(found for found in _RUN.findall(text.translate(FOLD)) if any(char in "0123456789" for char in found))
-
-
-FOLD = str.maketrans({chr(0xFF01 + i): chr(0x21 + i) for i in range(94) if chr(0x21 + i) not in ","})
+def numbers(text: str) -> Counter[str]:
+    """The multiset of runs (contract 3.2) of a complete string, taken as one segment."""
+    folded = _COMMA.sub(",", text.translate(_FOLD))
+    found: Counter[str] = Counter()
+    for match in _RUN.finditer(folded):
+        if not any(char in _DIGITS for char in match[0]):
+            continue
+        start, stop = match.start(), match.end()
+        if folded[start] == "-":
+            i = start
+            while i > 0 and folded[i - 1] in _SPACE:
+                i -= 1
+            if 0 < i < start and folded[i - 1] in _DIGITS:
+                start += 1  # Operator minus after a digit and white space.
+        found[folded[start:stop]] += 1
+    return found
 
 
 def inside(texts: list[str], ambiguity: dict) -> set[int]:
@@ -82,32 +94,76 @@ def inside(texts: list[str], ambiguity: dict) -> set[int]:
     return set(range(len(ends) - 1))
 
 
-def offset_faults(shown, texts: list[str]) -> int:
-    """Failed promises of the mapping, for each segment and each ambiguity."""
-    faults = len(shown.spans) != len(texts)
-    for span, text in zip(shown.spans, texts):
+def offset_faults(shown, texts: list[str], segments: list[dict] | None = None) -> int:
+    """Failed promises of the mapping, verified against enumerated segment positions and IDs."""
+    expected_raw: list[tuple[int, int]] = []
+    at = 0
+    for text in texts:
+        expected_raw.append((at, at + len(text)))
+        at += len(text)
+    expected_ids = (
+        [_segment(segment).source(i) for i, segment in enumerate(segments)]
+        if segments is not None
+        else [span.source_segment_id for span in shown.spans]
+    )
+
+    def overlap(start: int, end: int) -> tuple[tuple[int, ...], tuple[str, ...]]:
+        indexes = tuple(i for i, (rs, re_) in enumerate(expected_raw) if rs < re_ and max(rs, start) < min(re_, end))
+        return indexes, tuple(expected_ids[i] for i in indexes)
+
+    faults = int(len(shown.spans) != len(texts))
+    prev_end = 0
+    for i, (span, text, (rs, re_), sid) in enumerate(zip(shown.spans, texts, expected_raw, expected_ids)):
+        faults += span.index != i
+        faults += span.source_segment_id != sid
+        faults += (span.raw.start, span.raw.end) != (rs, re_)
+        faults += span.display.end - span.display.start != len(text)
         faults += shown.raw_text[span.raw.start:span.raw.end] != text
         faults += shown.display_text[span.display.start:span.display.end] != text
-    for raw, display in [(s.raw, s.display) for s in shown.spans if s.raw.start < s.raw.end] + [
-            (a.raw_range, a.display_range) for a in shown.ambiguities]:
+        faults += span.display.start < prev_end or shown.display_text[prev_end:span.display.start] not in ("", " ")
+        prev_end = span.display.end
+    if len(shown.spans) == len(texts):
+        faults += prev_end != len(shown.display_text)
+
+    checks = [
+        (span.raw, span.display, (i,), (sid,))
+        for i, (span, (rs, re_), sid) in enumerate(zip(shown.spans, expected_raw, expected_ids))
+        if rs < re_
+    ]
+    for item in shown.ambiguities:
+        exp_indexes, exp_ids = overlap(item.raw_range.start, item.raw_range.end)
+        faults += not exp_indexes
+        faults += (item.source_indexes, item.source_segment_ids) != (exp_indexes, exp_ids)
+        faults += shown.raw_text[item.raw_range.start:item.raw_range.end] != item.raw_text
+        faults += shown.display_text[item.display_range.start:item.display_range.end] != item.display_text
+        checks.append((item.raw_range, item.display_range, exp_indexes, exp_ids))
+
+    for raw, display, exp_indexes, exp_ids in checks:
         try:
             there = map_raw_to_display(shown, raw.start, raw.end)
             back = map_display_to_raw(shown, display.start, display.end)
         except ValueError:  # A range outside the text.
             faults += 1
             continue
-        faults += (there.display, back.raw, back.display) != (display, raw, display)
-        faults += there.source_indexes != back.source_indexes or not there.source_indexes
+        faults += (there.raw, there.display, there.source_indexes, there.source_segment_ids) != (
+            raw, display, exp_indexes, exp_ids
+        )
+        faults += (back.raw, back.display, back.source_indexes, back.source_segment_ids) != (
+            raw, display, exp_indexes, exp_ids
+        )
         for text, where in ((shown.raw_text, raw), (shown.display_text, display)):
-            faults += to_code_point_offset(text, to_utf16_offset(text, where.start)) != where.start
-    faults += sum(shown.raw_text[a.raw_range.start:a.raw_range.end] != a.raw_text
-                  or shown.display_text[a.display_range.start:a.display_range.end] != a.display_text for a in shown.ambiguities)
+            for pos in (where.start, where.end):
+                try:
+                    faults += to_code_point_offset(text, to_utf16_offset(text, pos)) != pos
+                except ValueError:
+                    faults += 1
     return faults
 
 
-def streamed(case: dict) -> tuple[str, int]:
-    """The case as finals that each arrive twice: the display, and commits beyond one for each key."""
+def streamed(case: dict) -> tuple[str, int, int]:
+    """The case as finals that each arrive twice: display, duplicate commits, and missing commits."""
     session, text, seen = TranscriptDisplaySession(locale=case["locale"], collect_text=False), "", Counter()
+    expected_keys = [_segment({**segment, "segmentIndex": i}).source(i) for i, segment in enumerate(case["segments"])]
     for i, segment in enumerate(case["segments"]):
         final = {**segment, "type": "transcript", "segmentIndex": i, "revision": 1, "isFinal": True}
         for event in (final, final):
@@ -119,7 +175,9 @@ def streamed(case: dict) -> tuple[str, int]:
     if rest:
         text += rest.display_text
         seen.update(span.source_segment_id for span in rest.spans)
-    return text, sum(count - 1 for count in seen.values()) + abs(len(seen) - len(case["segments"]))
+    duplicates = sum(max(0, count - 1) for count in seen.values())
+    missing = sum(1 for key in expected_keys if seen[key] == 0)
+    return text, duplicates, missing
 
 
 def evaluate(cases: list[dict], formatter=format_transcript_display, stream=streamed) -> dict:
@@ -140,9 +198,9 @@ def evaluate(cases: list[dict], formatter=format_transcript_display, stream=stre
         faults["falseMerge"] = sum(a == " " and b == "" for a, b in zip(wanted, got))
         faults["falseSplit"] = sum(a == "" and b == " " for a, b in zip(wanted, got)) if certain else 0
         faults["overFlagged"] = int(certain and bool(shown.ambiguities))
-        faults["offsetMismatch"] = offset_faults(shown, texts)
+        faults["offsetMismatch"] = offset_faults(shown, texts, case["segments"])
         faults["wrongNumbers"] = sum((numbers(output) - numbers(gold)).values())
-        text, faults["duplicateCommits"] = stream(case)
+        text, faults["duplicateCommits"], faults["missingCommits"] = stream(case)
         faults["streamMismatch"] = int(text != output)
         group = groups.setdefault(case["category"], Counter())
         if certain:
@@ -162,11 +220,11 @@ def evaluate(cases: list[dict], formatter=format_transcript_display, stream=stre
         total.update(faults)
         if not good or any(faults.values()):
             failed.append(case["id"])
+    total["missedAmbiguity"] = total["ambiguous"] - total["ambiguityPreserved"] - total["ambiguityMisrewritten"]
     result = {"cases": len(cases), **{name: total[name] for name in ("deterministic", "ambiguous", "ambiguityPreserved")},
               "deterministicAccuracy": round(total["deterministicRight"] / total["deterministic"], 4),
               "ambiguityRecall": round(total["ambiguityPreserved"] / total["ambiguous"], 4),
               **{name: total[name] for name in MUST_BE_ZERO},
-              "missedAmbiguity": total["ambiguous"] - total["ambiguityPreserved"] - total["ambiguityMisrewritten"],
               "joinTranscriptAccuracy": round(total["legacyRight"] / total["deterministic"], 4),
               "failed": failed[:20],
               "categories": {name: {key: group[key] for key in (
@@ -386,17 +444,28 @@ for (const { segments, events, options, ranges } of JSON.parse(readFileSync(0, "
     continue
   }
   const s = m.createTranscriptDisplaySession(options), log = []
-  // Chunk offsets count UTF-16 units of text that is gone. Count code points of the chunks instead.
-  let raw = 0, display = 0
+  const collect = options.collectText !== false
+  // Verify native cumulative UTF-16 offsets first, then convert to cumulative code-point offsets for parity.
+  let rawU16 = 0, displayU16 = 0, rawCp = 0, displayCp = 0
+  const checkOffsets = (c, u16Raw, u16Display, cpRaw, cpDisplay) => {
+    if (c.rawOffset !== u16Raw || c.displayOffset !== u16Display) {
+      return { ...shown(c), rawOffset: ["u16-mismatch", c.rawOffset, u16Raw],
+        displayOffset: ["u16-mismatch", c.displayOffset, u16Display] }
+    }
+    return { ...shown(c), rawOffset: cpRaw, displayOffset: cpDisplay }
+  }
   const chunk = c => {
     if (!c) return null
-    const fixed = { ...shown(c), rawOffset: raw, displayOffset: display }
-    raw += size(c.rawText), display += size(c.displayText)
+    const fixed = checkOffsets(c, rawU16, displayU16, rawCp, displayCp)
+    rawU16 += c.rawText.length; displayU16 += c.displayText.length
+    rawCp += size(c.rawText); displayCp += size(c.displayText)
     return fixed
   }
   for (const event of events) {
     const result = s.push(event), settled = chunk(result.settled), state = s.state()
-    const { rawOffset, displayOffset, ...committed } = shown(state.committed)
+    const committed = collect
+      ? checkOffsets(state.committed, 0, 0, 0, 0)
+      : checkOffsets(state.committed, rawU16, displayU16, rawCp, displayCp)
     log.push([{ ...result, settled }, { ...state, committed, partial: shown(state.partial) }])
   }
   log.push(chunk(s.cancel()))
@@ -473,8 +542,7 @@ def parity(args) -> dict:
                                                max_segments=options.get("maxSegments", 4096))
             ours = []
             for event in item["events"]:
-                result, state = session.push(event), wire(session.state())
-                state["committed"] = wire(state["committed"], ("rawOffset", "displayOffset"))
+                result, state = session.push(event), session.state()
                 ours.append([result, state])
                 pushes += 1
             ours.append(session.cancel())

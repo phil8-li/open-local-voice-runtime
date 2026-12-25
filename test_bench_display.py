@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from argparse import Namespace
+from collections import Counter
 from dataclasses import replace
 import json
 import unittest
 
-from bench_display import CORPUS, evaluate, separators, splits, stream, streamed
+from bench_display import CORPUS, evaluate, numbers, separators, splits, stream, streamed
 from local_voice_runtime import DisplayAmbiguity, format_transcript_display
 from local_voice_runtime.display import DisplayRange
 
@@ -56,6 +57,26 @@ def wrong_offsets(segments, **options):
     return replace(shown, spans=(replace(first, display=DisplayRange(first.display.start, first.display.end + 1)), *rest))
 
 
+def wrong_indexes(segments, **options):
+    """Assigns bogus span.index and ambiguity.source_indexes while keeping raw/display ranges consistent."""
+    shown = format_transcript_display(segments, **options)
+    return replace(
+        shown,
+        spans=tuple(replace(span, index=99) for span in shown.spans),
+        ambiguities=tuple(replace(item, source_indexes=(99,) * len(item.source_indexes)) for item in shown.ambiguities),
+    )
+
+
+def wrong_source_ids(segments, **options):
+    """Assigns bogus source_segment_id while keeping raw/display ranges and indexes valid."""
+    shown = format_transcript_display(segments, **options)
+    return replace(
+        shown,
+        spans=tuple(replace(span, source_segment_id="bogus") for span in shown.spans),
+        ambiguities=tuple(replace(item, source_segment_ids=("bogus",) * len(item.source_segment_ids)) for item in shown.ambiguities),
+    )
+
+
 class DisplayBenchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -71,8 +92,13 @@ class DisplayBenchTests(unittest.TestCase):
 
     def test_a_broken_formatter_is_caught_by_its_own_number(self):
         for formatter, names in (
-            (merge_all, ("falseMerge", "wrongNumbers", "ambiguityMisrewritten")), (split_all, ("falseSplit", "wrongNumbers")),
-            (no_flags, ("missedAmbiguity",)), (flag_all, ("overFlagged",)), (wrong_offsets, ("offsetMismatch",)),
+            (merge_all, ("falseMerge", "wrongNumbers", "ambiguityMisrewritten")),
+            (split_all, ("falseSplit", "wrongNumbers")),
+            (no_flags, ("missedAmbiguity",)),
+            (flag_all, ("overFlagged",)),
+            (wrong_offsets, ("offsetMismatch",)),
+            (wrong_indexes, ("offsetMismatch",)),
+            (wrong_source_ids, ("offsetMismatch",)),
             (wrong_digit, ("wrongNumbers", "changedCharacters", "ambiguityMisrewritten")),
         ):
             for cases in (self.cases, self.splits):
@@ -80,14 +106,26 @@ class DisplayBenchTests(unittest.TestCase):
                     result = evaluate(cases, formatter)
                     self.assertEqual([name for name in names if not result[name]], [])
                     self.assertTrue(result["failed"])
-                    self.assertEqual(result["passed"], formatter is no_flags)  # Recall is reported and has no target.
+                    self.assertFalse(result["passed"])
                     # What counts as certain is a label, so no formatter can move a case out of its rate.
                     self.assertEqual(result["deterministic"], sum(case["isDeterministic"] for case in cases))
         self.assertEqual(evaluate(self.cases, flag_all)["deterministicAccuracy"], 0)
+        self.assertEqual(evaluate(self.cases, no_flags)["ambiguityRecall"], 0)
 
-    def test_a_repeated_commit_is_counted(self):
-        result = evaluate(self.cases, stream=lambda case: (streamed(case)[0], 1))
-        self.assertEqual((result["duplicateCommits"], result["passed"]), (len(self.cases), False))
+    def test_numbers_follows_contract_runs(self):
+        self.assertEqual(numbers("１，２３４．５６"), Counter({"1,234.56": 1}))
+        self.assertEqual(numbers("2 -3"), Counter({"2": 1, "3": 1}))
+        self.assertEqual(numbers("10 -3"), Counter({"10": 1, "3": 1}))
+        self.assertEqual(numbers("offset -42.75"), Counter({"-42.75": 1}))
+        self.assertEqual(numbers("-42.75"), Counter({"-42.75": 1}))
+        self.assertEqual(numbers("１，２"), Counter({"1,2": 1}))
+        self.assertEqual(numbers("１， ２"), Counter({"1": 1, "2": 1}))
+
+    def test_a_repeated_or_missing_commit_is_counted_separately(self):
+        dup = evaluate(self.cases, stream=lambda case: (streamed(case)[0], 1, 0))
+        self.assertEqual((dup["duplicateCommits"], dup["missingCommits"], dup["passed"]), (len(self.cases), 0, False))
+        miss = evaluate(self.cases, stream=lambda case: (streamed(case)[0], 0, 1))
+        self.assertEqual((miss["duplicateCommits"], miss["missingCommits"], miss["passed"]), (0, len(self.cases), False))
 
     def test_alignment(self):
         self.assertEqual(separators(["a", "", "b", "c"], "a bc"), [" ", ""])
