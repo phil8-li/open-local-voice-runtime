@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createHeadlessTranscriptConsumer, createLongAudioSession, joinTranscript } from "@phil8-li/open-local-voice-runtime"
 import {
-  formatTranscriptDisplay as format, mapDisplayToRaw, mapRawToDisplay, toCodePointOffset, toUtf16Offset,
+  createTranscriptDisplaySession as session, formatTranscriptDisplay as format, mapDisplayToRaw, mapRawToDisplay, toCodePointOffset, toUtf16Offset,
 } from "@phil8-li/open-local-voice-runtime/display"
 
 const continuous = parts => parts.map(text => ({ text, continuity: "continuous" }))
@@ -135,6 +135,7 @@ function verify(result, chunks) {
 test("UTF-16 ranges snap out of pairs, trim inserted spaces and round-trip every substring", () => {
   const d = format(continuous(["版本", "3", ".", "14", "", "🚀"]))
   assert.equal(d.displayText, "版本 3.14 🚀")
+  check(["𠀀", "𠀀"], "𠀀𠀀")
   assert.deepEqual(mapRawToDisplay(d, 7, 7).raw, range(6, 6))
   assert.deepEqual(mapRawToDisplay(d, 7, 8).display, range(8, 10))
   assert.deepEqual(mapDisplayToRaw(d, 9, 9).display, range(8, 8))
@@ -170,4 +171,315 @@ test(`seed=${seed}: lossless borders, digit safety, legacy differential, distinc
     verify(plain, parts)
     verify(format(continuous(parts)), parts)
   }
+})
+
+// Each | is a segment border. The second column is evidence, or a locale with continuous evidence.
+const golden = [
+  ["3|.|14", "continuous", "3.14"],
+  ["3|.14", "continuous", "3.14"],
+  ["3.|14", "continuous", "3. 14", "decimal-vs-sentence-period", ["3. 14", "3.14"]],
+  ["0|.|005", "continuous", "0.005"],
+  ["1|,|234|.|50", "continuous", "1,234.50"],
+  ["1|,|234", "continuous", "1,234"],
+  ["3|,|14", "continuous", "3 , 14", "numeric-adjacency", ["3 , 14", "3,14"]],
+  ["1,|23", "continuous", "1, 23"],
+  ["2|.|50|%", "continuous", "2.50%"],
+  ["A|-|007", "continuous", "A-007"],
+  ["RX|-|0042", "continuous", "RX-0042"],
+  ["B|-|102", "continuous", "B - 102", "id-vs-subtraction", ["B - 102", "B-102"]],
+  ["x|-|1", "continuous", "x - 1", "id-vs-subtraction", ["x - 1", "x-1"]],
+  ["03|-|04", "continuous", "03-04", "leading-zero-id-or-date", ["03-04", "03/04"]],
+  ["03-04", "continuous", "03-04", "leading-zero-id-or-date", ["03-04", "03/04"]],
+  ["001|-|002", "continuous", "001-002"],
+  ["10|-|3", "continuous", "10 - 3", "id-vs-subtraction", ["10 - 3", "10-3"]],
+  ["10-3", "continuous", "10-3", "id-vs-subtraction", ["10-3", "10 - 3"]],
+  ["-|42.75", "continuous", "- 42.75", "id-vs-subtraction", ["- 42.75", "-42.75"]],
+  ["-42.75", "continuous", "-42.75"],
+  ["12|:|05", "continuous", "12:05"],
+  ["12:|05", "continuous", "12: 05", "numeric-adjacency", ["12: 05", "12:05"]],
+  ["08|:|30|:|15", "continuous", "08:30:15"],
+  ["2026|-|12|-|25", "continuous", "2026-12-25"],
+  ["2026|/|12|/|25", "continuous", "2026/12/25"],
+  ["2026|年|12|月|25|日", "continuous", "2026年12月25日"],
+  ["12|34", "continuous", "12 34", "numeric-adjacency", ["12 34", "1234"]],
+  ["3|.|1|4", "continuous", "3 . 1 4", "numeric-adjacency", ["3 . 1 4", "3.14"]],
+  ["１２|３４", "continuous", "１２ ３４", "numeric-adjacency", ["１２ ３４", "１２３４"]],
+  ["3|。|14", "continuous", "3 。 14", "decimal-vs-sentence-period", ["3 。 14", "3。14", "3.14"]],
+  ["3|。|14", "zh", "3。14", "decimal-vs-sentence-period", ["3。14", "3.14"]],
+  ["3|。|14", "en", "3。14", "decimal-vs-sentence-period", ["3。14", "3.14"]],
+  ["第3。14条", "continuous", "第3。14条", "decimal-vs-sentence-period", ["3。14", "3.14"]],
+  ["第|1|2|章", "continuous", "第 1 2 章", "numeric-adjacency", ["1 2", "12"]],
+  ["第|12|页", "continuous", "第12页"],
+  ["一共|12|件", "continuous", "一共12件"],
+  ["温度|25|左右", "continuous", "温度 25 左右"],
+  ["温度|25|左右", "zh", "温度25左右"],
+  ["16|kHz", "continuous", "16 kHz"],
+  ["20|°C", "continuous", "20 °C"],
+  ["v|2", "continuous", "v2"],
+  ["5|v|2", "continuous", "5 v 2"],
+  ["v|2|.|1", "continuous", "v2.1"],
+  ["３|．|１４", "continuous", "３．１４"],
+  ["3|．|14", "continuous", "3．14"],
+  ["１２|：|０５", "continuous", "１２：０５"],
+  ["Ａ|－|００７", "continuous", "Ａ－００７"],
+  ["２|．|５０|％", "continuous", "２．５０％"],
+  ["１|，|２３４|．|５０", "continuous", "１，２３４．５０"],
+  ["１，２", "continuous", "１，２", "fullwidth-numeric-punctuation", ["１，２", "１,２"]],
+  ["3|，|14", "continuous", "3 ， 14", "fullwidth-numeric-punctuation", ["3 ， 14", "3，14", "3,14"]],
+  ["Step|3|.|Next", "continuous", "Step 3 . Next"],
+  ["Step|3|.|Next", "zh", "Step 3. Next"],
+  ["Step|3|.|Next", "en", "Step 3. Next"],
+  ["今天|，|继续", "continuous", "今天，继续"],
+  ["今天|，|Hello|,|world", "continuous", "今天， Hello , world"],
+  ["今天|，|Hello|,|world", "zh", "今天，Hello, world"],
+  ["今天|，|Hello|,|world", "en", "今天，Hello, world"],
+  ["costs|.5", "continuous", "costs .5"],
+  ["版本|3|.|14|🚀", "continuous", "版本 3.14 🚀"],
+  ["版本|3|.|14|🚀", "zh", "版本3.14 🚀"],
+  ["运行|Node|24|测试", "continuous", "运行 Node 24 测试"],
+  ["well|-|known", "continuous", "well - known"],
+  ["3|.|14", "unknown", "3 . 14", "missing-continuity", ["3 . 14", "3.14"]],
+  ["3|.|14", "boundary", "3 . 14", "time-gap-boundary", ["3 . 14", "3.14"]],
+  ["12|:05", "unknown", "12 :05", "missing-continuity", ["12 :05", "12:05"]],
+  ["12|:05", "boundary", "12 :05", "time-gap-boundary", ["12 :05", "12:05"]],
+  ["3.|14", "unknown", "3. 14", "decimal-vs-sentence-period", ["3. 14", "3.14"]],
+  ["3.|14", "boundary", "3. 14", "decimal-vs-sentence-period", ["3. 14", "3.14"]],
+  ["12|34", "unknown", "12 34", "numeric-adjacency", ["12 34", "1234"]],
+  ["12|34", "boundary", "12 34", "numeric-adjacency", ["12 34", "1234"]],
+  ["１２|３４", "unknown", "１２ ３４", "numeric-adjacency", ["１２ ３４", "１２３４"]],
+  ["１２|３４", "boundary", "１２ ３４", "numeric-adjacency", ["１２ ３４", "１２３４"]],
+  ["３|．|１４", "unknown", "３ ． １４", "missing-continuity", ["３ ． １４", "３．１４"]],
+  ["３|．|１４", "boundary", "３ ． １４", "time-gap-boundary", ["３ ． １４", "３．１４"]],
+  ["03|-|04", "unknown", "03 - 04", "missing-continuity", ["03 - 04", "03-04", "03/04"]],
+  ["03|-|04", "boundary", "03 - 04", "time-gap-boundary", ["03 - 04", "03-04", "03/04"]],
+  ["第|12|页", "unknown", "第 12 页"],
+  ["第|12|页", "boundary", "第 12 页"],
+  ["今天|，|继续", "unknown", "今天，继续"],
+  ["今天|，|继续", "boundary", "今天，继续"],
+]
+
+test("golden cases: preserve, zh, en, unknown and boundary", () => {
+  for (const [input, mode, expected, kind, candidates] of golden) {
+    const locale = mode === "zh" || mode === "en" ? mode : "preserve"
+    const continuity = locale === "preserve" ? mode : "continuous"
+    check(input.split("|").map(text => ({ text, continuity })), expected, kind, candidates, { locale })
+  }
+  for (const locale of ["preserve", "zh", "en"]) {
+    check(continuous(["👨", "‍", "👩", "‍👧", "‍👦"]), "👨‍👩‍👧‍👦", undefined, [], { locale })
+    check(continuous(["e", "\u0301", "👍", "🏽"]), "é 👍🏽", undefined, [], { locale })
+    check(continuous(["15", "点", "05", "分"]), "15点05分", undefined, [], { locale })
+  }
+})
+
+test("the checks catch a changed digit, hidden merge, bad mapping, and missing alternatives", () => {
+  const parts = ["3", "14", "🚀"]
+  for (const corrupt of [
+    d => { d.displayText = "3 15 🚀" },
+    d => { d.displayText = "314 🚀"; d.spans[1].display = range(1, 3) },
+    d => { d.spans[2].raw.start++ },
+    d => { d.ambiguities[0].sourceIndexes = [0] },
+    d => { d.ambiguities[0].candidates.pop() },
+  ]) {
+    const d = format(parts)
+    corrupt(d)
+    assert.throws(() => verify(d, parts), assert.AssertionError)
+  }
+})
+
+const event = (segmentIndex, text, extra = {}) => ({ type: "transcript", segmentIndex, text, revision: 0, isFinal: true, ...extra })
+const interim = (segmentIndex, text, revision = 0) => event(segmentIndex, text, { isFinal: false, revision })
+
+test("partials do not edit committed separators; stale revisions and repeated finals never commit twice", () => {
+  const s = session()
+  s.push(event(0, "3"))
+  s.push(event(1, ".", { continuity: "continuous" }))
+  const before = s.state().committed
+  assert.equal(before.displayText, "3 .")
+  s.push({ ...interim(2, "1"), continuity: "continuous" })
+  assert.deepEqual(s.state().committed, before)
+  assert.equal(s.state().partial.displayText, " 1")
+  s.push(interim(3, "x"))
+  s.push(interim(2, "14", 1))
+  assert.equal(s.push(interim(2, "old", 1)).reason, "stale-or-duplicate")
+  assert.equal(s.state().partial.rawText, "14x")
+  const final = event(2, "14", { revision: 2, continuity: "continuous" })
+  s.push(final)
+  assert.equal(s.state().partial.rawText, "x")
+  assert.equal(s.state().committed.displayText, "3.14")
+  for (const replay of [final, interim(2, "old", 4), event(2, "5", { revision: 90 })]) {
+    assert.equal(s.push(replay).reason, "stale-or-duplicate")
+  }
+  assert.equal(s.state().commits, 3)
+  assert.equal(s.push({ type: "end" }).settled.displayText, "3.14")
+  assert.equal(s.state().droppedPartials, 1)
+  assert.equal(s.push(event(3, "x")).reason, "terminal")
+})
+
+test("index window, earlier end, replay after pause and explicit gap", () => {
+  const s = session({ maxSegments: 2, startIndex: 4 })
+  const initial = s.state()
+  assert.deepEqual(s.push(event(6, "late")), { status: "backpressure", segmentIndex: 4, maxSegments: 2 })
+  assert.deepEqual(s.state(), initial)
+  s.push(event(5, "early"))
+  assert.equal(s.push(interim(5, "late", 3)).reason, "stale-or-duplicate")
+  s.push(interim(4, "3", 8))
+  s.push({ type: "error", recoverable: true })
+  assert.equal(s.state().droppedPartials, 2)
+  assert.equal(s.push(event(4, "3")).reason, "paused")
+  assert.equal(s.push({ type: "end" }).reason, "paused")
+  s.push({ type: "resume" })
+  s.push(event(4, "3"))
+  s.push(interim(5, "old", 10))
+  s.push({ type: "end", state: "completed", segments: 7 })
+  s.push(event(6, ".14", { continuity: "continuous" }))
+  assert.equal(s.state().status, "recording")
+  const final = s.push({ type: "gap", segmentIndex: 5 })
+  assert.equal(final.settled.displayText, "3 .14")
+  assert.equal(final.settled.ambiguities[0].kind, "time-gap-boundary")
+  const state = s.state()
+  assert.equal(state.commits, 3)
+  assert.equal(state.gaps, 1)
+  assert.equal(state.status, "completed")
+  assert.equal(state.committed.timestampStatus, "missing")
+})
+
+test("recording binding and ID keys isolate streams; cancel/revoke do not erase unless requested", () => {
+  for (const stop of ["cancel", "revoke"]) {
+    const s = session({ maxSegments: 1 })
+    const final = { type: "transcript", recordingId: "new", segmentId: "a", text: "hi", revision: 1, isFinal: true }
+    const partial = { ...final, revision: 0, isFinal: false }
+    s.push(partial)
+    assert.equal(s.push({ ...partial, segmentId: "b" }).status, "backpressure")
+    assert.equal(s.push(final).status, "accepted")
+    assert.equal(s.push({ ...final, revision: 10 }).reason, "stale-or-duplicate")
+    s.push({ ...partial, segmentId: "b" })
+    const before = s.state()
+    assert.equal(before.recordingId, "new")
+    for (const e of [{ ...final, recordingId: "old" }, { type: "end" }, { type: "error", recordingId: "old" }]) {
+      assert.equal(s.push(e).reason, "recording-mismatch")
+      assert.deepEqual(s.state(), before)
+    }
+    assert.equal(s.push(event(1, "wrong key", { recordingId: "new" })).reason, "invalid")
+    assert.equal(s[stop]().rawText, "hi")
+    assert.equal(s.state().partial, null)
+    assert.equal(s.state().committed.rawText, "hi")
+    assert.equal(s[stop](), null)
+    const other = session({ recordingId: "new" })
+    other.push(final)
+    assert.equal(other[stop]({ discardCommitted: true }), null)
+    assert.equal(other.state().committed.rawText, "")
+  }
+})
+
+test("malformed events cannot poison later commits; snapshots and returned chunks are isolated", () => {
+  const s = session()
+  const initial = s.state()
+  for (const e of [null, {}, event(-1, "x"), event(0, "x", { revision: -1 }), event(0, 1),
+    event(0, "x", { isFinal: 1 }), { type: "end", state: "other" }, { type: "gap" }]) {
+    assert.equal(s.push(e).reason, "invalid")
+    assert.deepEqual(s.state(), initial)
+  }
+  const result = s.push(event(0, "好", { startMs: 0, endMs: 9 }))
+  result.settled.spans[0].timeRange.startMs = 42
+  s.state().committed.spans[0].raw.end = 99
+  assert.equal(s.state().committed.spans[0].timeRange.startMs, 0)
+  assert.equal(s.state().committed.spans[0].raw.end, 1)
+  assert.equal(s.push(event(1, "y", { recordingId: "late" })).reason, "recording-mismatch")
+  s.push({ type: "error" })
+  assert.equal(s.state().status, "failed")
+  assert.equal(s.state().committed.rawText, "好")
+})
+
+test("stream timestamps use real evidence and malformed times never erase text", () => {
+  const s = session()
+  s.push(event(0, "12", { timestamps: { startMs: 0, endMs: 100 } }))
+  s.push(event(1, ":05", { timestamps: { startMs: 500, endMs: 600 } }))
+  s.push(event(2, "abc", { timestamps: { startMs: 700, endMs: 650 } }))
+  const { committed } = s.state()
+  assert.equal(committed.displayText, "12 :05 abc")
+  assert.equal(committed.ambiguities[0].kind, "time-gap-boundary")
+  assert.equal(committed.timestampStatus, "partial")
+  assert.equal(committed.spans[2].locatable, false)
+  assert.equal(committed.spans[2].timeRange, null)
+  assert.equal("confidence" in committed.spans[2], false)
+})
+
+test("a reentrant revoke wins over a late event", () => {
+  const s = session()
+  const input = new Proxy(event(0, "late"), {
+    getOwnPropertyDescriptor(target, key) {
+      if (key === "text") s.revoke()
+      return Object.getOwnPropertyDescriptor(target, key)
+    },
+  })
+  assert.equal(s.push(input).reason, "terminal")
+  assert.equal(s.state().commits, 0)
+  assert.equal(s.state().status, "revoked")
+})
+
+// Reassemble chunk-local ranges independently of the streaming implementation.
+function compareChunks(chunks, events, locale) {
+  const expected = format(events, { locale })
+  let raw = "", display = ""
+  const spans = [], flags = []
+  const shift = (r, n) => range(r.start + n, r.end + n)
+  for (const chunk of chunks) {
+    assert.equal(chunk.firstIndex, spans.length)
+    assert.equal(chunk.rawOffset, raw.length)
+    assert.equal(chunk.displayOffset, display.length)
+    for (const s of chunk.spans) spans.push({ ...s, index: s.index + chunk.firstIndex,
+      raw: shift(s.raw, raw.length), display: shift(s.display, display.length) })
+    for (const a of chunk.ambiguities) flags.push({ ...a, sourceIndexes: a.sourceIndexes.map(i => i + chunk.firstIndex),
+      rawRange: shift(a.rawRange, raw.length), displayRange: shift(a.displayRange, display.length) })
+    raw += chunk.rawText
+    display += chunk.displayText
+  }
+  assert.equal(raw, expected.rawText)
+  assert.equal(display, expected.displayText)
+  assert.deepEqual(spans, expected.spans)
+  assert.deepEqual(flags, expected.ambiguities)
+}
+
+function stream(parts, locale, pick) {
+  const events = parts.map((text, i) => event(i, text, { continuity: pick && !pick(4) ? "unknown" : "continuous" }))
+  const chunks = [], order = [...events]
+  const s = session({ collectText: false, locale })
+  while (order.length) {
+    const [e] = order.splice(pick ? pick(Math.min(order.length, 4)) : 0, 1)
+    const result = s.push(e)
+    assert.equal(result.status, "accepted")
+    if (result.settled) chunks.push(result.settled)
+    assert.equal(s.push(e).reason, "stale-or-duplicate")
+    const state = s.state()
+    compareChunks([...chunks, state.committed], events.slice(0, state.commits), locale)
+  }
+  const { settled } = s.push({ type: "end" })
+  if (settled) chunks.push(settled)
+  compareChunks(chunks, events, locale)
+  assert.equal(s.state().committed.rawText, "")
+}
+
+test(`seed=${seed}: every settled prefix plus its tail equals batch, including spans and flags`, () => {
+  const pick = generator()
+  for (const locale of ["preserve", "zh", "en"]) {
+    for (const parts of [["1", ".5 3", ".14 next"], ["１", "，", "２", "件"], ["3", "。", "14", "🚀"],
+      ["第", "12", "页"], ["2026", "年", "12", "月", "25", "日"], ["5", " ", "v", "2"]]) stream(parts, locale)
+    for (let i = 0; i < 100; i++) {
+      const parts = Array.from({ length: 14 }, () => alphabet[pick(alphabet.length)])
+      stream(parts, locale)
+      stream(parts, locale, pick)
+    }
+  }
+})
+
+test("64 pending segments settle once; a hard cut cannot join full-width numbers", () => {
+  const s = session({ collectText: false })
+  for (let i = 0; i < 63; i++) assert.equal(s.push(event(i, "３")).settled, null)
+  assert.equal(s.push(event(63, "３")).settled.spans.length, 64)
+  assert.equal(s.state().committed.spans.length, 0)
+  s.push(event(64, "．１４", { continuity: "continuous" }))
+  const tail = s.state().committed
+  assert.equal(tail.displayText, " ．１４")
+  assert.equal(tail.spans[0].continuity, "unknown")
+  assert.equal(tail.firstIndex, 64)
 })

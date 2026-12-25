@@ -59,7 +59,7 @@ test("the examples run from a copy beside the installed package", () => {
 
 test("the published size stays within 3% of the measured one", () => {
   const size = (name) => gzipSync(readFileSync(join(root, "dist", name)), { level: 9 }).length
-  assert.ok(size("display.js") <= Math.ceil(4694 * 1.03), `display.js has ${size("display.js")} bytes`)
+  assert.ok(size("display.js") <= Math.ceil(9450 * 1.03), `display.js has ${size("display.js")} bytes`)
   assert.ok(size("index.js") <= 11145 * 1.03, `index.js has ${size("index.js")} bytes`)
   assert.ok(size("pcm.js") <= 2044 * 1.03, `pcm.js has ${size("pcm.js")} bytes`)
 })

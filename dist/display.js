@@ -126,29 +126,37 @@ function snapshot(value) {
             time(field(value, "startMs"), field(value, "endMs")) ?? time(field(timestamps, "startMs"), field(timestamps, "endMs")),
     };
 }
-function evidence(parts, left, right, maxGap) {
-    const p = parts[left], s = parts[right];
-    if (p.recordingId !== s.recordingId)
-        return "boundary";
-    let unknown = false, missingIndex = false;
-    for (let i = left + 1; i <= right; i++) {
-        const before = parts[i - 1].segmentIndex, next = parts[i];
-        if (before !== undefined && next.segmentIndex !== undefined && next.segmentIndex !== before + 1)
-            missingIndex = true;
-        if (i === right)
-            break;
-        if (next.barrier || next.continuity === "boundary")
-            return "boundary";
-        if (next.continuity === "unknown")
-            unknown = true;
+function remember(ctx, s) {
+    if (s.text) {
+        ctx.last = s;
+        ctx.barrier = ctx.unknown = ctx.missingIndex = ctx.hardCut = false;
     }
-    if (unknown)
+    else {
+        if (s.barrier || s.continuity === "boundary")
+            ctx.barrier = true;
+        if (s.continuity === "unknown")
+            ctx.unknown = true;
+        if (indexJump(ctx, s))
+            ctx.missingIndex = true;
+    }
+    ctx.lastIndex = s.segmentIndex;
+}
+function indexJump(ctx, s) {
+    return ctx.lastIndex !== undefined && s.segmentIndex !== undefined && s.segmentIndex !== ctx.lastIndex + 1;
+}
+function evidence(ctx, s, maxGap) {
+    const p = ctx.last;
+    if (ctx.hardCut)
+        return "unknown";
+    if (ctx.barrier || p.recordingId !== s.recordingId)
+        return "boundary";
+    if (ctx.unknown)
         return "unknown";
     if (s.continuity)
         return s.continuity;
     if (p.forced === false || (p.timeRange && s.timeRange && s.timeRange.startMs - p.timeRange.endMs > maxGap))
         return "boundary";
-    if (missingIndex)
+    if (ctx.missingIndex || indexJump(ctx, s))
         return "unknown";
     if (!p.timeRange || !s.timeRange)
         return p.forced ? "continuous" : "unknown";
@@ -158,10 +166,59 @@ function evidence(parts, left, right, maxGap) {
 const cjk = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
 const digit = /[0-9]/;
 const alnum = /[0-9A-Za-z]/;
-function separator({ left, right, continuity }) {
-    if (continuity === "continuous" && (/\s$/u.test(left) || /^\s/u.test(right)))
+const counter = /^[个個件页頁张張本条條次章节節名位人只隻台臺辆輛篇层層楼樓岁歲元块塊角度天周週年月日号號时時点點分秒期册份组組家项項倍种種步]/u;
+const wideClosing = "。．，、；：！？）】》」』〉〕％";
+const wideOpening = "（【《「『〈〔";
+const suffixChar = /[A-Za-z0-9.,:/。，-]/u;
+function lastChar(s) {
+    return s.slice(insidePair(s, s.length - 1) ? -2 : -1);
+}
+function continuesDate(before, token) {
+    if (!/^[0-9]{1,2}$/.test(token))
+        return false;
+    const prefix = fold(before.slice(-6));
+    if (/(?:^|[^0-9])[0-9]{4}年$/u.test(prefix))
+        return +token >= 1 && +token <= 12;
+    if (/(?:^|[^0-9])[0-9]{1,2}月$/u.test(prefix))
+        return +token >= 1 && +token <= 31;
+    return /(?:^|[^0-9])[0-9]{1,2}[点點时時]$/u.test(prefix) && token.length === 2 && +token <= 59;
+}
+function separator(b, locale, raw, shown, neighbors) {
+    const { left, right, at } = b;
+    const prev = lastChar(left), next = right.charAt(0);
+    const legacy = cjk.test(prev) && cjk.test(right) ? "" : " ";
+    if (b.continuity !== "continuous")
+        return legacy;
+    if (/\s/u.test(prev) || /^\s/u.test(right))
         return "";
-    return cjk.test(left.slice(insidePair(left, left.length - 1) ? -2 : -1)) && cjk.test(right) ? "" : " ";
+    if (/^[\u0300-\u036f\u200d\u20d0-\u20ff\ufe00-\ufe0f\u{1f3fb}-\u{1f3ff}]/u.test(right) || prev === "\u200d")
+        return "";
+    const after = neighbors.starts.get(at), before = neighbors.ends.get(at);
+    if (before && (counter.test(right) || /^[%％‰]/u.test(right)))
+        return "";
+    if (after) {
+        if (prev === "第" || continuesDate(shown, after.token))
+            return "";
+        const following = neighbors.borders.get(after.end);
+        if (cjk.test(prev) && counter.test(raw.charAt(after.end)) && (!following || following.continuity === "continuous"))
+            return "";
+    }
+    if (locale !== "preserve") {
+        if (("([{“‘" + wideOpening + wideClosing).includes(prev) || wideOpening.includes(next))
+            return "";
+        if ((".,!?;:)]}”’…" + wideClosing).includes(next) && !alnum.test(fold(right.charAt(1))))
+            return "";
+    }
+    if (locale === "zh") {
+        if (after && cjk.test(prev))
+            return "";
+        if (before && cjk.test(right)) {
+            const prefix = shown.slice(0, -before.token.length);
+            if (!prefix || cjk.test(lastChar(prefix)))
+                return "";
+        }
+    }
+    return legacy;
 }
 // Match on a width-folded copy only. Every replacement is one BMP character.
 function fold(raw) {
@@ -194,7 +251,7 @@ function digitBefore(g, end, limit = 0) {
 }
 // Do not let a neighboring word become part of a number. Keep digit|digit
 // together in the scan so one ambiguous cut prevents a partial merge.
-function* runs(g, borders) {
+function* runs(g, borders, prefix) {
     let start = 0, cursor = 0;
     for (let i = 0; i <= borders.length; i++) {
         const border = borders[i];
@@ -204,7 +261,7 @@ function* runs(g, borders) {
             if (!alnum.test(a) || !alnum.test(b) || (digit.test(a) && digit.test(b)))
                 continue;
             if (/[vV]/.test(a) && digit.test(b) && (border.left.length === 1 || !alnum.test(g.charAt(end - 2))) &&
-                !digitBefore(g, end - 1))
+                !digitBefore(g, end - 1) && !(prefix && /^\s*$/u.test(g.slice(0, end - 1)) && digitBefore(prefix, prefix.length)))
                 continue;
         }
         const piece = g.slice(start, end);
@@ -284,32 +341,41 @@ function ambiguity(view, run, kind) {
         candidates.add(rawText.replace(/[-－]/gu, " $& "));
     if (kind === "fullwidth-numeric-punctuation")
         candidates.add(rawText.replace(/，/gu, ","));
+    if (run.token.includes("。"))
+        candidates.add(run.token.replace("。", "."));
     if (run.shape === "date-like")
         candidates.add(run.token.replace(/[-/]/g, c => c === "-" ? "/" : "-"));
     return { kind, rawRange: raw, displayRange: display, sourceIndexes, sourceSegmentIds, rawText, displayText, candidates: [...candidates] };
 }
 function settings({ locale = "preserve", maxContinuousGapMs = 160 }) {
-    if (locale !== "preserve")
+    if (locale !== "preserve" && locale !== "zh" && locale !== "en")
         throw new RangeError("Invalid display locale");
     if (!Number.isFinite(maxContinuousGapMs) || maxContinuousGapMs < 0)
         throw new RangeError("Invalid continuous gap");
     return { locale, maxContinuousGapMs };
 }
-function render(parts, options) {
+function render(parts, options, context = {}, fixed) {
+    const ctx = { ...context };
     const rawText = parts.map(s => s.text).join(""), g = fold(rawText);
     const borders = [];
     const spans = [];
-    let previous = -1, offset = 0, texts = 0, timed = 0;
+    let offset = 0, texts = 0, timed = 0;
     for (const [index, part] of parts.entries()) {
         const { text, timeRange, segmentId, segmentIndex } = part;
         const sourceSegmentId = segmentId ?? (segmentIndex === undefined ? `#${index}` : String(segmentIndex));
         const raw = { start: offset, end: offset + text.length };
-        const continuity = !text || previous < 0 ? null : evidence(parts, previous, index, options.maxContinuousGapMs);
-        if (continuity)
-            borders.push({ at: offset, left: parts[previous].text, right: text, continuity });
+        const continuity = !text || !ctx.last ? null : evidence(ctx, part, options.maxContinuousGapMs);
+        if (continuity) {
+            const border = { at: offset, left: ctx.last.text, right: text, continuity };
+            if (offset === 0 && context.fixedSeparator !== undefined)
+                border.separator = context.fixedSeparator;
+            if (ctx.hardCut && suffixChar.test(fold(lastChar(border.left))) && suffixChar.test(fold(text.charAt(0))))
+                border.separator = " ";
+            borders.push(border);
+        }
+        remember(ctx, part);
         spans.push({ index, sourceSegmentId, raw, display: { ...raw }, timeRange, locatable: !!timeRange, continuity });
         if (text) {
-            previous = index;
             texts++;
             if (timeRange)
                 timed++;
@@ -317,16 +383,52 @@ function render(parts, options) {
         offset = raw.end;
     }
     const flags = [];
-    for (const run of runs(g, borders)) {
+    const neighbors = { starts: new Map(), ends: new Map(), borders: new Map(borders.map(b => [b.at, b])) };
+    const matches = [];
+    const blocked = new Set();
+    // A partial cannot retroactively remove a separator from the committed tail.
+    if (fixed)
+        for (const [i, span] of fixed.spans.entries()) {
+            if (span.display.start > (fixed.spans[i - 1]?.display.end ?? 0))
+                blocked.add(span.raw.start);
+        }
+    for (const run of runs(g, borders, fold(context.rawSuffix ?? ""))) {
+        matches.push(run);
         const kind = decide(run, rawText, g);
         if (kind)
             flags.push([run, kind]);
+        if (fixed && run.crossings.some(b => blocked.has(b.at))) {
+            const crossing = run.crossings.find(b => b.at === fixed.rawText.length);
+            if (crossing)
+                crossing.separator = " ";
+        }
+        if (!/[A-Za-z]/.test(run.token) && !run.crossings.some(b => b.separator === " ")) {
+            neighbors.starts.set(run.start, run);
+            neighbors.ends.set(run.end, run);
+        }
     }
+    // Consume plain digit runs too, so a long number without a stop is linear.
+    for (const match of g.matchAll(/[0-9]+(?:。[0-9]+)?/gu)) {
+        if (!match[0].includes("。"))
+            continue;
+        const start = match.index;
+        const run = { start, end: start + match[0].length, token: match[0], shape: "none", crossings: [] };
+        matches.push(run);
+        flags.push([run, "decimal-vs-sentence-period"]);
+    }
+    flags.sort(([a], [b]) => a.start - b.start || a.end - b.end);
     let displayText = "", cursor = 0;
     for (const span of spans) {
         if (span.continuity) {
             const border = borders[cursor++];
-            displayText += border.separator ?? separator(border);
+            const pinned = fixed?.spans[span.index];
+            if (pinned) {
+                const lastEnd = fixed.spans[span.index - 1]?.display.end ?? 0;
+                displayText += fixed.displayText.slice(lastEnd, pinned.display.start);
+            }
+            else {
+                displayText += border.separator ?? separator(border, options.locale, rawText, (context.displaySuffix ?? "") + displayText, neighbors);
+            }
         }
         span.display.start = displayText.length;
         displayText += parts[span.index].text;
@@ -335,10 +437,289 @@ function render(parts, options) {
     const view = { rawText, displayText, spans, ambiguities: [],
         timestampStatus: !timed ? "missing" : texts === timed ? "complete" : "partial" };
     view.ambiguities = flags.map(([run, kind]) => ambiguity(view, run, kind));
-    return view;
+    return { view, matches, g };
 }
 /** Project segments in input order. The returned data has no reference to the input. */
 export function formatTranscriptDisplay(segments, options = {}) {
     const config = settings(options);
-    return render(Array.from(segments, snapshot), config);
+    return render(Array.from(segments, snapshot), config).view;
+}
+function shift(range, by) {
+    return { start: range.start + by, end: range.end + by };
+}
+// Rebase both slices and concatenations, making fresh objects at the host boundary.
+function combine(views, from = 0, until = Infinity) {
+    const spans = [], ambiguities = [];
+    let rawText = "", displayText = "", texts = 0, timed = 0;
+    for (const view of views) {
+        const a = view.spans[from - 1], b = view.spans[until - 1];
+        const rawStart = a?.raw.end ?? 0, rawEnd = b?.raw.end ?? view.rawText.length;
+        const displayStart = a?.display.end ?? 0;
+        const r = rawText.length - rawStart, d = displayText.length - displayStart, i = spans.length - from;
+        rawText += view.rawText.slice(rawStart, rawEnd);
+        displayText += view.displayText.slice(displayStart, b?.display.end);
+        for (const s of view.spans.slice(from, until)) {
+            spans.push({ ...s, index: s.index + i, raw: shift(s.raw, r), display: shift(s.display, d),
+                timeRange: s.timeRange && { ...s.timeRange } });
+            if (s.raw.start < s.raw.end) {
+                texts++;
+                if (s.locatable)
+                    timed++;
+            }
+        }
+        for (const flag of view.ambiguities) {
+            if (flag.rawRange.start < rawStart || flag.rawRange.end > rawEnd)
+                continue;
+            ambiguities.push({ ...flag, rawRange: shift(flag.rawRange, r), displayRange: shift(flag.displayRange, d),
+                sourceIndexes: flag.sourceIndexes.map(n => n + i), sourceSegmentIds: [...flag.sourceSegmentIds],
+                candidates: [...flag.candidates] });
+        }
+    }
+    return { rawText, displayText, spans, ambiguities, timestampStatus: !timed ? "missing" : texts === timed ? "complete" : "partial" };
+}
+// Future input can extend only the final word-like suffix. Moving the cut to a
+// segment edge can split an earlier run: keep moving until no match straddles it.
+function settledCount({ view, matches, g }) {
+    let h = g.length;
+    while (h && suffixChar.test(g.charAt(h - 1)))
+        h--;
+    if (h === g.length)
+        return view.spans.length;
+    let count = view.spans.length;
+    do {
+        while (count && view.spans[count - 1].raw.end > h)
+            count--;
+        const at = view.spans[count].raw.start;
+        h = at;
+        for (const match of matches)
+            if (match.start < at && match.end > at)
+                h = Math.min(h, match.start);
+        if (h === at)
+            break;
+    } while (count);
+    return count;
+}
+function suffix(text) {
+    // Copy the last 32 scalars, not a slice retaining a large source string.
+    return [...text.slice(-64)].slice(-32).join("");
+}
+function projector(options, collect) {
+    const history = [], tail = [];
+    let ctx = {};
+    let position = { rawOffset: 0, displayOffset: 0, firstIndex: 0 };
+    function settle(done) {
+        if (!tail.length)
+            return null;
+        const result = render(tail, options, ctx);
+        let count = done ? tail.length : settledCount(result);
+        const hardCut = tail.length - count >= 64;
+        if (hardCut)
+            count = tail.length;
+        if (!count)
+            return null;
+        const chunk = { ...combine([result.view], 0, count), ...position };
+        for (const part of tail.splice(0, count))
+            remember(ctx, part);
+        if (ctx.last)
+            ctx.last = { ...ctx.last, text: suffix(ctx.last.text) };
+        ctx.rawSuffix = suffix((ctx.rawSuffix ?? "") + chunk.rawText);
+        ctx.displaySuffix = suffix((ctx.displaySuffix ?? "") + chunk.displayText);
+        if (hardCut)
+            ctx.hardCut = true;
+        // If the cut moved into a finished numeric phrase, its left-hand number
+        // will no longer be in the next scan. Preserve its already known separator.
+        const first = result.view.spans[count];
+        ctx.fixedSeparator = first && suffixChar.test(fold(lastChar(ctx.rawSuffix)))
+            ? result.view.displayText.slice(chunk.displayText.length, first.display.start) : undefined;
+        if (collect)
+            history.push(chunk);
+        position = { rawOffset: position.rawOffset + chunk.rawText.length,
+            displayOffset: position.displayOffset + chunk.displayText.length, firstIndex: position.firstIndex + count };
+        return chunk;
+    }
+    return {
+        commit(part) {
+            tail.push(part);
+            return settle(false);
+        },
+        finish(discard) {
+            if (!discard)
+                return settle(true);
+            history.length = tail.length = 0;
+            position = { rawOffset: 0, displayOffset: 0, firstIndex: 0 };
+            ctx = {};
+            return null;
+        },
+        snapshot(open) {
+            const pending = render(tail, options, ctx).view;
+            const committed = collect ? { ...combine([...history, pending]), rawOffset: 0, displayOffset: 0, firstIndex: 0 }
+                : { ...combine([pending]), ...position };
+            const partial = open.length ? combine([render([...tail, ...open], options, ctx, pending).view], tail.length) : null;
+            return { committed, partial };
+        },
+    };
+}
+/** By index, collectText: false retains a bounded tail and reorder window.
+ * By ID, exact replay rejection additionally retains one ID per commit. */
+export function createTranscriptDisplaySession(options = {}) {
+    const { maxSegments = 4096, startIndex = 0, collectText = true } = options;
+    if (!indexOf(maxSegments) || indexOf(startIndex) === undefined)
+        throw new RangeError("Invalid segment limits");
+    if (typeof collectText !== "boolean")
+        throw new TypeError("Invalid collectText");
+    let recordingId = id(options.recordingId);
+    if (options.recordingId !== undefined && !recordingId)
+        throw new RangeError("Invalid recording ID");
+    let bound = recordingId !== undefined;
+    const output = projector(settings(options), collectText);
+    const open = new Map(), closed = new Set();
+    let indexed;
+    let status = "recording";
+    let next = startIndex, commits = 0, gaps = 0, droppedPartials = 0;
+    let ending;
+    const terminal = () => status !== "recording" && status !== "paused";
+    function drop() {
+        droppedPartials += open.size;
+        open.clear();
+        ending = undefined;
+    }
+    function end(state, discard = false) {
+        if (terminal())
+            return null;
+        status = state;
+        drop();
+        return output.finish(discard);
+    }
+    // One push may release several reordered finals. No output object aliases
+    // the internal history, even if a host changes a returned time or candidate.
+    function accepted(pieces = null) {
+        const chunks = Array.isArray(pieces) ? pieces : pieces ? [pieces] : [];
+        const first = chunks[0];
+        if (!first)
+            return { status: "accepted", settled: null };
+        const { firstIndex, rawOffset, displayOffset } = first;
+        return { status: "accepted", settled: { ...combine(chunks), firstIndex, rawOffset, displayOffset } };
+    }
+    function commit(key) {
+        const chunks = [];
+        let current = indexed ? next : key;
+        while (true) {
+            const entry = open.get(current);
+            if (!entry?.final)
+                break;
+            open.delete(current);
+            if (typeof current === "string")
+                closed.add(current);
+            else
+                next++;
+            commits++;
+            if (entry.gap)
+                gaps++;
+            const piece = output.commit(entry.part);
+            if (piece)
+                chunks.push(piece);
+            if (ending !== undefined && next >= ending) {
+                const last = end("completed");
+                if (last)
+                    chunks.push(last);
+                break;
+            }
+            if (!indexed)
+                break;
+            current = next;
+        }
+        return accepted(chunks);
+    }
+    function push(input) {
+        if (terminal())
+            return { status: "ignored", reason: "terminal" };
+        const invalid = { status: "ignored", reason: "invalid" };
+        // Finish reading the host object before inspecting the current watermarks.
+        // A property descriptor trap can cancel the session or push another event.
+        const raw = {};
+        for (const name of ["type", "recordingId", "segmentIndex", "segmentId", "revision", "text", "kind", "isFinal",
+            "state", "segments", "recoverable", "continuity", "forced", "startSample", "endSample", "startMs", "endMs"]) {
+            raw[name] = field(input, name);
+        }
+        const ts = field(input, "timestamps");
+        raw.timestamps = { startMs: field(ts, "startMs"), endMs: field(ts, "endMs") };
+        if (terminal())
+            return { status: "ignored", reason: "terminal" };
+        const incoming = raw.recordingId;
+        if (bound && id(incoming) !== recordingId)
+            return { status: "ignored", reason: "recording-mismatch" };
+        if (incoming !== undefined && !id(incoming))
+            return invalid;
+        const type = raw.type;
+        if (type === "input" || type === "ready")
+            return accepted();
+        if (type === "resume" || (type === "error" && raw.recoverable === true)) {
+            drop();
+            status = type === "resume" ? "recording" : "paused";
+            return accepted();
+        }
+        if (type === "error")
+            return accepted(end("failed"));
+        if (type === "end") {
+            const state = raw.state;
+            if (state === "cancelled" || state === "failed")
+                return accepted(end(state));
+            if (state !== undefined && state !== "completed")
+                return invalid;
+            if (status === "paused")
+                return { status: "ignored", reason: "paused" };
+            const count = raw.segments;
+            if (count !== undefined && indexOf(count) === undefined)
+                return invalid;
+            if (typeof count === "number" && count > next && indexed !== false) {
+                ending = count;
+                return accepted();
+            }
+            return accepted(end("completed"));
+        }
+        const gap = type === "gap";
+        if (!gap && type !== "transcript")
+            return invalid;
+        if (status === "paused")
+            return { status: "ignored", reason: "paused" };
+        const index = raw.segmentIndex;
+        const key = index !== undefined ? indexOf(index) : id(raw.segmentId);
+        const revision = gap ? 0 : indexOf(raw.revision);
+        const final = gap || raw.isFinal;
+        if (key === undefined || revision === undefined || typeof final !== "boolean" || (gap && index === undefined) ||
+            (indexed !== undefined && indexed !== (typeof key === "number")))
+            return invalid;
+        const previous = open.get(key);
+        if ((typeof key === "number" ? key < next : closed.has(key)) || previous?.final ||
+            (previous && !gap && revision <= previous.revision))
+            return { status: "ignored", reason: "stale-or-duplicate" };
+        if (typeof key === "number" ? key - next >= maxSegments : !previous && open.size >= maxSegments) {
+            return { status: "backpressure", segmentIndex: next, maxSegments };
+        }
+        if (!gap && typeof raw.text !== "string")
+            return invalid;
+        const part = snapshot(gap ? { ...raw, text: "", kind: "gap" } : raw);
+        if (!bound) {
+            recordingId = id(incoming);
+            bound = true;
+        }
+        indexed = typeof key === "number";
+        open.set(key, { part, revision, final, gap: gap || raw.kind === "gap" });
+        return final ? commit(key) : accepted();
+    }
+    function stop(state, discard = false) {
+        return accepted(end(state, discard)).settled;
+    }
+    return {
+        push,
+        state() {
+            const keys = [...open.keys()];
+            if (indexed)
+                keys.sort((a, b) => Number(a) - Number(b));
+            const projection = output.snapshot(keys.map(key => open.get(key).part));
+            return { ...(recordingId === undefined ? {} : { recordingId }), status, commits, gaps, droppedPartials, ...projection };
+        },
+        cancel: options => stop("cancelled", options?.discardCommitted),
+        revoke: options => stop("revoked", options?.discardCommitted),
+    };
 }

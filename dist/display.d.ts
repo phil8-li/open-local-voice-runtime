@@ -1,6 +1,6 @@
 /** Optional view of a transcript. Only separators between segments can change. */
 export type DisplayContinuity = "continuous" | "boundary" | "unknown";
-export type DisplayLocale = "preserve";
+export type DisplayLocale = "preserve" | "zh" | "en";
 export type DisplayRange = {
     start: number;
     end: number;
@@ -68,3 +68,48 @@ export declare function mapRawToDisplay(display: TranscriptDisplay, start: numbe
 export declare function mapDisplayToRaw(display: TranscriptDisplay, start: number, end: number): DisplayMapping;
 /** Project segments in input order. The returned data has no reference to the input. */
 export declare function formatTranscriptDisplay(segments: Iterable<string | DisplaySegment>, options?: TranscriptDisplayOptions): TranscriptDisplay;
+export type TranscriptDisplaySessionOptions = TranscriptDisplayOptions & {
+    recordingId?: string;
+    maxSegments?: number;
+    collectText?: boolean;
+    startIndex?: number;
+};
+/** Append displayText as is: the separator before the first segment belongs to this chunk. */
+export type SettledDisplay = TranscriptDisplay & {
+    rawOffset: number;
+    displayOffset: number;
+    firstIndex: number;
+};
+export type TranscriptDisplayPushResult = {
+    status: "accepted";
+    settled: SettledDisplay | null;
+} | {
+    status: "ignored";
+    reason: "invalid" | "recording-mismatch" | "terminal" | "paused" | "stale-or-duplicate";
+} | {
+    status: "backpressure";
+    segmentIndex: number;
+    maxSegments: number;
+};
+export type TranscriptDisplayState = {
+    recordingId?: string;
+    status: "recording" | "paused" | "completed" | "failed" | "cancelled" | "revoked";
+    committed: SettledDisplay;
+    partial: TranscriptDisplay | null;
+    commits: number;
+    gaps: number;
+    droppedPartials: number;
+};
+export type TranscriptDisplaySession = {
+    push(raw: unknown): TranscriptDisplayPushResult;
+    state(): TranscriptDisplayState;
+    cancel(options?: {
+        discardCommitted?: boolean;
+    }): SettledDisplay | null;
+    revoke(options?: {
+        discardCommitted?: boolean;
+    }): SettledDisplay | null;
+};
+/** By index, collectText: false retains a bounded tail and reorder window.
+ * By ID, exact replay rejection additionally retains one ID per commit. */
+export declare function createTranscriptDisplaySession(options?: TranscriptDisplaySessionOptions): TranscriptDisplaySession;
