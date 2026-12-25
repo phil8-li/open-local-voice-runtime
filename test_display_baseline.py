@@ -26,16 +26,22 @@ CORPUS = Path(__file__).with_name("fixtures") / "display-eval-corpus.json"
 #   reproduced-defect    Timed speech without a hole is shown in a form that nobody would write.
 #                        The join rule does what it documents, so this is a defect of the display, not of the rule.
 #   existing-convention  Documented, or the only safe answer. A display layer must keep it.
-#   capability-gap       The runtime has no way to say it.
+#   capability-gap       The runtime has no way to say it: which reading is meant, or that there are two.
 #   unverified           No test here can show it: how often a real microphone or engine cuts inside a number.
-DEFECTS = {  # Written form: every single cut that breaks it.
-    "3.14": ("3|.14", "3.|14"),
+DEFECTS = {  # Written form: single cuts that break it.
+    "3.14": ("3|.14",),
     "A-007": ("A|-007", "A-|007"),
-    "12:05": ("12|:05", "12:|05"),
-    "1,234.50": ("1|,234.50", "1,|234.50", "1,234|.50", "1,234.|50"),
-    "2.50%": ("2|.50%", "2.|50%", "2.50|%"),
+    "12:05": ("12|:05",),
+    "1,234.50": ("1|,234.50", "1,234|.50"),
+    "2.50%": ("2|.50%", "2.50|%"),
     "第12页": ("第|12页", "第12|页"),
     "一共12件": ("一共|12件", "一共12|件"),
+}
+OPEN = {  # The other single cuts. A mark at the end of a final can also end a sentence, a list item or a label.
+    "3.14": ("3.|14",),
+    "12:05": ("12:|05",),
+    "1,234.50": ("1,|234.50", "1,234.|50"),
+    "2.50%": ("2.|50%",),
 }
 CONVENTIONS = {
     "今天|，|继续": "今天，继续",
@@ -54,6 +60,7 @@ CONVENTIONS = {
 CATEGORIES = {
     "decimal", "sentence-period", "id-code", "subtraction", "leading-zero-date", "time", "percent", "unit", "counter",
     "adjacent-numbers", "code-switch", "plain-text", "full-width", "emoji-astral", "missing-timestamps", "locale-contrast",
+    "evidence", "locale-spacing",
 }
 KINDS = {
     "missing-continuity", "time-gap-boundary", "numeric-adjacency", "decimal-vs-sentence-period", "id-vs-subtraction",
@@ -63,7 +70,10 @@ CASE_KEYS = {
     "id", "category", "mode", "locale", "segments", "expectedDisplay", "expectedRawSegments", "expectedAmbiguities",
     "isDeterministic", "expectedLocatable", "numericTokens",
 }
-SEGMENT_KEYS = {"text", "startSample", "endSample", "continuity", "isFinal", "segmentIndex", "revision", "recordingId"}
+SEGMENT_KEYS = {
+    "text", "startSample", "endSample", "continuity", "forced", "kind", "isFinal", "segmentIndex", "revision", "recordingId",
+}
+NEAR = SAMPLE_RATE * 160 // 1000  # A hole up to this size does not interrupt speech.
 
 
 def cut(marked: str) -> list[str]:
@@ -103,6 +113,21 @@ def minimal(parts: list[str], wanted: str) -> list[str]:
     return parts
 
 
+def borders(texts: list[str], display: str) -> list[str]:
+    """What stands between two texts. ValueError when the display is not the texts with "" or one space between."""
+    out, at = [], 0
+    for text in filter(None, texts):
+        if at:
+            out.append(" " if not display.startswith(text, at) else "")
+            at += len(out[-1])
+        if not display.startswith(text, at) or out and out[-1] and display[at - 1] != " ":
+            raise ValueError("No alignment")
+        at += len(text)
+    if at != len(display):
+        raise ValueError("No alignment")
+    return out
+
+
 class Recorder:
     """Drives LiveCore with given final texts. Each action is answered at once."""
 
@@ -138,7 +163,7 @@ class BaselineTests(unittest.TestCase):
                     self.assertTrue(all(a.end_sample == b.start_sample for a, b in zip(events, events[1:])))
                     self.assertEqual(shown(events), marked.replace("|", " "))
 
-    def test_seeded_cuts_shrink_to_exactly_the_known_defects(self):
+    def test_seeded_cuts_shrink_to_exactly_the_known_cuts(self):
         rng, found = random.Random(SEED), {wanted: set() for wanted in DEFECTS}
         for _ in range(1500):
             wanted = rng.choice(list(DEFECTS))
@@ -151,7 +176,7 @@ class BaselineTests(unittest.TestCase):
                     parts[-1] += token
             if join_transcript(parts) != wanted:
                 found[wanted].add("|".join(minimal(parts, wanted)))
-        self.assertEqual(found, {wanted: set(cuts) for wanted, cuts in DEFECTS.items()})
+        self.assertEqual(found, {wanted: {*cuts, *OPEN.get(wanted, ())} for wanted, cuts in DEFECTS.items()})
 
     def test_reproduced_defect_full_width_numbers_become_another_number(self):
         """Full-width digits count as CJK, so two numbers become one. The same two ASCII numbers stay apart."""
@@ -165,7 +190,7 @@ class BaselineTests(unittest.TestCase):
                 self.assertEqual(shown(commits(cut(marked))), text)
 
     def test_capability_gap_evidence_and_readings_are_lost(self):
-        for marked in ("3|.14", "12|:05", "A|-007", "12|34"):
+        for marked in ("3|.14", "12|:05", "A|-007", "12|34", *(cut for cuts in OPEN.values() for cut in cuts)):
             parts = cut(marked)
             # A pause, a cut and plain strings give one text. Nothing says which of them it was.
             self.assertEqual({join_transcript(parts), shown(commits(parts)), shown(commits(parts, hole=32_000))},
@@ -269,18 +294,29 @@ class CorpusTests(unittest.TestCase):
                 timed = ["startSample" in s and "endSample" in s for s in segments]
                 self.assertIs(case["expectedLocatable"], all(timed))
                 self.assertEqual(len(set(timed)), 1)
-                marks = [s.get("continuity") for s in segments[1:]]
                 if timed[0]:
                     self.assertTrue(all(0 <= s["startSample"] < s["endSample"] for s in segments))
-                    holes = [b["startSample"] - a["endSample"] for a, b in zip(segments, segments[1:])]
-                    self.assertTrue(all(hole == 0 or hole >= SAMPLE_RATE for hole in holes))
-                    self.assertEqual(any(holes), mode == "gapped")
-                    self.assertTrue(all(mark in (None, "boundary" if hole else "continuous") for mark, hole in zip(marks, holes)))
-                elif mode == "continuous":
-                    self.assertEqual(set(marks), {"continuous"})
+                    self.assertTrue(all(a["endSample"] <= b["startSample"] for a, b in zip(segments, segments[1:])))
+                found, last = set(), None
+                for i, segment in enumerate(segments):
+                    if segment.get("kind") in ("silence", "gap"):
+                        self.assertEqual(segment["text"], "")
+                        found.add("boundary")
+                    elif segment["text"]:
+                        if last is not None and last == i - 1:
+                            before = segments[last]
+                            hole = segment["startSample"] - before["endSample"] if timed[0] else None
+                            measured = ("boundary" if before.get("forced") is False or (hole or 0) > NEAR
+                                        else "continuous" if before.get("forced") or hole is not None else None)
+                            self.assertIn(segment.get("continuity"), (None, measured) if measured else (None, "continuous"))
+                            found.add(segment.get("continuity") or measured)
+                        last = i
+                if mode in ("string_only", "no_timestamps"):
+                    self.assertLessEqual(found, {None})
+                    self.assertFalse(timed[0])
                 else:
-                    self.assertIn(mode, ("string_only", "no_timestamps"))
-                    self.assertEqual(set(marks) - {None}, set())
+                    self.assertEqual("boundary" in found, mode == "gapped")
+                    self.assertNotIn(None, found)
 
     def test_an_expected_display_changes_white_space_only(self):
         """So no annotation can hide a changed number, and a lossless layer can reach every one."""
@@ -288,6 +324,7 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(case["id"]):
                 text, at = case["expectedDisplay"], 0
                 self.assertEqual(solid(text), solid("".join(case["expectedRawSegments"])))
+                borders(case["expectedRawSegments"], text)
                 if len(case["segments"]) == 1:
                     self.assertEqual(text, case["expectedRawSegments"][0])
                 for token in case["numericTokens"]:
