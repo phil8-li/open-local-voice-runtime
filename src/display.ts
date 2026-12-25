@@ -126,7 +126,7 @@ function map(view: TranscriptDisplay, from: "raw" | "display", start: number, en
     end = Math.min(end, last[from].end)
     b = last[to].end - (last[from].end - end)
   }
-  const input = { start, end }, output = { start: a, end: b }
+  const input = { start: start + 0, end: end + 0 }, output = { start: a, end: b }
   return { raw: from === "raw" ? input : output, display: from === "raw" ? output : input, sourceIndexes, sourceSegmentIds }
 }
 
@@ -139,23 +139,28 @@ export function mapDisplayToRaw(display: TranscriptDisplay, start: number, end: 
 }
 
 // Copy only known data properties. Invalid optional metadata never costs text.
-function field(input: unknown, key: string): unknown {
+function field(input: unknown, key: string, malformed?: unknown): unknown {
   if (!input || typeof input !== "object") return undefined
-  try { return Object.getOwnPropertyDescriptor(input, key)?.value } catch { return undefined }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(input, key)
+    if (!descriptor) return undefined
+    return Object.hasOwn(descriptor, "value") && descriptor.value !== undefined ? descriptor.value : malformed
+  } catch { return malformed }
 }
 
 function time(start: unknown, end: unknown, divisor = 1): DisplayTimeRange | null {
   if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) ||
       !Number.isFinite(end) || start < 0 || start > end) return null
-  return { startMs: start / divisor, endMs: end / divisor }
+  return { startMs: start / divisor + 0, endMs: end / divisor + 0 }
 }
 
 function indexOf(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value + 0 : undefined
 }
 
+// Never repair a key: two distinct IDs could become the same recording.
 function id(value: unknown): string | undefined {
-  return typeof value === "string" && value ? value.replace(/[\ud800-\udfff]/gu, "�") : undefined
+  return typeof value === "string" && value && !/[\ud800-\udfff]/u.test(value) ? value : undefined
 }
 
 function snapshot(value: unknown) {
@@ -165,10 +170,11 @@ function snapshot(value: unknown) {
   const continuity = field(value, "continuity")
   const kind = field(value, "kind")
   const forced = field(value, "forced")
+  const recordingId = field(value, "recordingId")
   return {
     text: text.replace(/[\ud800-\udfff]/gu, "�"),
     segmentId: id(field(value, "segmentId")), segmentIndex: indexOf(field(value, "segmentIndex")),
-    recordingId: id(field(value, "recordingId")),
+    recordingId: typeof recordingId === "string" ? recordingId : undefined,
     barrier: kind === "gap" || kind === "silence",
     forced: typeof forced === "boolean" ? forced : undefined,
     continuity: continuity === "continuous" || continuity === "boundary" || continuity === "unknown"
@@ -189,6 +195,7 @@ type Context = {
   hardCut?: boolean
   displaySuffix?: string
   rawSuffix?: string
+  priorDigit?: boolean
   fixedSeparator?: string | undefined
 }
 
@@ -308,14 +315,14 @@ type Run = {
   crossings: Border[]
 }
 
-function digitBefore(g: string, end: number, limit = 0): boolean {
+function digitBefore(g: string, end: number, limit = 0, priorDigit = false): boolean {
   while (end > limit && /\s/u.test(g.charAt(end - 1))) end--
-  return end > limit && digit.test(g.charAt(end - 1))
+  return end > limit ? digit.test(g.charAt(end - 1)) : priorDigit
 }
 
 // Do not let a neighboring word become part of a number. Keep digit|digit
 // together in the scan so one ambiguous cut prevents a partial merge.
-function* runs(g: string, borders: Border[], prefix: string): Generator<Run> {
+function* runs(g: string, borders: Border[], priorDigit = false): Generator<Run> {
   let start = 0, cursor = 0
   for (let i = 0; i <= borders.length; i++) {
     const border = borders[i]
@@ -324,7 +331,7 @@ function* runs(g: string, borders: Border[], prefix: string): Generator<Run> {
       const a = g.charAt(end - 1), b = g.charAt(end)
       if (!alnum.test(a) || !alnum.test(b) || (digit.test(a) && digit.test(b))) continue
       if (/[vV]/.test(a) && digit.test(b) && (border.left.length === 1 || !alnum.test(g.charAt(end - 2))) &&
-          !digitBefore(g, end - 1) && !(prefix && /^\s*$/u.test(g.slice(0, end - 1)) && digitBefore(prefix, prefix.length))) continue
+          !digitBefore(g, end - 1, 0, priorDigit)) continue
     }
     const piece = g.slice(start, end)
     for (const match of piece.matchAll(/(?:(?<![0-9A-Za-z])-)?[0-9A-Za-z]+(?:[.,:/-][0-9A-Za-z]+)*/g)) {
@@ -434,7 +441,7 @@ function render(parts: Part[], options: Required<TranscriptDisplayOptions>, cont
   if (fixed) for (const [i, span] of fixed.spans.entries()) {
     if (span.display.start > (fixed.spans[i - 1]?.display.end ?? 0)) blocked.add(span.raw.start)
   }
-  for (const run of runs(g, borders, fold(context.rawSuffix ?? ""))) {
+  for (const run of runs(g, borders, context.priorDigit)) {
     matches.push(run)
     const kind = decide(run, rawText, g)
     if (kind) flags.push([run, kind])
@@ -584,6 +591,8 @@ function projector(options: Required<TranscriptDisplayOptions>, collect: boolean
     const chunk = { ...combine([result.view], 0, count), ...position }
     for (const part of tail.splice(0, count)) remember(ctx, part)
     if (ctx.last) ctx.last = { ...ctx.last, text: suffix(ctx.last.text) }
+    // The version-prefix rule looks past even arbitrarily long white space.
+    ctx.priorDigit = digitBefore(result.g, chunk.rawText.length, 0, ctx.priorDigit)
     ctx.rawSuffix = suffix((ctx.rawSuffix ?? "") + chunk.rawText)
     ctx.displaySuffix = suffix((ctx.displaySuffix ?? "") + chunk.displayText)
     if (hardCut) ctx.hardCut = true
@@ -689,20 +698,29 @@ export function createTranscriptDisplaySession(options: TranscriptDisplaySession
 
   function push(input: unknown): TranscriptDisplayPushResult {
     if (terminal()) return { status: "ignored", reason: "terminal" }
-    const invalid = { status: "ignored", reason: "invalid" } as const
     // Finish reading the host object before inspecting the current watermarks.
     // A property descriptor trap can cancel the session or push another event.
     const raw: Record<string, unknown> = {}
     for (const name of ["type", "recordingId", "segmentIndex", "segmentId", "revision", "text", "kind", "isFinal",
       "state", "segments", "recoverable", "continuity", "forced", "startSample", "endSample", "startMs", "endMs"]) {
-      raw[name] = field(input, name)
+      raw[name] = field(input, name, null)
     }
     const ts = field(input, "timestamps")
     raw.timestamps = { startMs: field(ts, "startMs"), endMs: field(ts, "endMs") }
     if (terminal()) return { status: "ignored", reason: "terminal" }
     const incoming = raw.recordingId
-    if (bound && id(incoming) !== recordingId) return { status: "ignored", reason: "recording-mismatch" }
-    if (incoming !== undefined && !id(incoming)) return invalid
+    if (bound && incoming !== recordingId) return { status: "ignored", reason: "recording-mismatch" }
+    if (incoming !== undefined && !id(incoming)) return { status: "ignored", reason: "invalid" }
+    const result = apply(raw)
+    if (!bound && result.status === "accepted" && (incoming !== undefined || (raw.type !== "ready" && raw.type !== "input"))) {
+      recordingId = id(incoming)
+      bound = true
+    }
+    return result
+  }
+
+  function apply(raw: Record<string, unknown>): TranscriptDisplayPushResult {
+    const invalid = { status: "ignored", reason: "invalid" } as const
     const type = raw.type
     if (type === "input" || type === "ready") return accepted()
     if (type === "resume" || (type === "error" && raw.recoverable === true)) {
@@ -716,9 +734,10 @@ export function createTranscriptDisplaySession(options: TranscriptDisplaySession
       if (state === "cancelled" || state === "failed") return accepted(end(state))
       if (state !== undefined && state !== "completed") return invalid
       if (status === "paused") return { status: "ignored", reason: "paused" }
-      const count = raw.segments
-      if (count !== undefined && indexOf(count) === undefined) return invalid
-      if (typeof count === "number" && count > next && indexed !== false) {
+      if (ending !== undefined) return { status: "ignored", reason: "stale-or-duplicate" }
+      const count = indexOf(raw.segments)
+      if (raw.segments !== undefined && count === undefined) return invalid
+      if (count !== undefined && count > next && indexed !== false) {
         ending = count
         return accepted()
       }
@@ -741,10 +760,6 @@ export function createTranscriptDisplaySession(options: TranscriptDisplaySession
     }
     if (!gap && typeof raw.text !== "string") return invalid
     const part = snapshot(gap ? { ...raw, text: "", kind: "gap" } : raw)
-    if (!bound) {
-      recordingId = id(incoming)
-      bound = true
-    }
     indexed = typeof key === "number"
     open.set(key, { part, revision, final, gap: gap || raw.kind === "gap" })
     return final ? commit(key) : accepted()
@@ -761,7 +776,7 @@ export function createTranscriptDisplaySession(options: TranscriptDisplaySession
       const projection = output.snapshot(keys.map(key => open.get(key)!.part))
       return { ...(recordingId === undefined ? {} : { recordingId }), status, commits, gaps, droppedPartials, ...projection }
     },
-    cancel: options => stop("cancelled", options?.discardCommitted),
-    revoke: options => stop("revoked", options?.discardCommitted),
+    cancel: options => stop("cancelled", field(options, "discardCommitted") === true),
+    revoke: options => stop("revoked", field(options, "discardCommitted") === true),
   }
 }

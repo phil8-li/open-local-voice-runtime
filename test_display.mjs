@@ -404,6 +404,88 @@ test("stream timestamps use real evidence and malformed times never erase text",
   assert.equal("confidence" in committed.spans[2], false)
 })
 
+test("invalid wire IDs cannot alias one another or the replacement character", () => {
+  assert.throws(() => session({ recordingId: "\ud800" }), RangeError)
+  const s = session({ recordingId: "�" })
+  assert.equal(s.push(event(0, "3", { recordingId: "\ud801" })).reason, "recording-mismatch")
+  const ids = session()
+  assert.equal(ids.push(event(0, "3", { recordingId: "\ud800" })).reason, "invalid")
+  for (const segmentId of ["\ud800", "\ud801"]) {
+    const final = { type: "transcript", segmentId, text: "x", revision: 0, isFinal: true }
+    assert.equal(ids.push(final).reason, "invalid")
+    assert.equal(format([final]).spans[0].sourceSegmentId, "#0")
+  }
+  for (const segmentId of ["�", "🚀", "__proto__"]) {
+    const final = { type: "transcript", segmentId, text: "x", revision: 0, isFinal: true }
+    assert.equal(ids.push(final).status, "accepted")
+    assert.equal(ids.push(final).reason, "stale-or-duplicate")
+  }
+  assert.deepEqual(ids.state().committed.spans.map(s => s.sourceSegmentId), ["�", "🚀", "__proto__"])
+  const cross = format([{ recordingId: "\ud800", text: "3" }, { recordingId: "\ud801", text: ".14", continuity: "continuous" }])
+  assert.equal(cross.displayText, "3 .14")
+  assert.equal(cross.spans[1].continuity, "boundary")
+})
+
+test("an early end binds one recording and repeated ends cannot change the expected count", () => {
+  const s = session()
+  s.push({ type: "ready" })
+  s.push({ type: "input" })
+  const end = { type: "end", recordingId: "new" }
+  s.push({ ...end, segments: 3 })
+  assert.equal(s.state().recordingId, "new")
+  assert.equal(s.push(event(0, "a", { recordingId: "old" })).reason, "recording-mismatch")
+  s.push(event(0, "a", { recordingId: "new" }))
+  s.push(event(2, "c", { recordingId: "new" }))
+  for (const repeated of [end, { ...end, segments: 2 }, { ...end, state: "completed", segments: 4 }]) {
+    assert.equal(s.push(repeated).reason, "stale-or-duplicate")
+  }
+  assert.equal(s.state().status, "recording")
+  s.push(event(1, "b", { recordingId: "new" }))
+  assert.equal(s.state().status, "completed")
+  assert.equal(s.state().committed.rawText, "abc")
+  assert.equal(s.state().droppedPartials, 0)
+})
+
+test("controls bind only on acceptance; an early end stops a drain at the promised index", () => {
+  for (const type of ["input", "ready", "resume", "error"]) {
+    const s = session()
+    assert.equal(s.push(event(0, null, { recordingId: "old" })).reason, "invalid")
+    assert.equal(s.push({ type, recordingId: "new", recoverable: true }).status, "accepted")
+    assert.equal(s.push(event(0, "x", { recordingId: "old" })).reason, "recording-mismatch")
+  }
+  const s = session()
+  s.push(event(1, "b"))
+  s.push({ type: "end", segments: 1 })
+  s.push(event(0, "a"))
+  assert.equal(s.state().commits, 1)
+  assert.equal(s.state().droppedPartials, 1)
+})
+
+test("malformed control metadata cannot bind, cross recordings, or end early", () => {
+  const s = session()
+  assert.equal(s.push(event(0, "a", { recordingId: null })).reason, "invalid")
+  s.push(event(0, "a", { startMs: -0, endMs: -0 }))
+  assert.equal(s.push(event(1, "x", { recordingId: "" })).reason, "recording-mismatch")
+  assert.equal(s.push({ type: "end", segments: -1 }).reason, "invalid")
+  assert.equal(s.push({ type: "end", get segments() { throw new Error() } }).reason, "invalid")
+  const d = s.state().committed
+  assert.deepEqual(d.spans[0].timeRange, { startMs: 0, endMs: 0 })
+  assert.deepEqual(mapRawToDisplay(d, -0, -0).raw, range(0, 0))
+  assert.equal(s.state().status, "recording")
+})
+
+test("discarding commits requires an explicit, own true value", () => {
+  for (const stop of ["cancel", "revoke"]) {
+    for (const options of [{ discardCommitted: "false" }, { discardCommitted: 1 },
+      Object.create({ discardCommitted: true }), { get discardCommitted() { throw new Error() } }]) {
+      const s = session()
+      s.push(event(0, "kept"))
+      s[stop](options)
+      assert.equal(s.state().committed.rawText, "kept")
+    }
+  }
+})
+
 test("a reentrant revoke wins over a late event", () => {
   const s = session()
   const input = new Proxy(event(0, "late"), {
@@ -463,7 +545,8 @@ test(`seed=${seed}: every settled prefix plus its tail equals batch, including s
   const pick = generator()
   for (const locale of ["preserve", "zh", "en"]) {
     for (const parts of [["1", ".5 3", ".14 next"], ["１", "，", "２", "件"], ["3", "。", "14", "🚀"],
-      ["第", "12", "页"], ["2026", "年", "12", "月", "25", "日"], ["5", " ", "v", "2"]]) stream(parts, locale)
+      ["第", "12", "页"], ["2026", "年", "12", "月", "25", "日"], ["5", " ", "v", "2"],
+      ["5" + " ".repeat(32), "v", "2"], ["５", " ".repeat(33), " ".repeat(33), "v", "2"]]) stream(parts, locale)
     for (let i = 0; i < 100; i++) {
       const parts = Array.from({ length: 14 }, () => alphabet[pick(alphabet.length)])
       stream(parts, locale)
