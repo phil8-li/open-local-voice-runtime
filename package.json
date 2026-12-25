@@ -15,6 +15,11 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./display": {
+      "types": "./dist/display.d.ts",
+      "import": "./dist/display.js",
+      "default": "./dist/display.js"
+    },
     "./pcm": {
       "types": "./dist/pcm.d.ts",
       "import": "./dist/pcm.js",

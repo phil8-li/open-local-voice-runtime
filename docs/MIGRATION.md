@@ -24,6 +24,23 @@ In TypeScript, `LongAudioEvent` has three more members, `gap`, `resume` and `end
 
 `confirmedText` still puts one space between segments. Pass `join: "script"` for Chinese and Japanese.
 
+## Optional display layer (`./display`)
+
+No change is required. `joinTranscript`, `finalText` and `confirmedText` keep their existing separators. For a separate view, pass the original commits or confirmed segments, not the joined string:
+
+```js
+import { joinTranscript } from "@phil8-li/open-local-voice-runtime"
+import { formatTranscriptDisplay } from "@phil8-li/open-local-voice-runtime/display"
+
+const parts = ["3", ".", "14"]
+joinTranscript(parts) // "3 . 14" as before
+const segments = parts.map(text => ({ text, continuity: "continuous" }))
+const view = formatTranscriptDisplay(segments)
+view.displayText // "3.14"
+```
+
+Only mark a border continuous when the producer knows it is. Plain strings supply no timing evidence. Review `view.ambiguities` before approving text. Keep storing the original events: the view changes only spaces at borders, not those events. To roll back, remove the display import and show the original joined text again. No journal conversion is needed.
+
 ## Move to the live runtime
 
 Do it when you want partial text, a fast final, a journal, or an engine other than PocketSphinx.
