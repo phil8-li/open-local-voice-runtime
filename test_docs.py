@@ -48,7 +48,7 @@ class DocumentTests(unittest.TestCase):
         clip |= {target.id for node in tree.body if isinstance(node, ast.Assign) for target in node.targets
                  if isinstance(target, ast.Name)}
         clip = {name for name in clip if not name.startswith("_") and hasattr(local_voice, name)} - {"main"}
-        types = "".join(read(f"dist/{name}.d.ts") for name in ("index", "pcm"))
+        types = "".join(read(f"dist/{name}.d.ts") for name in ("index", "pcm", "display"))
         web = set(re.findall(r"^export (?:declare )?(?:const|function|type) (\w+)", types, re.M))
         self.assertGreater(min(len(clip), len(web), len(local_voice_runtime.__all__)), 40)
         self.assertEqual(self.missing(clip | web | set(local_voice_runtime.__all__), "docs/API.md"), [])

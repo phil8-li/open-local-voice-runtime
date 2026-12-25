@@ -46,6 +46,15 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 - **`createVoiceSession`, `createHeadlessTranscriptConsumer` and `replayVoiceStreamEvents` take 4,096 segments by default**, about 2 hours at one sentence every 2 seconds. Later segments are refused, and the status can still be `end`. The consumer and the replay then have `droppedSegments`, the number of refused finals. Set `onOverflow: "throw"` or a higher `maxSegments`, or use `createLongAudioSession`, which has no such limit. `createVoiceSession` reports only `segment-limit`, in `push()` and in `stats().rejections`. `replay_voice_stream_events` in Python has the same limit, key and option.
 - `confirmedText` puts one space between segments, also between Chinese ones. `join: "script"` uses the rule of `joinTranscript`.
 
+## Optional display layer
+
+- **Separator-only scope.** `@phil8-li/open-local-voice-runtime/display` and `local_voice_runtime.display` only decide `""` vs `" "` at segment borders. They never rewrite characters, fold full-width text in output, or detect wrong numbers already emitted inside one segment by an engine.
+- **Continuity evidence in `LiveSession`.** Commits tile the timeline even across pauses, so touching sample ranges alone do not prove continuous speech. `forced: true` is treated as continuous and `forced: false` (or a `silence`/`gap` commit) as a boundary; in `LiveSession` output, split numbers therefore join only across forced cuts. A third-party producer that sends touching ranges across pauses without `forced` supplies false continuity evidence.
+- **Conservative split preservation.** Trailing punctuation cuts such as `3.` + `14` or `12:` + `05` stay split and flagged because they cannot be separated from sentence boundaries (`Step 3.` + `14 items`). Chinese numerals (`二十` + `三`) join as ordinary CJK characters without a flag. Decimal commas (`3,14`) are not recognized and never merge (`3` + `,` + `14` is flagged; `3,` + `14` reads as a list). Continuous `10` + `,` + `200` merges to `10,200`, which looks identical to a spaceless list.
+- **Missing timestamps.** When timing fields are absent or invalid, `locatable` is `false` and `timeRange` is `null`; the layer never interpolates times or invents confidence scores.
+- **Streaming holdback cap and memory.** A continuous tail of ambiguous suffix characters settles hard at 64 segments, treating the next border as `unknown`; only then can streamed output differ from batch formatting. With `segmentIndex` and `collectText: false`, memory stays bounded by the tail and open window; with `segmentId`, committed IDs must be retained to prevent duplicate commits, so memory grows by one ID per commit.
+- **Synthetic metrics are not microphone accuracy.** `bench_display.py` evaluates handwritten synthetic fixtures and seeded splits whose labels follow the display contract; 100% synthetic pass rate proves contract compliance, not accuracy on real speech or real microphones.
+
 ## The older clip tools
 
 An application written for 0.1.0 can depend on these, so they stay. The new way avoids each one.
