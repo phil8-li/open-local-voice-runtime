@@ -8,6 +8,7 @@
 - [Markdown overview](https://phil8-li.github.io/open-local-voice-runtime/index.md): Flattened specification, verified counts, and API summary for crawlers and LLMs.
 - [Setup runbook](https://phil8-li.github.io/open-local-voice-runtime/setup.md): Exact Python 3.10+ and Node 24+ install, smoke verification, and failure-handling instructions for coding agents.
 - [Comparison & FAQ](https://phil8-li.github.io/open-local-voice-runtime/compare/index.md): Feature matrix comparing Open Local Voice Runtime with whisper.cpp, browser Web Speech API, and cloud STT SDKs.
+- [Complete single-file documentation](https://phil8-li.github.io/open-local-voice-runtime/llms-full.txt): Combined overview, setup runbook, comparison matrix, and FAQ.
 
 ## Repository documentation
 

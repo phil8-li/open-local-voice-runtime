@@ -380,6 +380,7 @@ function generateLlmsTxt() {
 - [Markdown overview](${BASE}index.md): Flattened specification, verified counts, and API summary for crawlers and LLMs.
 - [Setup runbook](${BASE}setup.md): Exact Python 3.10+ and Node 24+ install, smoke verification, and failure-handling instructions for coding agents.
 - [Comparison & FAQ](${BASE}compare/index.md): Feature matrix comparing Open Local Voice Runtime with whisper.cpp, browser Web Speech API, and cloud STT SDKs.
+- [Complete single-file documentation](${BASE}llms-full.txt): Combined overview, setup runbook, comparison matrix, and FAQ.
 
 ## Repository documentation
 
@@ -455,6 +456,7 @@ function generateCompareHtml() {
     <meta name="color-scheme" content="dark light">
     <meta name="theme-color" content="#0c0a09">
     <link rel="canonical" href="${escHtml(E.compareUrl)}">
+    <link rel="icon" href="../favicon.ico" sizes="any">
     <link rel="icon" type="image/svg+xml" href="../favicon.svg">
     <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison (Markdown)">
     <meta property="og:type" content="website">
@@ -697,6 +699,7 @@ function generateCompareHtml() {
         </div>
       </div>
     </footer>
+    <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
   </body>
 </html>
 `;
@@ -722,6 +725,30 @@ function generateRobotsTxt() {
   return bots.map((b) => `User-agent: ${b}\nAllow: /`).join("\n\n") + `\n\nSitemap: ${BASE}sitemap.xml\n`;
 }
 
+function generateLlmsFullTxt() {
+  return `# ${E.name} — Complete Documentation
+
+> Canonical single-file documentation combining Overview (\`index.md\`), Setup Runbook (\`setup.md\`), and Comparison & FAQ (\`compare/index.md\`).
+
+- Site: ${BASE}
+- Repository: ${E.codeRepository}
+- Packages: \`${E.packageName}\` / \`${E.pythonPackage}\` (${E.licenseName})
+- Index: ${BASE}llms.txt
+
+---
+
+${generateIndexMd().trim()}
+
+---
+
+${generateSetupMd().trim()}
+
+---
+
+${generateCompareMd().trim()}
+`;
+}
+
 function generateSitemapXml() {
   const urls = [
     { loc: BASE, priority: "1.0" },
@@ -729,6 +756,7 @@ function generateSitemapXml() {
     { loc: `${BASE}index.md`, priority: "0.7" },
     { loc: `${BASE}setup.md`, priority: "0.7" },
     { loc: `${BASE}llms.txt`, priority: "0.7" },
+    { loc: `${BASE}llms-full.txt`, priority: "0.7" },
     { loc: `${BASE}compare/index.md`, priority: "0.6" },
   ];
   const entries = urls.map(
@@ -746,6 +774,7 @@ const outputs = new Map([
   [path.join(SITE_DIR, "index.md"), generateIndexMd()],
   [path.join(SITE_DIR, "setup.md"), generateSetupMd()],
   [path.join(SITE_DIR, "llms.txt"), generateLlmsTxt()],
+  [path.join(SITE_DIR, "llms-full.txt"), generateLlmsFullTxt()],
   [path.join(SITE_DIR, "compare", "index.html"), generateCompareHtml()],
   [path.join(SITE_DIR, "compare", "index.md"), generateCompareMd()],
   [path.join(SITE_DIR, "robots.txt"), generateRobotsTxt()],
