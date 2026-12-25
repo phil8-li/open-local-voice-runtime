@@ -738,6 +738,7 @@ export function createTranscriptDisplaySession(options: TranscriptDisplaySession
       const count = indexOf(raw.segments)
       if (raw.segments !== undefined && count === undefined) return invalid
       if (count !== undefined && count > next && indexed !== false) {
+        indexed = true
         ending = count
         return accepted()
       }

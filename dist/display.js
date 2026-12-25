@@ -689,6 +689,7 @@ export function createTranscriptDisplaySession(options = {}) {
             if (raw.segments !== undefined && count === undefined)
                 return invalid;
             if (count !== undefined && count > next && indexed !== false) {
+                indexed = true;
                 ending = count;
                 return accepted();
             }

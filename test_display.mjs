@@ -433,6 +433,9 @@ test("an early end binds one recording and repeated ends cannot change the expec
   const end = { type: "end", recordingId: "new" }
   s.push({ ...end, segments: 3 })
   assert.equal(s.state().recordingId, "new")
+  const byId = { type: "transcript", recordingId: "new", segmentId: "a", text: "early", revision: 0, isFinal: true }
+  assert.equal(s.push(byId).reason, "invalid")
+  assert.equal(s.state().commits, 0)
   assert.equal(s.push(event(0, "a", { recordingId: "old" })).reason, "recording-mismatch")
   s.push(event(0, "a", { recordingId: "new" }))
   s.push(event(2, "c", { recordingId: "new" }))
