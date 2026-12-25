@@ -16,7 +16,8 @@ Read [architecture](docs/ARCHITECTURE.md) before you edit. The code is the truth
 | `local_voice_runtime/audio.py`, `journal.py`, `files.py`, `__main__.py` | Audio, storage, files, command | Standard library. numpy only as a faster path |
 | `local_voice_runtime/vad.py`, `engines.py`, `mlx_qwen.py` | Detectors and engines | Optional packages, inside functions |
 | `local_voice.py` | Clip tools and events of 0.1 | Standard library. Must work as one copied file |
-| `src/index.ts`, `src/pcm.ts` | Event receiver, PCM converter | Nothing |
+| `local_voice_runtime/display.py` | Optional display layer, span mapping, streaming projector | Standard library, `contracts` (`is_cjk`) |
+| `src/index.ts`, `src/pcm.ts`, `src/display.ts` | Event receiver, PCM converter, optional display layer | Nothing |
 | `dist/` | Built from `src/`, committed | |
 | `site/` | Landing page. `entity.json` is the source of its generated files | |
 | `examples/`, `bench_*`, `test*` | Examples, measurements, tests | |
@@ -41,7 +42,7 @@ The ten in [architecture](docs/ARCHITECTURE.md#invariants) hold after every chan
 
 | What | Limit | Checked by |
 | --- | --- | --- |
-| `dist/index.js`, `dist/pcm.js` with gzip | 3% above the last release | `test_package.mjs` |
+| `dist/index.js`, `dist/pcm.js`, `dist/display.js` with gzip | 3% above the last release / measured baseline | `test_package.mjs` |
 | Runtime dependencies of the npm package and of the Python core | 0 | `test_package.mjs`, the CI job `python-core` |
 | `feed`, p99 | 2 ms | `bench_runtime.py` |
 | Memory growth in 8 hours, without the text | 5 MB | `bench_runtime.py` |

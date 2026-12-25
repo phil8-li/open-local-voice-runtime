@@ -39,7 +39,7 @@ const view = formatTranscriptDisplay(segments)
 view.displayText // "3.14"
 ```
 
-Only mark a border continuous when the producer knows it is. Plain strings supply no timing evidence. Review `view.ambiguities` before approving text. Keep storing the original events: the view changes only spaces at borders, not those events. To roll back, remove the display import and show the original joined text again. No journal conversion is needed.
+Only mark a border continuous when the producer knows it is. Plain strings supply no timing evidence. Review `view.ambiguities` before approving text. Keep storing the original events: the view changes only spaces at borders, not those events. Python exposes the same contract lazily via `from local_voice_runtime import format_transcript_display, TranscriptDisplaySession`. To roll back, remove the display import and show the original joined text again. No journal conversion is needed.
 
 ## Move to the live runtime
 

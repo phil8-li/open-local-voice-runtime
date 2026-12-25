@@ -2,6 +2,13 @@
 
 Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
+## Unreleased
+
+### Added
+
+- Optional audio-independent transcript display layer in TypeScript (`@phil8-li/open-local-voice-runtime/display`) and Python (`local_voice_runtime.display`, lazily exported from `local_voice_runtime`): `formatTranscriptDisplay` / `format_transcript_display`, bidirectional offset mapping (`mapRawToDisplay` / `mapDisplayToRaw`, `toCodePointOffset` / `toUtf16Offset` and Python equivalents), explicit ambiguity flags with candidate lists, locale modes (`preserve`, `zh`, `en`), honest `locatable: false` when timestamps are absent, and streaming committed-vs-partial projection (`createTranscriptDisplaySession` / `TranscriptDisplaySession`) with recording isolation and bounded `segmentIndex` + `collectText: false` memory.
+- Synthetic display evaluation corpus (`fixtures/display-eval-corpus.json`, 345 handwritten annotated cases), baseline counterexample suites (`test_display_baseline.mjs`, `test_display_baseline.py`), unit/adversarial suites (`test_display.mjs`, `test_display.py`), and quantitative/parity/4-hour memory benchmark (`bench_display.py`, `test_bench_display.py`). Default `joinTranscript`, `join_transcript`, `dist/index.js`, `dist/pcm.js`, and committed event schemas are unchanged.
+
 ## 0.2.1
 
 ### Fixed
