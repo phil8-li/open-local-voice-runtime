@@ -11,14 +11,14 @@ This document is never published to GitHub Pages or bundled into `@phil8-li/open
 | --- | --- | --- | --- |
 | Acquisition | Traffic by channel | Unique pageviews segmented by `source:<val>`, `campaign:<val>`, and preserved `utm_source` / `utm_medium` / `utm_campaign` / `utm_content` | GoatCounter |
 | Intent | Voice lab & deep reading engagement | `engaged:30s / visits`, `scroll:50 / visits`, `demo:interaction / visits` | GoatCounter |
-| Activation (Primary) | Python CLI / npm install activation | `(copy:install-commands + copy:clone-commands + download:tarball + download:zip + download:dmg) / visits` | GoatCounter |
+| Activation (Primary) | Python CLI / npm install activation | `(copy:install-commands + copy:clone-commands + copy:test-commands + download:tarball + download:zip + download:dmg) / visits` | GoatCounter |
 | Activation (Secondary) | Source & comparison exploration | `(click:github-repo + click:compare + click:docs + click:releases) / visits` | GoatCounter |
 | Downstream Proof | Organic developer adoption | GitHub repo unique visitors, referrers, git clones, stars, and pinned tarball pulls | GitHub Insights / Releases |
 | Search Visibility | Organic search discovery | Queries, impressions, clicks, and CTR for `https://phil8-li.github.io/open-local-voice-runtime/` | Google Search Console |
 
 **Tracked event contract (`site/track.js`)**:
 - First-touch: `source:<clean_source>`, `campaign:<clean_campaign>`
-- Primary conversions: `copy:install-commands`, `copy:clone-commands`, `copy:snippet`, `download:tarball`, `download:zip`, `download:dmg`
+- Primary conversions: `copy:install-commands`, `copy:clone-commands`, `copy:test-commands`, `copy:snippet`, `download:tarball`, `download:zip`, `download:dmg`
 - Secondary exploration: `click:github-repo`, `click:releases`, `click:compare`, `click:docs`
 - Engagement: `demo:interaction` (`#hero-console`, `#demo`, `.footer-stage`), `scroll:50`, `scroll:90`, `engaged:30s`
 
@@ -31,13 +31,13 @@ Keep GoatCounter **"ignore query strings" OFF** so `window.goatcounter.path` ret
 
 | Channel | `utm_source` | `utm_medium` | Ready-to-Use URL |
 | --- | --- | --- | --- |
-| X (Twitter) | `x` | `social` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=x&utm_medium=social&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=post-01` |
-| LinkedIn | `linkedin` | `social` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=linkedin&utm_medium=social&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=post-01` |
-| Hacker News | `hn` | `community` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=hn&utm_medium=community&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=show-hn` |
-| Reddit | `reddit` | `community` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=reddit&utm_medium=community&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=localllama-post` |
-| Ruanyifeng Weekly | `ruanyifeng` | `newsletter` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=ruanyifeng&utm_medium=newsletter&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=weekly-issue` |
-| GitHub README | `github_readme` | `referral` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=github_readme&utm_medium=referral&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=readme-hero` |
-| Directories / Awesome lists | `directory` | `referral` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=directory&utm_medium=referral&utm_campaign=open-local-voice-runtime-launch-v1&utm_content=voice-listing` |
+| X (Twitter) | `x` | `social` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=x&utm_medium=social&utm_campaign=olvr-launch-v1&utm_content=post-01` |
+| LinkedIn | `linkedin` | `social` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=linkedin&utm_medium=social&utm_campaign=olvr-launch-v1&utm_content=post-01` |
+| Hacker News | `hn` | `community` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=hn&utm_medium=community&utm_campaign=olvr-launch-v1&utm_content=show-hn` |
+| Reddit | `reddit` | `community` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=reddit&utm_medium=community&utm_campaign=olvr-launch-v1&utm_content=localllama-post` |
+| Ruanyifeng Weekly | `ruanyifeng` | `newsletter` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=ruanyifeng&utm_medium=newsletter&utm_campaign=olvr-launch-v1&utm_content=weekly-issue` |
+| GitHub README | `github_readme` | `referral` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=github_readme&utm_medium=referral&utm_campaign=olvr-launch-v1&utm_content=readme-hero` |
+| Directories / Awesome lists | `directory` | `referral` | `https://phil8-li.github.io/open-local-voice-runtime/?utm_source=directory&utm_medium=referral&utm_campaign=olvr-launch-v1&utm_content=voice-listing` |
 
 ---
 
@@ -49,7 +49,7 @@ Keep GoatCounter **"ignore query strings" OFF** so `window.goatcounter.path` ret
 4. **Zero-fabrication rule**: Never invent numbers, extrapolate tiny samples, or report unverified metrics.
 5. **Non-negotiable product & quality firewall**:
    - **Zero runtime analytics**: Never add tracking or telemetry to `src/`, `dist/`, `local_voice.py`, `bench_wer_cer.py`, `pyproject.toml`, or `package.json#files`.
-   - **Performance & AEO gates**: Every PR must keep `site/track.js` < 3 KB, pass `node site/check.mjs --only static`, `node site/aeo-gen.mjs --check`, `node site/aeo-audit.mjs`, `npm test`, `python3 -m unittest -v`, and `node site/track-smoke.mjs`.
+   - **Performance & AEO gates**: Every PR must keep `site/track.js` < 2,900 B (< 3 KB), pass `node site/check.mjs --only static`, `node site/aeo-gen.mjs --check`, `node site/aeo-audit.mjs`, `npm test`, `python3 -m unittest -v`, and `node site/track-smoke.mjs`.
 
 ---
 
@@ -103,6 +103,6 @@ Scored on **Impact (1–10) × Confidence (1–10) × Ease (1–10)**, each targ
 7. **Output a numbers-first brief**: Report exact channel visits, intent rates, primary activation rate, verdict updates, and the single proposed experiment.
 
 ### Manual Owner Setup Checklist
-- [ ] **GoatCounter activation**: Create a GoatCounter site for `open-local-voice-runtime` (or shared portfolio site), set `export const GOATCOUNTER_SITE_CODE = "<your-code>"` in `site/track.js`, and set **"ignore query strings" to OFF** in GoatCounter site settings so UTM parameters are recorded. *(Note: when enabled, GoatCounter's public `count.js` sends the query string, `document.referrer`, screen width, and checks `localStorage.skipgc`; never pass sensitive data in query parameters and review provider settings before enabling. While `GOATCOUNTER_SITE_CODE` is `""`, `site/track.js` makes zero network requests and touches zero storage.)*
+- [ ] **GoatCounter activation**: Create a GoatCounter site for `open-local-voice-runtime` (or shared portfolio site), set `export const GOATCOUNTER_SITE_CODE = "<your-code>"` in `site/track.js`, and set **"ignore query strings" to OFF** in GoatCounter site settings so UTM parameters are recorded. *(Privacy transparency: first-party `site/track.js` sets zero cookies, reads/writes zero Web Storage, and stays 100% network-, listener-, and storage-free while `GOATCOUNTER_SITE_CODE === ""`. Once enabled, upstream `gc.zgo.at/count.js` sends standard GoatCounter cookieless telemetry — including referrer, screen width, query string, and checks `localStorage.skipgc` for owner opt-out — strictly on the marketing landing site, never inside the Python or TypeScript offline runtime.)*
 - [ ] **GitHub Social Preview**: Upload `site/og.jpg` (1200×630) in GitHub repository **Settings -> General -> Social preview**.
 - [ ] **Google Search Console**: Add a `google-site-verification` meta tag (or DNS verification) for `https://phil8-li.github.io/open-local-voice-runtime/` and submit `https://phil8-li.github.io/open-local-voice-runtime/sitemap.xml`.
