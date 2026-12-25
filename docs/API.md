@@ -6,7 +6,7 @@ Three parts, usable alone:
 | --- | --- | --- |
 | [Live runtime](#live-runtime) | `local_voice_runtime`, command `local-voice-live` | Python 3.10+. An engine for real speech |
 | [Clip and event tools](#clips-and-events-with-local_voice) | `local_voice`, command `local-voice` | Python 3.10+. PocketSphinx for the default engine |
-| [Event receiver and PCM converter](#typescript-api) | `@phil8-li/open-local-voice-runtime`, `/pcm` | Node 24+ or a browser |
+| [Event receiver, PCM converter and display layer](#typescript-api) | `@phil8-li/open-local-voice-runtime`, `/pcm`, `/display` | Node 24+ or a browser |
 
 Every position is an absolute sample offset on one 16 kHz mono timeline. Ranges are half open: `[start, end)`. Divide by 16 for milliseconds. Audio is signed 16-bit PCM, little endian, unless a line says otherwise.
 
@@ -215,6 +215,21 @@ Write each dictionary as one line of JSON.
 
 A new process that continues a recording for the same receiver makes `WireEncoder(recording_id, continued=True)` and encodes `journal.commits()` first. The receiver drops what it has.
 
+### Optional transcript display layer
+
+Audio-independent display formatting that preserves raw text verbatim and only chooses `""` or `" "` at segment borders when continuity evidence supports it. It never changes default `join_transcript` or committed events, never rewrites digits or character width, and marks missing timestamps honestly as `locatable=False` without fabricating times or confidence.
+
+All names are lazily exported from `local_voice_runtime` (backed by `local_voice_runtime.display`, standard library only):
+
+| Name | What it does |
+| --- | --- |
+| `format_transcript_display(segments, *, locale="preserve", max_continuous_gap_ms=160)` | Accepts strings, `DisplaySegment`, `Commit`, or wire mappings and returns a `TranscriptDisplay` with `raw_text`, `display_text`, `spans` (`DisplaySpan`), `ambiguities` (`DisplayAmbiguity`), and `timestamp_status` (`complete`, `partial`, `missing`) |
+| `map_raw_to_display(display, start, end)` / `map_display_to_raw(display, start, end)` | Bidirectional offset mapping returning `DisplayMapping` (`raw`, `display`, `source_indexes`, `source_segment_ids`). Native Python code-point coordinates |
+| `to_code_point_offset(text, utf16_offset)` / `to_utf16_offset(text, code_point_offset)` | Convert between UTF-16 code-unit offsets (browser/TypeScript) and Python code-point offsets |
+| `TranscriptDisplaySession(recording_id=None, *, locale="preserve", max_continuous_gap_ms=160, max_segments=4096, collect_text=True, start_index=0)` | Streaming projector separating immutable committed chunks (`SettledDisplay`, `TranscriptDisplayState`) from open partials. `push(raw)` returns `TranscriptDisplayPushResult`; `cancel(discard_committed=False)` and `revoke(discard_committed=False)` end the session |
+
+Data types: `DisplayRange`, `DisplayTimeRange`, `DisplaySegment`, `DisplaySpan`, `DisplayAmbiguity`, `TranscriptDisplay`, `DisplayMapping`, `SettledDisplay`, `TranscriptDisplayState`, `TranscriptDisplayPushResult`. In `LiveSession` output, `forced=True` proves mid-utterance continuity while `forced=False` or a `silence`/`gap` commit marks a boundary.
+
 ### Command `local-voice-live`
 
 ```text
@@ -381,6 +396,7 @@ ES modules without dependencies. It works without Python, and it does not recogn
 | Events of `local-voice-live` or another producer with sample positions | [`createLongAudioSession`](#indexed-long-sessions) |
 | Provisional and final text of a provider, tagged by recording | [`createVoiceSession`, `createRecordingRouter`](#recording-isolated-sessions) |
 | Raw audio in a browser or in Electron | [`createPcmNormalizer`](#convert-captured-audio) |
+| Optional display formatting and bidirectional span mapping | [`formatTranscriptDisplay`, `createTranscriptDisplaySession`](#optional-display-layer) |
 
 ### Indexed long sessions
 
@@ -526,3 +542,43 @@ console.log(languages.en?.status, languages.zh?.status) // available unavailable
 ```
 
 Without a provider it describes PocketSphinx, which is `DEFAULT_POCKETSPHINX_CAPABILITIES`: English only. `DEFAULT_CAPABILITY_LANGUAGES` is the list that it checks. Types: `VoiceProviderDescriptor`, `VoiceProviderCapabilities`, `VoiceCapabilityDetail`, `VoiceCapabilityStatus`.
+
+### Optional display layer
+
+Import from `@phil8-li/open-local-voice-runtime/display`. Zero runtime dependencies, isolated from the core entry so `dist/index.js` stays unchanged.
+
+```ts
+import {
+  createTranscriptDisplaySession,
+  formatTranscriptDisplay,
+  mapDisplayToRaw,
+  mapRawToDisplay,
+} from "@phil8-li/open-local-voice-runtime/display"
+
+const view = formatTranscriptDisplay(
+  [
+    { text: "3", startSample: 0, endSample: 1600, forced: true },
+    { text: ".", startSample: 1600, endSample: 2400, forced: true },
+    { text: "14", startSample: 2400, endSample: 4000 },
+  ],
+  { locale: "preserve" },
+)
+console.log(view.displayText) // 3.14
+console.log(mapRawToDisplay(view, 0, 4).display) // { start: 0, end: 4 }
+console.log(mapDisplayToRaw(view, 0, 4).raw) // { start: 0, end: 4 }
+
+const live = createTranscriptDisplaySession({ recordingId: "r1", collectText: false })
+live.push({ type: "transcript", recordingId: "r1", segmentIndex: 0, revision: 0, text: "A", isFinal: true, forced: true })
+live.push({ type: "transcript", recordingId: "r1", segmentIndex: 1, revision: 0, text: "-007", isFinal: true })
+```
+
+| Name | What it does |
+| --- | --- |
+| `formatTranscriptDisplay(segments, options?)` | Formats strings or `DisplaySegment`s (`LongAudioSegment`, `VoiceConfirmedSegment`, and `VoiceTranscriptEvent` fit directly) into a `TranscriptDisplay` (`rawText`, `displayText`, `spans`, `ambiguities`, `timestampStatus`). Only adjusts `""` vs `" "` at segment borders; never alters characters or digits |
+| `mapRawToDisplay(display, start, end)` / `mapDisplayToRaw(display, start, end)` | Bidirectional UTF-16 offset mapping returning `DisplayMapping` (`raw`, `display`, `sourceIndexes`, `sourceSegmentIds`) |
+| `toCodePointOffset(text, utf16Offset)` / `toUtf16Offset(text, codePointOffset)` | Convert UTF-16 code units to/from Unicode code points for cross-runtime parity with Python |
+| `createTranscriptDisplaySession(options?)` | Streaming `TranscriptDisplaySession` (`push`, `state`, `cancel`, `revoke`) separating immutable settled commits (`SettledDisplay`) from provisional partials, enforcing recording isolation, revision monotonicity, zero duplicate commits, and bounded memory with `segmentIndex` + `collectText: false` |
+
+Options and types: `DisplayContinuity` (`"continuous" | "boundary" | "unknown"`), `DisplayLocale` (`"preserve" | "zh" | "en"`), `DisplayRange`, `DisplayTimeRange`, `DisplaySegment`, `TranscriptDisplayOptions`, `DisplaySpan`, `DisplayAmbiguityKind` (`"decimal-vs-sentence-period" | "id-vs-subtraction" | "leading-zero-id-or-date" | "time-gap-boundary" | "missing-continuity" | "numeric-adjacency" | "fullwidth-numeric-punctuation"`), `DisplayAmbiguity`, `TranscriptDisplay`, `DisplayMapping`, `TranscriptDisplaySessionOptions`, `SettledDisplay`, `TranscriptDisplayPushResult`, `TranscriptDisplayState`, `TranscriptDisplaySession`.
+
+See [limitations](LIMITATIONS.md#optional-display-layer) for explicit boundaries and [migration](MIGRATION.md#optional-display-layer-display) for rollback instructions.

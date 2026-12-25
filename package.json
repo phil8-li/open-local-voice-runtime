@@ -15,6 +15,11 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./display": {
+      "types": "./dist/display.d.ts",
+      "import": "./dist/display.js",
+      "default": "./dist/display.js"
+    },
     "./pcm": {
       "types": "./dist/pcm.d.ts",
       "import": "./dist/pcm.js",
@@ -23,7 +28,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs test_pcm.mjs test_hardening.mjs test_package.mjs",
+    "test": "npm run build && node --test test.mjs test_pcm.mjs test_hardening.mjs test_package.mjs test_display_baseline.mjs test_display.mjs",
     "test:smoke": "npm run build && node examples/long.mjs && node examples/live_view.mjs --demo && python3 examples/live.py --demo",
     "test:regression": "npm run typecheck && npm test && python3 -m unittest",
     "test:integration": "npm run build && node --test test_package.mjs && python3 -m unittest test_integration test_files test_journal test_examples",
