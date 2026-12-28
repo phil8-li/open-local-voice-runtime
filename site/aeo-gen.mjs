@@ -501,8 +501,8 @@ function generateCompareHtml() {
     <title>${escHtml(title)}</title>
     <meta name="description" content="${escHtml(desc)}">
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
-    <meta name="color-scheme" content="dark light">
-    <meta name="theme-color" content="#0c0a09">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#ffffff">
     <link rel="canonical" href="${escHtml(E.compareUrl)}">
     <link rel="icon" href="../favicon.ico" sizes="any">
     <link rel="icon" type="image/svg+xml" href="../favicon.svg">
@@ -522,232 +522,57 @@ function generateCompareHtml() {
     <meta name="twitter:description" content="${escHtml(desc)}">
     <meta name="twitter:image" content="${escHtml(E.ogImage)}">
     <meta name="twitter:image:alt" content="${escHtml(E.ogImageAlt)}">
-    <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <script>
-      (function () {
-        var root = document.documentElement;
-        root.classList.add("js-ready");
-        try {
-          if (localStorage.getItem("olvr-theme") === "light") {
-            root.setAttribute("data-theme", "light");
-            var m = document.querySelector('meta[name="theme-color"]');
-            if (m) m.setAttribute("content", "#faf9f7");
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <link rel="preload" href="../fonts/InstrumentSans-wdth-wght-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="../fonts/FragmentMono-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="../styles.css">
-    <style>
-      .cmp-header {
-        padding: 28px 0 18px;
-        border-bottom: 1px solid var(--line);
-      }
-      .cmp-header-inner {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-      }
-      .cmp-back {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        color: var(--text);
-        font-family: var(--display);
-        font-weight: 600;
-        text-decoration: none;
-      }
-      .cmp-hero {
-        padding: clamp(44px, 6vw, 76px) 0 36px;
-      }
-      .cmp-hero h1 {
-        font-size: clamp(1.9rem, 4.2vw, 3.2rem);
-        margin-bottom: 14px;
-      }
-      .cmp-hero p {
-        max-width: 68ch;
-        color: var(--text-2);
-      }
-      .cmp-table-wrap {
-        overflow-x: auto;
-        border: 1px solid var(--line);
-        border-radius: var(--radius-frame);
-        background: var(--surface);
-      }
-      .cmp-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 0.9rem;
-        text-align: left;
-      }
-      .cmp-table th,
-      .cmp-table td {
-        padding: 13px 16px;
-        border-bottom: 1px solid var(--line);
-        vertical-align: top;
-      }
-      .cmp-table th {
-        background: var(--surface-2);
-        color: var(--text);
-        font-family: var(--display);
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      .cmp-table td:first-child {
-        color: var(--text);
-        font-weight: 600;
-      }
-      .cmp-table td:nth-child(2) {
-        color: var(--text);
-        background: var(--accent-glow);
-      }
-      .cmp-table td {
-        color: var(--text-2);
-      }
-      .cmp-table tr:last-child td {
-        border-bottom: 0;
-      }
-      .cmp-split {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 18px;
-      }
-      .cmp-box {
-        padding: 24px;
-        border: 1px solid var(--line);
-        border-radius: var(--radius-frame);
-        background: var(--surface);
-      }
-      .cmp-box ul {
-        display: grid;
-        gap: 10px;
-        margin-top: 14px;
-        padding-left: 18px;
-        list-style: disc;
-        color: var(--text-2);
-        font-size: 0.9375rem;
-      }
-      .faq-list {
-        display: grid;
-        gap: 14px;
-      }
-      .faq-item {
-        padding: 20px 22px;
-        border: 1px solid var(--line);
-        border-radius: var(--radius-shot);
-        background: var(--surface);
-      }
-      .faq-item h3 {
-        font-size: 1.05rem;
-        margin-bottom: 8px;
-      }
-      .faq-item p {
-        color: var(--text-2);
-        font-size: 0.9375rem;
-        line-height: 1.58;
-        overflow-wrap: anywhere;
-      }
-      .cmp-foot {
-        padding: 32px 0 48px;
-        border-top: 1px solid var(--line);
-        color: var(--text-2);
-        font-size: 0.875rem;
-      }
-      .cmp-foot-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 16px;
-        margin-top: 10px;
-      }
-      @media (max-width: 820px) {
-        .cmp-split {
-          grid-template-columns: 1fr;
-        }
-      }
-    </style>
     <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>
   </head>
-  <body>
+  <body id="top">
     <a class="skip-link" href="#main">Skip to content</a>
-
-    <header class="cmp-header">
-      <div class="wrap cmp-header-inner">
-        <a class="cmp-back" href="../">&larr; Open Local Voice Runtime</a>
-        <div class="action-group">
-          <a class="btn btn-secondary btn-sm" href="../setup.md">setup.md</a>
-          <a class="btn btn-secondary btn-sm" href="./index.md">Markdown</a>
-          <a class="btn btn-primary btn-sm" href="../#demo">Try live lab</a>
-        </div>
-      </div>
+    <header class="nav" data-nav data-on="paper">
+      <a class="nav-name" href="../">${escHtml(E.name)}</a>
+      <nav class="nav-links" aria-label="Page">
+        <a href="../#demo" data-wide>Demo</a>
+        <a href="../#start">How to use it</a>
+        <a href="${escHtml(E.codeRepository)}">GitHub</a>
+      </nav>
     </header>
-
     <main id="main" tabindex="-1">
-      <section class="cmp-hero">
-        <div class="wrap">
-          <h1>Compare ${escHtml(E.name)} with local and cloud runtimes</h1>
-          <p>${escHtml(cmp.summary)}</p>
+      <article class="wrap doc">
+        <h1 class="poster-title">Compare ${escHtml(E.name)} with local and cloud runtimes</h1>
+        <p>${escHtml(cmp.summary)}</p>
+        <div class="table" role="region" aria-label="Comparison" tabindex="0">
+          <table>
+            <thead><tr>${cmp.columns.map(col => `<th scope="col">${escHtml(col)}</th>`).join("")}</tr></thead>
+            <tbody>
+              ${cmp.rows.map(([feature, ...cells]) => `<tr><th scope="row">${escHtml(feature)}</th>${cells.map(cell => `<td>${escHtml(cell)}</td>`).join("")}</tr>`).join("\n              ")}
+            </tbody>
+          </table>
         </div>
-      </section>
-
-      <section class="section" style="padding-block: 0 56px;">
-        <div class="wrap">
-          <div class="cmp-table-wrap">
-            <table class="cmp-table">
-              <thead>
-                <tr>
-                  ${cmp.columns.map((col) => `<th scope="col">${escHtml(col)}</th>`).join("")}
-                </tr>
-              </thead>
-              <tbody>
-                ${cmp.rows.map((row) => `<tr>${row.map((cell) => `<td>${escHtml(cell)}</td>`).join("")}</tr>`).join("\n                ")}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" style="padding-block: 0 56px;">
-        <div class="wrap">
-          <div class="cmp-split">
-            <article class="cmp-box">
-              <h2>When Open Local Voice Runtime fits</h2>
-              <ul>
-                ${cmp.whenFits.map((item) => `<li>${escHtml(item)}</li>`).join("\n                ")}
-              </ul>
-            </article>
-            <article class="cmp-box">
-              <h2>When another tool fits better</h2>
-              <ul>
-                ${cmp.whenAnotherFits.map((item) => `<li>${escHtml(item)}</li>`).join("\n                ")}
-              </ul>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" style="padding-block: 0 72px;" aria-labelledby="faq-heading">
-        <div class="wrap">
-          <div class="section-head" style="text-align: left; margin-bottom: 24px;">
-            <h2 id="faq-heading">Frequently asked questions</h2>
-          </div>
-          <div class="faq-list">
-            ${cmp.faq.map((item) => `<article class="faq-item"><h3>${escHtml(item.question)}</h3><p>${escHtml(item.answer)}</p></article>`).join("\n            ")}
-          </div>
-        </div>
-      </section>
+        <h2>When Open Local Voice Runtime fits</h2>
+        <ul>${cmp.whenFits.map(item => `<li>${escHtml(item)}</li>`).join("\n          ")}</ul>
+        <h2>When another tool fits better</h2>
+        <ul>${cmp.whenAnotherFits.map(item => `<li>${escHtml(item)}</li>`).join("\n          ")}</ul>
+        <h2 id="faq">Frequently asked questions</h2>
+        ${cmp.faq.map(item => `<article class="faq-item"><h3>${escHtml(item.question)}</h3><p>${escHtml(item.answer)}</p></article>`).join("\n        ")}
+      </article>
     </main>
-
-    <footer class="cmp-foot">
-      <div class="wrap">
-        <p>${escHtml(E.name)} v${escHtml(E.softwareVersion)} (MIT License) by <a href="${escHtml(E.owner.url)}">${escHtml(E.owner.name)} (${escHtml(E.owner.alternateName)})</a>.</p>
-        <div class="cmp-foot-links">
-          <a href="../">Home</a>
-          <a href="../index.md">index.md</a>
-          <a href="../setup.md">setup.md</a>
-          <a href="../llms.txt">llms.txt</a>
-          <a href="${escHtml(E.codeRepository)}" target="_blank" rel="noopener">GitHub</a>
+    <footer class="footer stage-section" data-compact>
+      <div class="utility">
+        <nav aria-label="Project"><ul>
+          <li><a href="../">${escHtml(E.name)}</a></li>
+          <li><a href="${escHtml(E.codeRepository)}">GitHub</a></li>
+          <li><a href="../setup.md">Setup guide</a></li>
+          <li><a href="./index.md">Markdown page</a></li>
+          <li><a href="../llms.txt">llms.txt</a></li>
+          <li><a href="${escHtml(E.issuesUrl)}">Issues</a></li>
+        </ul></nav>
+        <div class="utility-end">
+          <details class="notices">
+            <summary>Licenses and notices</summary>
+            <p><a href="${escHtml(E.codeRepository)}/blob/main/LICENSE">MIT License</a>. <a href="../fonts/OFL-InstrumentSans.txt">Instrument Sans</a> and <a href="../fonts/OFL-FragmentMono.txt">Fragment Mono</a> are licensed under the SIL Open Font License 1.1.</p>
+          </details>
+          <a href="#top">Back to top ↑</a>
         </div>
       </div>
     </footer>
@@ -820,7 +645,31 @@ function generateSitemapXml() {
 
 const indexHtmlPath = path.join(SITE_DIR, "index.html");
 const currentIndexHtml = fs.readFileSync(indexHtmlPath, "utf8");
-const nextIndexHtml = injectFacts(injectJsonLd(currentIndexHtml, buildHomeJsonLd()));
+// One fixed 16 kHz mono fixture. Reproduce with:
+// ffmpeg -f lavfi -i 'flite=voice=slt:text=Go forward ten meters.' -ac 1 -ar 16000 -f s16le -
+// Trim to the first and last |sample| >= 500 inclusive. For each i, take rounded
+// RMS over [floor(i*N/96), floor((i+1)*N/96)). Store only that envelope, not audio.
+const speech = [
+  648, 1527, 4910, 6939, 7996, 7497, 7347, 7804, 8123, 8148, 8752, 9493,
+  8639, 3392, 209, 181, 180, 242, 2903, 6011, 5981, 6933, 6863, 6718,
+  7033, 6942, 6949, 7399, 7165, 8365, 8001, 6694, 7186, 7476, 7407, 7537,
+  7435, 7892, 8057, 5774, 2824, 781, 59, 450, 496, 974, 3720, 6551,
+  7534, 8111, 8848, 8970, 10734, 11553, 9909, 9800, 8460, 8154, 9453, 9441,
+  9297, 10102, 9298, 8339, 6435, 4557, 3660, 3856, 4083, 4863, 6159, 6139,
+  5951, 6349, 6183, 6715, 5824, 6154, 5768, 6105, 6970, 7416, 7304, 6463,
+  5717, 5160, 1199, 1171, 1246, 1252, 1143, 1094, 1196, 1075, 1007, 496,
+];
+const peak = Math.max(...speech);
+function bars(samples, start = 0) {
+  return samples.map((rms, i) => `<i style="--i:${i + start};--h:${Math.round(rms / peak * 100)}"></i>`).join("");
+}
+function injectWaves(html) {
+  const ring = `<span class="cancelled">${bars(speech.slice(0, 32))}</span><span class="active">${bars(speech.slice(32), 32)}</span>`;
+  const horizon = `<span class="cancelled">${bars(speech.slice(3, 8))}</span><span class="active">${bars(speech)}</span>`;
+  return html.replace(/<!-- RING:START -->.*?<!-- RING:END -->/, `<!-- RING:START -->${ring}<!-- RING:END -->`)
+    .replace(/<!-- HORIZON:START -->.*?<!-- HORIZON:END -->/, `<!-- HORIZON:START -->${horizon}<!-- HORIZON:END -->`);
+}
+const nextIndexHtml = injectWaves(injectFacts(injectJsonLd(currentIndexHtml, buildHomeJsonLd())));
 
 const outputs = new Map([
   [indexHtmlPath, nextIndexHtml],

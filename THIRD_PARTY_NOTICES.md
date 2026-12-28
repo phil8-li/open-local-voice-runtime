@@ -26,7 +26,7 @@ PyAV packages can contain FFmpeg libraries under the LGPL. Read their notices be
 
 | Asset | License |
 | --- | --- |
-| Inter | SIL Open Font License 1.1, [text](site/fonts/LICENSE-Inter.txt) |
-| Instrument Sans | SIL Open Font License 1.1, [text](site/fonts/LICENSE-OFL.txt) |
+| Fragment Mono | SIL Open Font License 1.1, [text](site/fonts/OFL-FragmentMono.txt) |
+| Instrument Sans | SIL Open Font License 1.1, [text](site/fonts/OFL-InstrumentSans.txt) |
 
 The npm package contains no third-party code. Development uses TypeScript (Apache-2.0).
