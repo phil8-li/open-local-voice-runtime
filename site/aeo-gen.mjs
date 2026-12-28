@@ -539,7 +539,7 @@ function generateCompareHtml() {
     </header>
     <main id="main" tabindex="-1">
       <article class="wrap doc">
-        <h1 class="poster-title">Compare ${escHtml(E.name)} with local and cloud runtimes</h1>
+        <h1 class="section-title">Compare ${escHtml(E.name)} with local and cloud runtimes</h1>
         <p>${escHtml(cmp.summary)}</p>
         <div class="table" role="region" aria-label="Comparison" tabindex="0">
           <table>
