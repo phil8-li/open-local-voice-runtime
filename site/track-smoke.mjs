@@ -170,7 +170,7 @@ try {
     await page.locator(`a[href="${REPO_URL}/blob/main/CONTRIBUTING.md"]`).first().click();
     await page.locator('a[href="./compare/"]').first().click();
     await page.locator('a[href="./setup.md"]').first().click();
-    await page.locator('[data-copy][aria-label="Copy Python install and CLI commands"]').click();
+    await page.locator('[data-copy][aria-label="Copy Python install command"]').click();
     await page.locator('[data-copy][aria-label="Copy npm install command"]').click();
 
     await page.evaluate((repo) => {
@@ -191,14 +191,14 @@ try {
     }, REPO_URL);
 
     // Tab traversal & non-control click must NOT trigger demo:interaction
-    await page.locator("#hc-btn-stream").focus();
+    await page.locator("#demo [data-value=late]").focus();
     await page.keyboard.press("Tab");
-    await page.locator("#hero-console .hc-title").click();
+    await page.locator("#sample-event").click();
     const beforeDemo = await page.evaluate(() => window.__gcEvents.filter((e) => e.path === "demo:interaction").length);
     assert.equal(beforeDemo, 0);
 
-    await page.locator("#hc-btn-stream").click();
-    await page.locator("#hc-btn-stream").click();
+    await page.locator("#demo [data-value=late]").click();
+    await page.locator("#demo [data-value=late]").click();
 
     await page.evaluate(() => {
       const h = document.documentElement.scrollHeight;

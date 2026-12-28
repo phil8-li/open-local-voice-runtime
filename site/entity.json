@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-25",
+  "updatedDate": "2026-12-28",
   "name": "Open Local Voice Runtime",
   "packageName": "@phil8-li/open-local-voice-runtime",
   "pythonPackage": "open-local-voice-runtime",
@@ -10,7 +10,7 @@
   "url": "https://phil8-li.github.io/open-local-voice-runtime/",
   "compareUrl": "https://phil8-li.github.io/open-local-voice-runtime/compare/",
   "ogImage": "https://phil8-li.github.io/open-local-voice-runtime/og.jpg",
-  "ogImageAlt": "Open Local Voice Runtime landing page showing the live recording-isolation console dropping a late final from a cancelled recording.",
+  "ogImageAlt": "Open Local Voice Runtime: red bars stop at a gap in a white sound ring around the words Go forward ten meters.",
   "title": "Open Local Voice Runtime — Offline WAV/PCM decoder & isolated voice sessions",
   "description": "Open Local Voice Runtime by Phil Li (Haoyang Li): live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).",
   "githubDescription": "Offline Python WAV/PCM speech-to-text decoder with PocketSphinx and zero-dependency TypeScript recording-isolated voice sessions, bounded FIFO queues, and WER/CER evaluation (MIT).",

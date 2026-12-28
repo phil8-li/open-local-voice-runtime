@@ -43,7 +43,7 @@ cd open-local-voice-runtime && pip install '.[whisper]'
 
 ## Verified key facts
 
-- Version & maturity: `v0.2.1` (active 0.x release; page updated 2026-12-25; see docs/COMPATIBILITY.md for tested runtimes)
+- Version & maturity: `v0.2.1` (active 0.x release; page updated 2026-12-28; see docs/COMPATIBILITY.md for tested runtimes)
 - License: MIT (PocketSphinx `>=5.0.4,<6` is a separate Python dependency; other engines are optional extras)
 - Author: [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
 - Tests: 491 passing (417 Python + 74 Node 24 TypeScript)

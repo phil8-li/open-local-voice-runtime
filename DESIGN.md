@@ -3,86 +3,67 @@ name: Open Local Voice Runtime Landing Page
 version: "0.2.1"
 tokens:
   colors:
-    bg: "#0c0a09"
-    surface: "#171412"
-    surface-2: "#221e1b"
-    text: "#fafaf9"
-    text-2: "#a8a29e"
-    text-3: "#9c9590"
-    accent: "#f43f5e"
-    accent-text: "#fb7185"
-    accent-fill: "#f43f5e"
-    accent-on: "#2a060e"
-    accent-glow: "rgb(244 63 94 / 0.22)"
-    ok: "#34d399"
-    ok-bg: "rgb(16 185 129 / 0.14)"
-    warn: "#fbbf24"
-    warn-bg: "rgb(245 158 11 / 0.14)"
-    danger: "#fda4af"
-    danger-bg: "rgb(244 63 94 / 0.14)"
-    line: "rgb(250 250 249 / 0.1)"
-    line-strong: "rgb(250 250 249 / 0.18)"
-    pill: "#2c1117"
-    pill-hover: "#3d1620"
-    btn-ink: "#0c0a09"
-    btn-fill-hover: "#ffffff"
-    nav-frost: "rgb(12 10 9 / 0.8)"
-    tweak-frost: "rgb(23 20 18 / 0.88)"
-    track-bg: "rgb(250 250 249 / 0.1)"
-    track-tick: "rgb(250 250 249 / 0.34)"
-    handle-bg: "#fafaf9"
-    scrim-0: "rgb(12 10 9 / 0)"
-    scrim-1: "rgb(12 10 9 / 0.62)"
-    scrim-2: "rgb(12 10 9 / 0.88)"
-    scrim-3: "rgb(12 10 9 / 0.96)"
-    swatch-rose: "#f43f5e"
-    swatch-amber: "#f59e0b"
-    swatch-emerald: "#10b981"
-    swatch-cobalt: "#60a5fa"
+    light: "#ff3b3b"
+    light-2: "#ff3b3b"
+    light-at: "50% 60%"
+    light-2-at: "50% 60%"
+    paper: "#ffffff"
+    paper-raised: "#f5f5f5"
+    ink: "#0e1a20"
+    ink-2: "rgba(14, 26, 32, 0.72)"
+    ink-3: "rgba(14, 26, 32, 0.62)"
+    rule: "rgba(12, 16, 20, 0.08)"
+    rule-strong: "rgba(14, 26, 32, 0.14)"
+    stage: "#050505"
+    stage-section: "#080808"
+    stage-raised: "#121212"
+    on-stage: "#fafafa"
+    on-stage-2: "rgba(255, 255, 255, 0.82)"
+    on-stage-3: "rgba(255, 255, 255, 0.6)"
+    stage-rule: "rgba(255, 255, 255, 0.1)"
+    stage-rule-strong: "rgba(255, 255, 255, 0.2)"
+    focus: "#1d4ed8"
+    focus-on-stage: "#fafafa"
   typography:
-    font: "\"Inter\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif"
-    display: "\"Instrument Sans\", var(--font)"
-    mono: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace"
+    font-sans: "\"Instrument Sans\", ui-sans-serif, system-ui, sans-serif"
+    font-mono: "\"Fragment Mono\", ui-monospace, monospace"
+    text-poster: "clamp(2.75rem, 5.5vw, 4.5rem)"
+    text-section: "clamp(2rem, 4.5vw, 3.75rem)"
+    text-value: "clamp(1.0625rem, 1.5vw, 1.375rem)"
+    text-lead: "1.125rem"
+    text-body: "1rem"
+    text-meta: "0.875rem"
   spacing:
-    wrap: "1120px"
-    wrap-wide: "1240px"
-    gutter: "clamp(16px, 4vw, 40px)"
-    section: "clamp(72px, 9vw, 128px)"
-    head-gap: "clamp(28px, 3.6vw, 44px)"
-    tabs-gap: "clamp(18px, 2vw, 26px)"
-    frame-inset: "6px"
+    wrap: "1184px"
+    gutter: "clamp(20px, 5vw, 64px)"
+    section: "clamp(72px, 10vw, 152px)"
+    nav-h: "56px"
   rounded:
     radius-control: "10px"
-    radius-shot: "14px"
-    radius-frame: "20px"
-    radius-tab-rail: "12px"
-    radius-tab: "9px"
-    radius-track: "8px"
-    radius-thumb: "4px"
+    radius-code: "12px"
+    radius-frame: "clamp(16px, 3vw, 32px)"
+    radius-frame-super: "clamp(40px, 9vw, 128px)"
   motion:
-    frost: "blur(18px) saturate(1.6)"
-    ease-out: "cubic-bezier(0.23, 1, 0.32, 1)"
-    ease-in-out: "cubic-bezier(0.77, 0, 0.175, 1)"
-    ease-hover: "cubic-bezier(0.4, 0, 0.2, 1)"
+    ease-out: "cubic-bezier(0.16, 1, 0.3, 1)"
+    ease-in-out: "cubic-bezier(0.65, 0, 0.35, 1)"
+  texture:
+    grain-paper: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.7' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .12 0 0 0 -.0495'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url%28%23n%29'/%3E%3C/svg%3E\")"
+    grain-stage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.7' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .17 0 0 0 -.0765'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url%28%23n%29'/%3E%3C/svg%3E\")"
 ---
 
-# Design System — Open Local Voice Runtime Site
+# Open Local Voice Runtime
 
-Acoustic studio charcoal (`#0c0a09` canvas, `#171412` surfaces, studio rose `#f43f5e` / `#fb7185` accent, paired with a pre-paint warm studio light theme `#faf9f7` / `#be123c`), self-hosted Instrument Sans display headings, and Inter prose frame Open Local Voice Runtime like a calibrated field-recorder console, powered directly by the real compiled `./dist/index.js` ESM module.
+The opening frame places a draft inside a ring of sound on obsidian. Red marks the cancelled take on the left; white marks the live one. The break between them faces the reader. A late event travels to that break, but cannot rewrite the sentence. On phones the ring opens into a shallow arc below the sentence. The last frame unrolls the same sound into a single white track. The red fragment ends outside the reading margin.
 
-## Architecture
+## Source and behavior
 
-- `site/styles.css` is the single token owner for both Dark (`:root`), Light (`:root[data-theme="light"]`), and the four accent swatch overrides (`rose`, `amber`, `emerald`, `cobalt`). `site/check.mjs` verifies 1:1 parity between `:root` and the YAML frontmatter above.
-- `site/app.js` imports the real runtime (`parseVoiceStreamEvent`, `createVoiceStreamTranscriptReducer`, `createVoiceSession`, `createRecordingRouter`) directly from `./dist/index.js` with zero build step and zero runtime npm dependencies.
-- `site/family-shader.js` and `site/shader.js` render two original pure-MIT GLSL ES 1.00 acoustic shaders in the hero (`defer: false`) and footer (`defer: true`) bands only, leaving middle interactive bands clean and readable.
-- `site/stage.mjs` stages a clean allowlisted directory (`site/` publishable files + `dist/` + `.nojekyll`) without touching `package.json#files` or `pyproject.toml`.
+- The two waveforms share 96 RMS measurements from a fixed 16 kHz synthetic reading of “Go forward ten meters.” Only the envelope ships. The recipe and samples live in `site/aeo-gen.mjs`, which writes both shapes into static HTML.
+- Sample events go through `createRecordingRouter` from the published `./dist/index.js`. The word error example repeats the English substitution fixture from `test_bench_wer_cer.py`. No microphone, audio playback, model or transcript upload is involved.
+- `site/family-motion.js` handles the cover, tilt, index, copy buttons and keyboard focus. Reduced motion leaves the scene still. With scripts off or the runtime missing, the draft, sample result, examples and links are already on the page.
 
-## Do's and Don'ts
+## Layout
 
-- **Single token owner.** Rule: keep all raw hex color literals inside `/* --- TOKENS:START --- */` and `/* --- TOKENS:END --- */` in `site/styles.css`, and mirror `:root` 1:1 in `DESIGN.md`. Why: prevents token drift and guarantees WCAG AA contrast across Dark, Light, and all four accent swatches. Scope: `site/styles.css`, `DESIGN.md`. Escape: `site/favicon.svg` and pre-paint theme-color meta updates.
-- **Safe viewport units.** Rule: use `100%` for full width and `100svh` for hero and footer heights; never use `100vw` or bare `vh`. Why: prevents horizontal scrollbar overflow and mobile URL-bar jump. Scope: `site/styles.css`. Escape: `100dvh` for fixed modals if added later.
-- **Shaders in Hero and Footer only.** Rule: mount WebGL1 contexts only in `#hero-shader` and `#footer-shader` (`glPeak <= 4`), lint GLSL with `glsl-lint.mjs`, and pair every shader host with a 9-stop smoothstep CSS `mask-image` and a CSS gradient fallback. Why: keeps middle lab panels legible and guarantees no-WebGL / JS-off visual parity. Scope: `site/shader.js`, `site/family-shader.js`, `site/styles.css`. Escape: none.
-- **Real runtime, fail-open UI.** Rule: power the hero monitor, `#demo` session/isolation simulator, and footer specimen from `./dist/index.js`; display an inline Retry banner and `<noscript>` fallback if module loading fails. Why: visitors inspect the exact shipped library behavior rather than mocked demos. Scope: `site/app.js`, `site/index.html`. Escape: the WAV header validator and WER/CER diff lab mirror `local_voice.py` and `bench_wer_cer.py` in pure browser JavaScript because Python cannot execute natively in static GitHub Pages.
-- **Fail-open reveals and reduced motion.** Rule: scope scroll-reveal hiding inside `@media (prefers-reduced-motion: no-preference)` and `html.js-ready` with a 2500 ms fail-open timeout, and render `0` running animations under `prefers-reduced-motion: reduce`. Why: keeps content readable if scripts stall and respects vestibular preferences. Scope: `site/styles.css`, `site/app.js`. Escape: none.
-- **Geometric text rendering for Inter.** Rule: apply `body { text-rendering: geometricPrecision }` and `button, input, select, textarea { text-rendering: inherit }`. Why: prevents Linux Chromium from snapping Inter Variable glyph advances to whole pixels. Scope: `site/styles.css`. Escape: none.
-- **Subpath-safe relative paths.** Rule: use `./` and `../` for all local links, scripts, fonts, and `./dist/index.js` imports. Why: GitHub Pages serves this repository at `/open-local-voice-runtime/`. Scope: `site/**/*.html`, `site/**/*.js`, `site/**/*.css`. Escape: canonical, Open Graph, and sitemap absolute `https://phil8-li.github.io/open-local-voice-runtime/...` URLs.
+- The middle is white paper with an ink accent. A single dark frame holds all four examples so the event, draft and decision stay in the same places. Instructions, limits and project facts sit on paper, separated by hairlines. The comparison page uses the same text layout.
+- Use Instrument Sans for titles and prose, Fragment Mono for data and code. Self-host both fonts. Keep colors inside the first `:root` block in `site/styles.css`; `site/check.mjs` checks that every token matches the frontmatter above.
+- Size scenes against both container axes. Keep the sentence facing the reader. Do not move a caret or play a looping animation.
+- Use relative links and assets. `site/stage.mjs` publishes the allowlisted site files and the compiled runtime under `/open-local-voice-runtime/` without changing the package.
