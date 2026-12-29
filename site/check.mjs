@@ -204,10 +204,14 @@ pass("css-units", "no 100vw, bare vh, or transition: all");
 // 4. The static page must include both scenes, without a shader dependency.
 {
   const home = read("site/index.html");
-  for (const attr of ["data-hero", "data-paper", 'id="footer-stage"']) {
+  for (const attr of ["data-hero", "data-hero-scene", "data-paper", "data-beat", 'id="footer-stage"']) {
     const matches = home.split(/\s+|>/).filter((token) => token === attr);
     if (matches.length !== 1) fail("scene", `expected exactly one ${attr}`);
   }
+  const factsBlock = home.match(/<ul\b[^>]*\bid="facts"[^>]*>([\s\S]*?)<\/ul>/i)?.[1] || "";
+  const factItems = [...factsBlock.matchAll(/<li\b/gi)].length;
+  if (factItems !== 4) fail("facts", `expected exactly 4 items in #facts, got ${factItems}`);
+  else pass("facts", "4 items in #facts");
   if (fs.readdirSync(SITE).some((file) => /shader\.js$/.test(file)) || /shader\.js/.test(home + read("site/app.js"))) {
     fail("scene", "remove obsolete shader assets and references");
   } else pass("scene", "static hero, paper and footer, no shaders");

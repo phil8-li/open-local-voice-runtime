@@ -1,11 +1,15 @@
 import { initFamily, announce } from "./family-motion.js";
 
 initFamily();
-const track = () => import("./track.js").then(m => m.initTracking()).catch(() => {});
+for (const button of document.querySelectorAll(".beat-nav button:disabled")) button.disabled = false;
+const footerRun = document.getElementById("footer-run");
+if (footerRun) footerRun.disabled = false;
+
+const track = () => import("./track.js").then((m) => m.initTracking()).catch(() => {});
 if (document.readyState === "complete") track();
 else addEventListener("load", track, { once: true });
 
-const byId = id => document.getElementById(id);
+const byId = (id) => document.getElementById(id);
 const sentence = "Go forward ten meters.";
 const sample = (recordingId, text, isFinal = true) => ({
   type: "transcript", recordingId, segmentId: "1", revision: isFinal ? 1 : 0, text, isFinal,
@@ -31,20 +35,52 @@ function session(createRecordingRouter, initial) {
 
 function setupHero(createRecordingRouter) {
   const take = session(createRecordingRouter, newFinal);
-  byId("draft").textContent = take.draft;
+  const stage = byId("hero-stage");
+  const draftEl = byId("draft");
+  const statusEl = byId("hero-status");
   const run = byId("hero-run");
+  const pulse = stage?.querySelector(".cut-pulse");
+  const blade = stage?.querySelector(".cut-blade");
+
+  draftEl.textContent = take.draft;
   run.disabled = false;
   run.addEventListener("click", () => {
     const { result, draft } = take.send(oldFinal);
-    byId("draft").textContent = draft;
-    byId("hero-status").textContent = result.status === "ignored" && draft === take.draft
-      ? `Ignored. Draft B unchanged (${result.reason})` : result.status;
+    draftEl.textContent = draft;
+    const held = result.status === "ignored" && draft === take.draft;
+    statusEl.replaceChildren();
+    if (held) {
+      const code = document.createElement("strong");
+      code.className = "status-reason";
+      code.textContent = result.reason;
+      const note = document.createElement("span");
+      note.textContent = "Ignored. Draft B unchanged.";
+      statusEl.append(code, " ", note);
+    } else {
+      statusEl.textContent = result.status;
+    }
+    stage.dataset.tested = held ? "true" : "false";
+
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    document.querySelectorAll(".ring .cancelled i").forEach((bar, i) => {
-      for (const animation of bar.getAnimations()) animation.cancel();
-      bar.animate([{ filter: "brightness(1)" }, { filter: "brightness(3.5)" }, { filter: "brightness(1)" }],
-        { delay: i * 13, duration: 210 });
-    });
+    if (pulse) {
+      for (const a of pulse.getAnimations()) a.cancel();
+      pulse.animate(
+        [
+          { transform: "translateX(-100%)", opacity: 0 },
+          { transform: "translateX(-10%)", opacity: 0.9, offset: 0.55 },
+          { transform: "translateX(0%)", opacity: 0.95, offset: 0.72 },
+          { transform: "translateX(0%)", opacity: 0 },
+        ],
+        { duration: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+      );
+    }
+    if (blade) {
+      for (const a of blade.getAnimations()) a.cancel();
+      blade.animate(
+        [{ opacity: 1, filter: "brightness(1)" }, { opacity: 1, filter: "brightness(1.9)", offset: 0.4 }, { opacity: 1, filter: "brightness(1)" }],
+        { delay: 140, duration: 280, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+      );
+    }
   });
 }
 
@@ -62,7 +98,7 @@ function errorRate(expected, actual) {
 }
 
 function setupDemo(createRecordingRouter) {
-  const index = document.querySelector("[data-index]");
+  const tabs = document.querySelector("#demo [data-tabs]");
   const cases = {
     late: [newFinal, oldFinal, "Late final from A"],
     repeat: [newFinal, newFinal, "Repeated final from B"],
@@ -73,18 +109,22 @@ function setupDemo(createRecordingRouter) {
     const [initial, event, label] = cases[value];
     const { result, draft } = session(createRecordingRouter, initial).send(event);
     const expected = "go forward ten meters";
+    const answerEl = byId("sample-answer");
     byId("sample-event").textContent = `${label}: ${event.text}`;
     byId("sample-before").textContent = value === "rate" ? `Expected: ${expected}` : `Before: ${initial.text}`;
     byId("sample-draft").textContent = draft;
-    byId("sample-answer").textContent = result.reason ? `${result.status} · ${result.reason}` : result.status;
+    answerEl.textContent = result.reason ? `${result.status} · ${result.reason}` : result.status;
+    answerEl.dataset.status = result.status;
     byId("demo-status").textContent = value === "rate" ? errorRate(expected, draft)
       : draft === initial.text ? "Draft B unchanged" : "Draft B updated";
     byId("demo-copy").dataset.copy = JSON.stringify(event, null, 2);
-    if (index.contains(document.activeElement)) announce(`${label}. ${byId("sample-answer").textContent}. Draft B: ${draft}`);
+    if (tabs.contains(document.activeElement)) {
+      announce(`${label}. ${answerEl.textContent}. Draft B: ${draft}`);
+    }
   }
   show("late");
-  index.addEventListener("index:change", e => show(e.detail.value));
-  for (const button of index.querySelectorAll("button")) button.disabled = false;
+  tabs.addEventListener("tabs:change", (e) => show(e.detail.value));
+  for (const button of tabs.querySelectorAll("button")) button.disabled = false;
   byId("demo-copy").disabled = false;
 }
 
@@ -93,5 +133,6 @@ try {
   setupDemo(createRecordingRouter);
   setupHero(createRecordingRouter);
 } catch {
-  for (const id of ["hero-status", "demo-status"]) byId(id).textContent = "Demo did not load. Showing the sample result.";
+  byId("hero-status").textContent = "Demo did not load. Showing the static sample.";
+  byId("demo-status").textContent = "Demo did not load. Showing the static sample.";
 }

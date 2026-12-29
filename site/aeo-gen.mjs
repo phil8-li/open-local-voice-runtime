@@ -529,18 +529,21 @@ function generateCompareHtml() {
   </head>
   <body id="top">
     <a class="skip-link" href="#main">Skip to content</a>
-    <header class="nav" data-nav data-on="paper">
-      <a class="nav-name" href="../">${escHtml(E.name)}</a>
+    <header class="nav" data-nav data-on="white">
+      <div class="nav-id">
+        <a class="nav-home" href="https://www.haoyangli.com/">Phil Li</a>
+        <a class="nav-name" href="../">${escHtml(E.name)}</a>
+      </div>
       <nav class="nav-links" aria-label="Page">
         <a href="../#demo" data-wide>Demo</a>
-        <a href="../#start">How to use it</a>
+        <a href="../#start">Get started</a>
         <a href="${escHtml(E.codeRepository)}">GitHub</a>
       </nav>
     </header>
     <main id="main" tabindex="-1">
       <article class="wrap doc">
         <h1 class="section-title">Compare ${escHtml(E.name)} with local and cloud runtimes</h1>
-        <p>${escHtml(cmp.summary)}</p>
+        <p class="lead">${escHtml(cmp.summary)}</p>
         <div class="table" role="region" aria-label="Comparison" tabindex="0">
           <table>
             <thead><tr>${cmp.columns.map(col => `<th scope="col">${escHtml(col)}</th>`).join("")}</tr></thead>
@@ -557,8 +560,8 @@ function generateCompareHtml() {
         ${cmp.faq.map(item => `<article class="faq-item"><h3>${escHtml(item.question)}</h3><p>${escHtml(item.answer)}</p></article>`).join("\n        ")}
       </article>
     </main>
-    <footer class="footer stage-section" data-compact>
-      <div class="utility">
+    <footer class="footer" data-scheme="black" data-compact>
+      <div class="end">
         <nav aria-label="Project"><ul>
           <li><a href="../">${escHtml(E.name)}</a></li>
           <li><a href="${escHtml(E.codeRepository)}">GitHub</a></li>
@@ -567,13 +570,13 @@ function generateCompareHtml() {
           <li><a href="../llms.txt">llms.txt</a></li>
           <li><a href="${escHtml(E.issuesUrl)}">Issues</a></li>
         </ul></nav>
-        <div class="utility-end">
-          <details class="notices">
-            <summary>Licenses and notices</summary>
+        <details class="notices">
+          <summary>Licenses and notices</summary>
+          <div>
             <p><a href="${escHtml(E.codeRepository)}/blob/main/LICENSE">MIT License</a>. <a href="../fonts/OFL-InstrumentSans.txt">Instrument Sans</a> and <a href="../fonts/OFL-FragmentMono.txt">Fragment Mono</a> are licensed under the SIL Open Font License 1.1.</p>
-          </details>
-          <a href="#top">Back to top ↑</a>
-        </div>
+          </div>
+        </details>
+        <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
       </div>
     </footer>
     <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
@@ -645,31 +648,7 @@ function generateSitemapXml() {
 
 const indexHtmlPath = path.join(SITE_DIR, "index.html");
 const currentIndexHtml = fs.readFileSync(indexHtmlPath, "utf8");
-// One fixed 16 kHz mono fixture. Reproduce with:
-// ffmpeg -f lavfi -i 'flite=voice=slt:text=Go forward ten meters.' -ac 1 -ar 16000 -f s16le -
-// Trim to the first and last |sample| >= 500 inclusive. For each i, take rounded
-// RMS over [floor(i*N/96), floor((i+1)*N/96)). Store only that envelope, not audio.
-const speech = [
-  648, 1527, 4910, 6939, 7996, 7497, 7347, 7804, 8123, 8148, 8752, 9493,
-  8639, 3392, 209, 181, 180, 242, 2903, 6011, 5981, 6933, 6863, 6718,
-  7033, 6942, 6949, 7399, 7165, 8365, 8001, 6694, 7186, 7476, 7407, 7537,
-  7435, 7892, 8057, 5774, 2824, 781, 59, 450, 496, 974, 3720, 6551,
-  7534, 8111, 8848, 8970, 10734, 11553, 9909, 9800, 8460, 8154, 9453, 9441,
-  9297, 10102, 9298, 8339, 6435, 4557, 3660, 3856, 4083, 4863, 6159, 6139,
-  5951, 6349, 6183, 6715, 5824, 6154, 5768, 6105, 6970, 7416, 7304, 6463,
-  5717, 5160, 1199, 1171, 1246, 1252, 1143, 1094, 1196, 1075, 1007, 496,
-];
-const peak = Math.max(...speech);
-function bars(samples, start = 0) {
-  return samples.map((rms, i) => `<i style="--i:${i + start};--h:${Math.round(rms / peak * 100)}"></i>`).join("");
-}
-function injectWaves(html) {
-  const ring = `<span class="cancelled">${bars(speech.slice(0, 32))}</span><span class="active">${bars(speech.slice(32), 32)}</span>`;
-  const horizon = `<span class="cancelled">${bars(speech.slice(3, 8))}</span><span class="active">${bars(speech)}</span>`;
-  return html.replace(/<!-- RING:START -->.*?<!-- RING:END -->/, `<!-- RING:START -->${ring}<!-- RING:END -->`)
-    .replace(/<!-- HORIZON:START -->.*?<!-- HORIZON:END -->/, `<!-- HORIZON:START -->${horizon}<!-- HORIZON:END -->`);
-}
-const nextIndexHtml = injectWaves(injectFacts(injectJsonLd(currentIndexHtml, buildHomeJsonLd())));
+const nextIndexHtml = injectFacts(injectJsonLd(currentIndexHtml, buildHomeJsonLd()));
 
 const outputs = new Map([
   [indexHtmlPath, nextIndexHtml],
