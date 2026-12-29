@@ -3,46 +3,55 @@ name: Open Local Voice Runtime Landing Page
 version: "0.2.1"
 tokens:
   colors:
-    light: "#ff3b3b"
-    light-2: "#ff3b3b"
-    light-at: "50% 60%"
-    light-2-at: "50% 60%"
+    light: "#f0f3f7"
+    cut-beam: "rgba(240, 243, 247, 0.14)"
+    cut-beam-core: "rgba(240, 243, 247, 0.22)"
+    cut-beam-soft: "rgba(240, 243, 247, 0.05)"
+    cut-edge: "rgba(240, 243, 247, 0.34)"
+    cut-ink: "rgba(240, 243, 247, 0.62)"
+    cut-shade: "rgba(8, 8, 8, 0.86)"
+    cut-glow: "rgba(240, 243, 247, 0.18)"
+    status-stop: "#7f2f24"
+    status-keep: "#1b4d3e"
     paper: "#ffffff"
-    paper-raised: "#f5f5f5"
+    paper-soft: "#f5f5f5"
     ink: "#0e1a20"
     ink-2: "rgba(14, 26, 32, 0.72)"
-    ink-3: "rgba(14, 26, 32, 0.62)"
-    rule: "rgba(12, 16, 20, 0.08)"
+    ink-3: "rgba(14, 26, 32, 0.66)"
+    rule: "rgba(14, 26, 32, 0.08)"
     rule-strong: "rgba(14, 26, 32, 0.14)"
-    stage: "#050505"
-    stage-section: "#080808"
-    stage-raised: "#121212"
+    stage: "#080808"
+    stage-raised: "#161616"
     on-stage: "#fafafa"
-    on-stage-2: "rgba(255, 255, 255, 0.82)"
+    on-stage-2: "rgba(255, 255, 255, 0.76)"
     on-stage-3: "rgba(255, 255, 255, 0.6)"
     stage-rule: "rgba(255, 255, 255, 0.1)"
-    stage-rule-strong: "rgba(255, 255, 255, 0.2)"
+    stage-rule-strong: "rgba(255, 255, 255, 0.24)"
     focus: "#1d4ed8"
     focus-on-stage: "#fafafa"
   typography:
     font-sans: "\"Instrument Sans\", ui-sans-serif, system-ui, sans-serif"
     font-mono: "\"Fragment Mono\", ui-monospace, monospace"
-    text-poster: "clamp(2.75rem, 5.5vw, 4.5rem)"
+    text-hero: "clamp(2.5rem, 5.6vw, 5.25rem)"
+    text-close: "clamp(2.75rem, 8vw, 8rem)"
     text-section: "clamp(2rem, 4.5vw, 3.75rem)"
-    text-value: "clamp(1.0625rem, 1.5vw, 1.375rem)"
+    text-value: "clamp(1.75rem, 3.2vw, 2.75rem)"
     text-lead: "1.125rem"
     text-body: "1rem"
     text-meta: "0.875rem"
   spacing:
-    wrap: "1184px"
+    w-thought: "800px"
+    w-rows: "980px"
+    w-proof: "1040px"
+    w-wide: "1200px"
     gutter: "clamp(20px, 5vw, 64px)"
-    section: "clamp(72px, 10vw, 152px)"
-    nav-h: "56px"
+    chapter: "clamp(80px, 10vw, 144px)"
+    thought-gap: "clamp(32px, 4vw, 56px)"
+    nav-h: "max(56px, 3.5rem)"
   rounded:
     radius-control: "10px"
     radius-code: "12px"
-    radius-frame: "clamp(16px, 3vw, 32px)"
-    radius-frame-super: "clamp(40px, 9vw, 128px)"
+    radius-stage: "clamp(14px, 1.8vw, 24px)"
   motion:
     ease-out: "cubic-bezier(0.16, 1, 0.3, 1)"
     ease-in-out: "cubic-bezier(0.65, 0, 0.35, 1)"
@@ -53,17 +62,24 @@ tokens:
 
 # Open Local Voice Runtime
 
-The opening frame places a draft inside a ring of sound on obsidian. Red marks the cancelled take on the left; white marks the live one. The break between them faces the reader. A late event travels to that break, but cannot rewrite the sentence. On phones the ring opens into a shallow arc below the sentence. The last frame unrolls the same sound into a single white track. The red fragment ends outside the reading margin.
+The page follows a six-beat sequence: obsidian bookends around four centered chapters that alternate between white paper and soft gray paper. Every chapter opens with one centered thought (at most two short sentences) over one wider proof.
 
-## Source and behavior
+## Hero and last frame
 
-- The two waveforms share 96 RMS measurements from a fixed 16 kHz synthetic reading of “Go forward ten meters.” Only the envelope ships. The recipe and samples live in `site/aeo-gen.mjs`, which writes both shapes into static HTML.
-- Sample events go through `createRecordingRouter` from the published `./dist/index.js`. The word error example repeats the English substitution fixture from `test_bench_wer_cer.py`. No microphone, audio playback, model or transcript upload is involved.
-- `site/family-motion.js` handles the cover, tilt, index, copy buttons and keyboard focus. Reduced motion leaves the scene still. With scripts off or the runtime missing, the draft, sample result, examples and links are already on the page.
+- **Hero (the cut between takes).** On deep obsidian (`#080808`), a single full-bleed narrow strip of cool studio light (`#f0f3f7`) crosses the frame behind two left-aligned transcript lines. “Go backward” (take A, cancelled) stops abruptly at a straight vertical cut whose right side falls into shadow. “Go forward ten meters.” (take B, open) crosses past the cut and stays readable to its end. There is no microphone, audio playback, waveform or card frame. Clicking **Send the late result** runs the real `createRecordingRouter` from `./dist/index.js` on a labeled sample event from take A; a one-shot light sweep stops at the cut, draft B stays unchanged, and the router’s `recording-mismatch` reason appears beside the cut.
+- **Last frame (wall-sized margin cut).** As the paper sections lift off the sticky obsidian footer, all ambient light falls away except the second line (“Go forward ten meters.”) at wall scale and the straight vertical cut standing at its left margin. Only `.footer-light` moves (40 px on scroll). The lower band stays quiet so the closing line and **Copy session example** action read clearly.
 
-## Layout
+## Middle chapters and `/compare/`
 
-- The middle is white paper with an ink accent. A single dark frame holds all four examples so the event, draft and decision stay in the same places. Instructions, limits and project facts sit on paper, separated by hairlines. The comparison page uses the same text layout.
-- Use Instrument Sans for titles and prose, Fragment Mono for data and code. Self-host both fonts. Keep colors inside the first `:root` block in `site/styles.css`; `site/check.mjs` checks that every token matches the frontmatter above.
-- Size scenes against both container axes. Keep the sentence facing the reader. Do not move a caret or play a looping animation.
-- Use relative links and assets. `site/stage.mjs` publishes the allowlisted site files and the compiled runtime under `/open-local-voice-runtime/` without changing the package.
+- **Story (`#story`, white).** The single pinned chapter steps through three static states of the same two-track transcript: take A cancelled, take B open, and late result ignored. Take A and the vertical cut stay at the same coordinates across all three states, and draft B shares one baseline. Under reduced motion, short viewports, print or without JavaScript, all three states stack in order.
+- **Demo (`#demo`, soft paper).** Four centered controls (`late`, `repeat`, `correct`, `rate`) drive one white `.paper-frame` readout powered by the real router, showing the incoming sample event, draft B and the router’s decision, plus the exact JSON event to copy. The word error rate case computes word edit distance on the lowercase English substitution fixture from `test_bench_wer_cer.py`.
+- **Start (`#start`, white).** Twin aligned columns cover the independent Python (speech-to-text, pinned commit checkout ending with `python examples/live.py --demo`) and TypeScript (transcript sessions, pinned tarball plus `session.mts`) paths, noting that real recording requires a separate speech model.
+- **Facts (`#compatibility`, soft paper).** Four value-first facts separated by hairlines (`3.10+`, `3`, `0`, `None`), with test totals in `.facts-source`, one plain adoption-limit line, links to compatibility and `/compare/`, and `#contribute`.
+- **Comparison (`/compare/`).** Generated by `site/aeo-gen.mjs` using the shared centered `.doc` title and lead, left-aligned reading column, horizontally scrollable `.table` with sticky row headers on phones, and compact obsidian `.end` footer.
+
+## Rules and verification
+
+- Use Instrument Sans for display and prose and Fragment Mono (with ligatures disabled on code and status text) for technical labels and snippets. Both fonts are self-hosted under `site/fonts/` (SIL OFL 1.1).
+- Keep every raw color inside the single `:root` block between `TOKENS:START` and `TOKENS:END` in `site/styles.css`. `site/check.mjs` enforces 1:1 parity with the YAML frontmatter above. Update tokens with `tokens-to-design.mjs --shape nested`.
+- `site/family-motion.js` is the unmodified shared v4 runtime (sticky hero cover, single pinned story, scroll reveals, copy helper, tab group events, footer fold dismissal and focus visibility). All interactive buttons start `disabled` in HTML and are enabled once their script is ready.
+- Use relative links and assets so `site/stage.mjs` publishes the allowlisted static files and compiled `dist/` under `/open-local-voice-runtime/` without altering the published npm or Python packages.
