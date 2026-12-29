@@ -612,7 +612,7 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 }
 .cut-blade {
   grid-column: 2;
-  grid-row: 1 / -1;
+  grid-row: 1 / 2;
   position: relative;
   z-index: 2;
   align-self: stretch;
@@ -621,33 +621,37 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 .cut-blade::before {
   content: "";
   position: absolute;
-  inset: 0 0 -24cqh;
+  inset: 0 0 0;
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--light) 42%, transparent) 12%,
-    var(--light) 22%,
-    var(--light) 48%,
-    color-mix(in srgb, var(--light) 20%, transparent) 58%,
-    color-mix(in srgb, var(--light) 14%, transparent) 78%,
-    color-mix(in srgb, var(--light) 26%, transparent) 92%,
+    color-mix(in srgb, var(--light) 48%, transparent) 14%,
+    var(--light) 26%,
+    var(--light) 74%,
+    color-mix(in srgb, var(--light) 32%, transparent) 90%,
     transparent 100%
   );
-  box-shadow: -12px 0 30px var(--cut-glow);
+}
+.cut-blade::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -28px;
+  background: linear-gradient(to left, var(--cut-glow), transparent);
+  mask-image: linear-gradient(to bottom, transparent 0%, var(--stage) 20%, var(--stage) 76%, transparent 100%);
 }
 #hero-stage[data-tested="true"] .cut-blade::before {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--light) 55%, transparent) 10%,
-    var(--on-stage) 20%,
-    var(--on-stage) 50%,
-    color-mix(in srgb, var(--light) 22%, transparent) 58%,
-    color-mix(in srgb, var(--light) 14%, transparent) 78%,
-    color-mix(in srgb, var(--light) 26%, transparent) 92%,
+    color-mix(in srgb, var(--light) 62%, transparent) 12%,
+    var(--on-stage) 24%,
+    var(--on-stage) 78%,
+    color-mix(in srgb, var(--light) 38%, transparent) 92%,
     transparent 100%
   );
-  box-shadow: -14px 0 36px color-mix(in srgb, var(--light) 28%, transparent);
+}
+#hero-stage[data-tested="true"] .cut-blade::after {
+  background: linear-gradient(to left, color-mix(in srgb, var(--light) 28%, transparent), transparent);
 }
 
 .take-label {
