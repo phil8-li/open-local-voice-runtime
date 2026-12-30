@@ -17,6 +17,7 @@ import wave
 import bench_live
 from bench_live import (
     NORMALIZER,
+    ContinuousVad,
     _format_human,
     _last_voiced_sample,
     _score_tokens,
@@ -27,7 +28,15 @@ from bench_live import (
     summarize_samples,
 )
 from local_voice import SAMPLE_RATE
-from local_voice_runtime.contracts import Commit, End, LiveOptions, Partial, Problem
+from local_voice_runtime.contracts import (
+    Commit,
+    End,
+    EngineInfo,
+    LiveOptions,
+    Partial,
+    Problem,
+    Recognition,
+)
 
 
 def _write_tone_wav(path: Path, seconds: float = 1.0, amp: int = 8000) -> None:
@@ -519,6 +528,180 @@ class BenchLiveFakeSessionTests(unittest.TestCase):
         # Request ended at 1.0 s + ~0.05 s engine cost.
         self.assertGreaterEqual(done_t, 1.04)
         self.assertLess(done_t, 1.5)
+
+
+class FirstPartialCoverageTests(unittest.TestCase):
+    """A final is never a first partial, and an utterance without one is counted and not hidden."""
+
+    def report(self, partials_of, *, final_delay_s=0.4, clips=4, final="hello there"):
+        """`partials_of(i)` gives (seconds after the onset, text) for utterance i. Onset: 0.2 s into each clip."""
+        clock = _ManualClock()
+
+        class Session:
+            def __init__(self, _engine, *, vad=None, options, recording_id, on_event):
+                self.emit = on_event
+
+            def feed(self, pcm, *, timeout=0):
+                return True
+
+            def finish(self):
+                for i in range(clips):
+                    start = 2 * i * SAMPLE_RATE
+                    onset = start / SAMPLE_RATE + 0.2
+                    for revision, (delay, text) in enumerate(partials_of(i)):
+                        clock.t = onset + delay
+                        self.emit(Partial(start, start + 9000 + revision, i, revision, "", text))
+                    clock.t = (start + SAMPLE_RATE) / SAMPLE_RATE + final_delay_s
+                    self.emit(Commit(start, start + SAMPLE_RATE, i, "speech", 9, final))
+                self.emit(End("completed", 2 * clips * SAMPLE_RATE, clips, 0))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = []
+            for i in range(clips):
+                _write_tone_wav(root / f"{i}.wav")
+                rows.append({"language": "en", "device": "d", "noise": "q", "model": "m", "wav": f"{i}.wav",
+                             "reference": "hello there"})
+            (root / "m.json").write_text(json.dumps(rows), encoding="utf-8")
+            report = run_live_manifest(root / "m.json", session_cls=Session, clock=clock)
+        (group,) = report["groups"]
+        coverage, first = group["partial_coverage"], group["latency_ms"]["first_partial"]
+        self.assertEqual(coverage["utterances"], coverage["with_partial"] + coverage["without_partial"])
+        self.assertEqual(first["n"], coverage["with_partial"] - coverage["first_word_never_matched"])
+        return report, group
+
+    def test_no_utterance_has_a_partial(self) -> None:
+        report, group = self.report(lambda i: [])
+        self.assertEqual(group["partial_coverage"], {
+            "utterances": 4, "with_partial": 0, "without_partial": 4, "first_word_never_matched": 0,
+            "partials": 0, "partials_after_final": 0, "partials_without_time": 0,
+        })
+        for name in ("first_partial", "first_any_partial"):
+            self.assertEqual(group["latency_ms"][name], summarize_samples([]))
+        self.assertEqual(group["latency_ms"]["speech_end_to_final"]["n"], 4)
+        self.assertIn("without_partial=4/4", _format_human(report))
+
+    def test_half_of_the_utterances_have_a_partial(self) -> None:
+        report, group = self.report(lambda i: [(0.4, "hello")] if i % 2 == 0 else [])
+        self.assertEqual((group["partial_coverage"]["with_partial"], group["partial_coverage"]["without_partial"]),
+                         (2, 2))
+        self.assertEqual(group["latency_ms"]["first_partial"], summarize_samples([400, 400]))
+        self.assertIn("without_partial=2/4", _format_human(report))
+        self.assertEqual(report["pooled"]["partial_coverage"], group["partial_coverage"])
+
+    def test_every_utterance_has_a_partial(self) -> None:
+        _, group = self.report(lambda i: [(0.3 + i / 10, "hello"), (0.7, "hello there")])
+        self.assertEqual(group["partial_coverage"]["without_partial"], 0)
+        self.assertEqual(group["partial_coverage"]["partials"], 8)
+        self.assertEqual(group["latency_ms"]["first_partial"], summarize_samples([300, 400, 500, 600]))
+
+    def test_a_preview_with_another_first_word_is_named(self) -> None:
+        _, group = self.report(lambda i: [(0.3, "yellow")] if i else [(0.3, "yellow"), (0.5, "hello")])
+        self.assertEqual(group["partial_coverage"]["first_word_never_matched"], 3)
+        self.assertEqual(group["partial_coverage"]["without_partial"], 0)
+        self.assertEqual(group["latency_ms"]["first_partial"], summarize_samples([500]))
+        self.assertEqual(group["latency_ms"]["first_any_partial"], summarize_samples([300] * 4))
+
+    def test_a_late_final_does_not_move_the_first_partial(self) -> None:
+        for delay in (0.0, 0.4, 5.0):
+            _, group = self.report(lambda i: [(0.4, "hello")] if i % 2 else [], final_delay_s=delay)
+            self.assertEqual(group["latency_ms"]["first_partial"], summarize_samples([400, 400]))
+            self.assertLess(group["latency_ms"]["first_partial"]["max"], 800 + 1000 * delay)
+
+    def test_an_empty_or_late_partial_is_no_preview(self) -> None:
+        _, group = self.report(lambda i: [(0.4, " "), (9, "hello")], clips=1)
+        self.assertEqual((group["partial_coverage"]["without_partial"], group["partial_coverage"]["partials"]), (1, 2))
+        self.assertEqual(group["partial_coverage"]["partials_after_final"], 1)
+        self.assertEqual(group["latency_ms"]["first_partial"]["n"], 0)
+
+    def test_prefix_error_measures_the_preview_against_the_final(self) -> None:
+        for text, rate in (("hello", 0.0), ("hello there", 0.0), ("yellow", 1.0), ("hello where", 0.5)):
+            _, group = self.report(lambda i, text=text: [(0.4, text)])
+            self.assertEqual(group["partial_prefix_error"], {"partials": 4, "mean": rate}, text)
+        _, group = self.report(lambda i: [])
+        self.assertEqual(group["partial_prefix_error"], {"partials": 0, "mean": None})
+
+
+class DecodeAudioTests(unittest.TestCase):
+    """What the engine is asked for, in samples, through the real session on the virtual clock."""
+
+    class Engine:
+        info = EngineInfo("instant")
+
+        def run(self, request: object) -> Recognition:
+            return Recognition("canaryword")
+
+        def close(self) -> None:
+            pass
+
+    def run_bench(self, seconds: float = 10.0, **options):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_tone_wav(Path(tmp) / "a.wav", seconds)
+            row = {"language": "en", "device": "d", "noise": "q", "model": "m", "wav": "a.wav", "reference": "canaryword"}
+            manifest = Path(tmp) / "m.json"
+            manifest.write_text(json.dumps([row]), encoding="utf-8")
+            options.setdefault("vad", ContinuousVad())
+            return run_live_manifest(manifest, engine_factory=self.Engine, **options)
+
+    def test_ranges_add_up_and_a_window_is_timed(self) -> None:
+        report = self.run_bench(decode_ranges=True)
+        (group,) = report["groups"]
+        audio = group["decode_audio"]
+        ranges = audio.pop("ranges")
+        partials = [(start, end) for start, end, final in ranges if not final]
+        finals = [(start, end) for start, end, final in ranges if final]
+        self.assertEqual(audio, {
+            "partial_requests": len(partials),
+            "partial_seconds": round(sum(end - start for start, end in partials) / SAMPLE_RATE, 3),
+            "final_requests": 1,
+            "final_seconds": 11.0,
+            "sent_seconds": round(sum(end - start for start, end in partials + finals) / SAMPLE_RATE, 3),
+            "unique_seconds": 11.0,
+            "repeated_seconds": round(sum(end - start for start, end in partials) / SAMPLE_RATE, 3),
+        })
+        self.assertTrue(any(start for start, _ in partials), "no window")
+        coverage = group["partial_coverage"]
+        self.assertGreater(coverage["partials"], 35)
+        self.assertEqual((coverage["partials_without_time"], coverage["without_partial"]), (0, 0))
+        self.assertEqual(report["pooled"]["decode_audio"], audio)
+        self.assertNotIn("canaryword", json.dumps(report))
+
+    def test_ranges_are_left_out_by_default(self) -> None:
+        (group,) = self.run_bench(3.0)["groups"]
+        self.assertNotIn("ranges", group["decode_audio"])
+
+    def test_the_whole_utterance_option_sends_more_audio(self) -> None:
+        sent = {}
+        for full in (4, 30):
+            (group,) = self.run_bench(options=LiveOptions(partial_full_s=full))["groups"]
+            sent[full] = group["decode_audio"]["repeated_seconds"]
+        self.assertGreater(sent[30], 4 * sent[4])
+
+    def test_real_time_pace_is_counted_too(self) -> None:
+        (group,) = self.run_bench(1.0, pace=1)["groups"]
+        self.assertGreater(group["decode_audio"]["partial_requests"], 1)
+        self.assertEqual(group["decode_audio"]["final_seconds"], 2.0)
+
+    def test_a_session_without_an_engine_host_has_no_count(self) -> None:
+        """Unknown is not zero."""
+        report, group = FirstPartialCoverageTests("report").report(lambda i: [])
+        self.assertIsNone(group["decode_audio"])
+        self.assertIsNone(report["pooled"]["decode_audio"])
+
+    def test_command_options(self) -> None:
+        seen = {}
+
+        def fake(manifest, **options):
+            seen.update(options)
+            return {"groups": []}
+
+        with mock.patch.object(bench_live, "run_live_manifest", fake), \
+                mock.patch("local_voice_runtime.engines.select_engine", lambda *a, **k: self.Engine), \
+                mock.patch("builtins.print"):
+            bench_live.main(["m.json", "--json", "--partial-full-s", "30", "--continuous", "--decode-ranges"])
+        self.assertEqual(seen["options"], LiveOptions(partial_full_s=30))
+        self.assertIsInstance(seen["vad"], ContinuousVad)
+        self.assertTrue(seen["decode_ranges"])
 
 
 if __name__ == "__main__":
