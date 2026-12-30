@@ -394,6 +394,108 @@ test("unified receiver: 10,000 random streams with wrong ranges never end as com
   assert.ok(refused > 1000 && completed > 1000 && incomplete > 1000 && repairs > 1000, `${[refused, completed, incomplete, repairs]}`)
 })
 
+test("unified receiver: a segment that arrives during a pause and never again is missing, not completed", () => {
+  const plain = (key) => ({ type: "transcript", segmentIndex: key, revision: 0, text: "LOST", isFinal: true })
+  const streams = {
+    ranged: [ranged(0, 0, 100, "a"), ranged(1, 100, 200, "LOST")],
+    gap: [ranged(0, 0, 100, "a"), { type: "gap", segmentIndex: 1, startSample: 100, endSample: 200, reason: "overrun" }],
+    "wrong range": [ranged(0, 0, 100, "a"), ranged(1, 40, 60, "LOST")],
+    "without samples": [{ ...plain(0), text: "a" }, plain(1)],
+    "segment IDs": [final(0, "a"), final(1, "LOST")],
+    "partial with an ID": [final(0, "a"), final(1, "LOST", { isFinal: false })],
+    "a second kind of key": [final(0, "a"), ranged(1, 100, 200, "LOST")],
+  }
+  const pauses = [(rx) => rx.disconnect("drop"), (rx) => rx.push({ type: "error", reason: "network", retryHint: "replay", recoverable: true })]
+  for (const [name, [first, late]] of Object.entries(streams)) {
+    for (const pause of pauses) {
+      const receiver = createTranscriptReceiver()
+      assert.equal(receiver.push(first).status, "accepted", name)
+      pause(receiver)
+      assert.deepEqual(receiver.push(late), { status: "ignored", reason: "paused" }, name)
+      assert.deepEqual(receiver.push(first), { status: "ignored", reason: "paused" }, name)
+      receiver.reconnect()
+      if (name === "a second kind of key") { // It can never be accepted here, so it is no part of this stream.
+        assert.equal(receiver.finish().status, "completed", name)
+        continue
+      }
+      const { status, finalText, error } = receiver.finish()
+      assert.deepEqual([status, finalText, error], ["incomplete", "a", { code: "missing-final" }], name)
+    }
+  }
+  // Also when nothing came before the pause, and when the end of the stream asks.
+  const early = createTranscriptReceiver()
+  early.disconnect()
+  early.push(ranged(0, 0, 100, "LOST"))
+  assert.deepEqual(early.reconnect().retryFrom, { segmentIndex: 0, sample: 0 })
+  early.push({ type: "end", state: "completed", endSample: 0, segments: 0 })
+  assert.equal(early.state().status, "incomplete")
+  // A replay repairs it.
+  for (const [name, [first, late]] of Object.entries(streams)) {
+    if (name === "wrong range" || name === "a second kind of key") continue
+    const receiver = createTranscriptReceiver()
+    receiver.push(first)
+    receiver.disconnect()
+    receiver.push(late)
+    receiver.push({ type: "resume" })
+    assert.equal(receiver.push(late.type === "gap" ? late : { ...late, isFinal: true }).status, "accepted", name)
+    assert.equal(receiver.finish().status, "completed", name)
+  }
+  // Segments of an ID stream are listed in the order in which they came, also when the IDs are numbers in text.
+  const listed = createTranscriptReceiver()
+  listed.push({ type: "transcript", segmentId: "10", revision: 0, text: "first", isFinal: false })
+  listed.disconnect()
+  listed.push({ type: "transcript", segmentId: "9", revision: 0, text: "second", isFinal: true })
+  assert.deepEqual(listed.state().unconfirmed.map(({ key, text, isFinal }) => [key, text, isFinal]), [["10", "first", false], ["9", "second", false]])
+  assert.equal(listed.state().finalText, "")
+  // What came again after the pause in larger pieces is complete too: the samples count, not the keys.
+  const merged = createTranscriptReceiver()
+  merged.disconnect()
+  merged.push(ranged(0, 0, 100, "a"))
+  merged.push(ranged(1, 100, 200, "b"))
+  merged.reconnect()
+  merged.push(ranged(0, 0, 200, "a b"))
+  assert.deepEqual([merged.finish().status, merged.state().finalText], ["completed", "a b"])
+})
+
+test("unified receiver: 10,000 random streams without input events never end as completed without a segment that was sent", () => {
+  const pick = lehmer(20261233)
+  let refused = 0, completed = 0, incomplete = 0
+  for (let run = 0; run < 10000; run++) {
+    const family = run % 3, count = 1 + pick(8) // Samples, bare indexes, IDs.
+    const receiver = createTranscriptReceiver({ maxSegments: 32 })
+    const sent = new Set(), got = new Set()
+    const push = (i, isFinal) => {
+      const event = family === 2 ? final(i, `w${i}`, { isFinal }) : { type: "transcript", segmentIndex: i, revision: 0, text: `w${i}`, isFinal,
+        ...(family === 0 ? { startSample: i * 100, endSample: i * 100 + 100 } : {}) }
+      sent.add(i)
+      const result = receiver.push(event)
+      if (result.status === "accepted") for (const { key } of result.commits) got.add(family === 2 ? Number(key.replace(/\D/g, "")) : key)
+      else if (result.reason === "paused") refused++
+    }
+    let replay = 0
+    for (let i = 0; i < count; i++) {
+      if (receiver.state().status === "recording" && pick(3) === 0) {
+        if (pick(2)) receiver.disconnect("drop")
+        else receiver.push({ type: "error", reason: "network", retryHint: "replay", recoverable: true })
+        replay = i
+      }
+      if (pick(3) === 0) push(i, false)
+      push(i, true)
+      if (receiver.state().status === "paused" && pick(2)) {
+        receiver.reconnect()
+        if (pick(3)) for (let k = replay; k <= i; k++) push(k, true) // Else the producer goes on and the segments are lost.
+      }
+    }
+    if (pick(2)) receiver.reconnect()
+    const { status, finalText } = receiver.finish()
+    assert.equal(finalText, [...got].sort((a, b) => a - b).map((i) => `w${i}`).join(" "), `run ${run}`)
+    assert.equal(status, got.size === sent.size ? "completed" : "incomplete", `run ${run}`)
+    if (status === "completed") completed++
+    else incomplete++
+  }
+  assert.ok(refused > 1000 && completed > 1000 && incomplete > 1000, `${[refused, completed, incomplete]}`)
+})
+
 test("unified receiver: missing recordingId works seamlessly and binds on first tag", () => {
   // Completely untagged ID stream
   const untaggedId = createTranscriptReceiver()

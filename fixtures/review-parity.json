@@ -3863,6 +3863,2627 @@
     ]
    ],
    "display": "okay so"
+  },
+  {
+   "id": "period-this-year",
+   "text": "大家在这里慢慢讨论计划，今年初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "今年初",
+     "after": "今年底",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，今年初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-this-year-back",
+   "text": "大家在这里慢慢讨论计划，今年底就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "今年底",
+     "after": "今年初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，今年底就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-next-year",
+   "text": "大家在这里慢慢讨论计划，明年底就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "明年底",
+     "after": "明年初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，明年底就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-next-year-back",
+   "text": "大家在这里慢慢讨论计划，明年初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "明年初",
+     "after": "明年底",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，明年初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-last-year",
+   "text": "大家在这里慢慢讨论计划，去年末就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "去年末",
+     "after": "去年初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，去年末就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-last-year-back",
+   "text": "大家在这里慢慢讨论计划，去年初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "去年初",
+     "after": "去年末",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，去年初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-next-month",
+   "text": "大家在这里慢慢讨论计划，下个月初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "下个月初",
+     "after": "下个月底",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下个月初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-next-month-back",
+   "text": "大家在这里慢慢讨论计划，下个月底就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "下个月底",
+     "after": "下个月初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下个月底就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-this-month",
+   "text": "大家在这里慢慢讨论计划，本月底就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "本月底",
+     "after": "本月初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，本月底就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-this-month-back",
+   "text": "大家在这里慢慢讨论计划，本月初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "本月初",
+     "after": "本月底",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，本月初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-last-month",
+   "text": "大家在这里慢慢讨论计划，上月初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "上月初",
+     "after": "上月底",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，上月初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-last-month-back",
+   "text": "大家在这里慢慢讨论计划，上月底就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "上月底",
+     "after": "上月初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，上月底就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-quarter",
+   "text": "大家在这里慢慢讨论计划，本季度初就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "本季度初",
+     "after": "本季度末",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，本季度初就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-quarter-back",
+   "text": "大家在这里慢慢讨论计划，本季度末就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "本季度末",
+     "after": "本季度初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，本季度末就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-middle-of-month",
+   "text": "大家在这里慢慢讨论计划，三月中旬就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "三月中旬",
+     "after": "三月下旬",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三月中旬就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-middle-of-month-back",
+   "text": "大家在这里慢慢讨论计划，三月下旬就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "三月下旬",
+     "after": "三月中旬",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三月下旬就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-ten-days",
+   "text": "大家在这里慢慢讨论计划，上旬就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "上旬",
+     "after": "中旬",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，上旬就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-ten-days-back",
+   "text": "大家在这里慢慢讨论计划，中旬就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "中旬",
+     "after": "上旬",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，中旬就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-weekday",
+   "text": "大家在这里慢慢讨论计划，下周日就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "下周日",
+     "after": "下周末",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下周日就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-weekday-back",
+   "text": "大家在这里慢慢讨论计划，下周末就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "下周末",
+     "after": "下周日",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下周末就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-half-night",
+   "text": "大家在这里慢慢讨论计划，前半夜就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "前半夜",
+     "after": "后半夜",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，前半夜就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-half-night-back",
+   "text": "大家在这里慢慢讨论计划，后半夜就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "后半夜",
+     "after": "前半夜",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，后半夜就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-every",
+   "text": "大家在这里慢慢讨论计划，每天就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "每天",
+     "after": "每周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，每天就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-every-back",
+   "text": "大家在这里慢慢讨论计划，每周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "每周",
+     "after": "每天",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，每周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "period-end-of-week",
+   "text": "Please tell everyone that we at the end of the week finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 51,
+     "before": "at the end of the week",
+     "after": "at the end of the month",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we at the end of the week finish the reading plan with the team."
+  },
+  {
+   "id": "period-end-of-week-back",
+   "text": "Please tell everyone that we at the end of the month finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 52,
+     "before": "at the end of the month",
+     "after": "at the end of the week",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we at the end of the month finish the reading plan with the team."
+  },
+  {
+   "id": "period-early",
+   "text": "Please tell everyone that we early next month finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 45,
+     "before": "early next month",
+     "after": "late next month",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we early next month finish the reading plan with the team."
+  },
+  {
+   "id": "period-early-back",
+   "text": "Please tell everyone that we late next month finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 44,
+     "before": "late next month",
+     "after": "early next month",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we late next month finish the reading plan with the team."
+  },
+  {
+   "id": "period-start-of",
+   "text": "Please tell everyone that we at the start of June finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 49,
+     "before": "at the start of June",
+     "after": "at the end of June",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we at the start of June finish the reading plan with the team."
+  },
+  {
+   "id": "period-start-of-back",
+   "text": "Please tell everyone that we at the end of June finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 47,
+     "before": "at the end of June",
+     "after": "at the start of June",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we at the end of June finish the reading plan with the team."
+  },
+  {
+   "id": "side-days",
+   "text": "大家在这里慢慢讨论计划，前两天就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "前两天",
+     "after": "后两天",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，前两天就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-days-back",
+   "text": "大家在这里慢慢讨论计划，后两天就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "后两天",
+     "after": "前两天",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，后两天就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-weeks",
+   "text": "大家在这里慢慢讨论计划，前三周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "前三周",
+     "after": "后三周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，前三周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-weeks-back",
+   "text": "大家在这里慢慢讨论计划，后三周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "后三周",
+     "after": "前三周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，后三周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-some-days",
+   "text": "大家在这里慢慢讨论计划，前几天就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "前几天",
+     "after": "后几天",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，前几天就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-some-days-back",
+   "text": "大家在这里慢慢讨论计划，后几天就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "后几天",
+     "after": "前几天",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，后几天就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-next-one",
+   "text": "大家在这里慢慢讨论计划，上一周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "上一周",
+     "after": "下一周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，上一周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-next-one-back",
+   "text": "大家在这里慢慢讨论计划，下一周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "下一周",
+     "after": "上一周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下一周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-days-ago",
+   "text": "大家在这里慢慢讨论计划，三天之前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "三天之前",
+     "after": "三天之后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三天之前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-days-ago-back",
+   "text": "大家在这里慢慢讨论计划，三天之后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "三天之后",
+     "after": "三天之前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三天之后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-minutes",
+   "text": "大家在这里慢慢讨论计划，三分钟前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "三分钟前",
+     "after": "三分钟后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三分钟前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-minutes-back",
+   "text": "大家在这里慢慢讨论计划，三分钟后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "三分钟后",
+     "after": "三分钟前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三分钟后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-few-days",
+   "text": "大家在这里慢慢讨论计划，几天前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "几天前",
+     "after": "几天后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，几天前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-few-days-back",
+   "text": "大家在这里慢慢讨论计划，几天后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "几天后",
+     "after": "几天前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，几天后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-work-days",
+   "text": "大家在这里慢慢讨论计划，三个工作日前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 18,
+     "before": "三个工作日前",
+     "after": "三个工作日后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三个工作日前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-work-days-back",
+   "text": "大家在这里慢慢讨论计划，三个工作日后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 18,
+     "before": "三个工作日后",
+     "after": "三个工作日前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三个工作日后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-weekday",
+   "text": "大家在这里慢慢讨论计划，周五前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "周五前",
+     "after": "周五后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，周五前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-weekday-back",
+   "text": "大家在这里慢慢讨论计划，周五后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "周五后",
+     "after": "周五前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，周五后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-next-week",
+   "text": "大家在这里慢慢讨论计划，下周前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "下周前",
+     "after": "下周后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下周前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-next-week-back",
+   "text": "大家在这里慢慢讨论计划，下周后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "下周后",
+     "after": "下周前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，下周后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-limit",
+   "text": "大家在这里慢慢讨论计划，三公斤以上就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "三公斤以上",
+     "after": "三公斤以下",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三公斤以上就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-limit-back",
+   "text": "大家在这里慢慢讨论计划，三公斤以下就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "三公斤以下",
+     "after": "三公斤以上",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，三公斤以下就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-past",
+   "text": "大家在这里慢慢讨论计划，过去两周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 16,
+     "before": "过去两周",
+     "after": "接下来两周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，过去两周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-past-back",
+   "text": "大家在这里慢慢讨论计划，接下来两周就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "接下来两周",
+     "after": "过去两周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，接下来两周就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-few-weeks",
+   "text": "Please tell everyone that we in the next few weeks finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 50,
+     "before": "in the next few weeks",
+     "after": "in the last few weeks",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we in the next few weeks finish the reading plan with the team."
+  },
+  {
+   "id": "side-few-weeks-back",
+   "text": "Please tell everyone that we in the last few weeks finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 50,
+     "before": "in the last few weeks",
+     "after": "in the next few weeks",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we in the last few weeks finish the reading plan with the team."
+  },
+  {
+   "id": "side-couple",
+   "text": "Please tell everyone that we in the last couple of months finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 57,
+     "before": "in the last couple of months",
+     "after": "in the next couple of months",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we in the last couple of months finish the reading plan with the team."
+  },
+  {
+   "id": "side-couple-back",
+   "text": "Please tell everyone that we in the next couple of months finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 57,
+     "before": "in the next couple of months",
+     "after": "in the last couple of months",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we in the next couple of months finish the reading plan with the team."
+  },
+  {
+   "id": "side-several",
+   "text": "Please tell everyone that we over the past several days finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 55,
+     "before": "over the past several days",
+     "after": "over the coming several days",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we over the past several days finish the reading plan with the team."
+  },
+  {
+   "id": "side-several-back",
+   "text": "Please tell everyone that we over the coming several days finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 57,
+     "before": "over the coming several days",
+     "after": "over the past several days",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we over the coming several days finish the reading plan with the team."
+  },
+  {
+   "id": "side-before",
+   "text": "Please tell everyone that we two days before we finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 47,
+     "before": "two days before we",
+     "after": "two days after we",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we two days before we finish the reading plan with the team."
+  },
+  {
+   "id": "side-before-back",
+   "text": "Please tell everyone that we two days after we finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 46,
+     "before": "two days after we",
+     "after": "two days before we",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we two days after we finish the reading plan with the team."
+  },
+  {
+   "id": "side-clock",
+   "text": "Please tell everyone that we at ten past five finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 45,
+     "before": "at ten past five",
+     "after": "at ten to five",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we at ten past five finish the reading plan with the team."
+  },
+  {
+   "id": "side-clock-back",
+   "text": "Please tell everyone that we at ten to five finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 43,
+     "before": "at ten to five",
+     "after": "at ten past five",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we at ten to five finish the reading plan with the team."
+  },
+  {
+   "id": "side-front-end",
+   "text": "大家在这里慢慢讨论计划，下周钱端发布就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 18,
+     "before": "下周钱端发布",
+     "after": "下周前端发布",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家在这里慢慢讨论计划，下周前端发布就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-late",
+   "text": "Please tell everyone that we late in June finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 41,
+     "before": "late in June",
+     "after": "early in June",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we late in June finish the reading plan with the team."
+  },
+  {
+   "id": "side-late-back",
+   "text": "Please tell everyone that we early in June finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 42,
+     "before": "early in June",
+     "after": "late in June",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we early in June finish the reading plan with the team."
+  },
+  {
+   "id": "side-this-afternoon",
+   "text": "大家在这里慢慢讨论计划，今天下午前就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "今天下午前",
+     "after": "今天下午后",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，今天下午前就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "side-this-afternoon-back",
+   "text": "大家在这里慢慢讨论计划，今天下午后就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "今天下午后",
+     "after": "今天下午前",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，今天下午后就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-square",
+   "text": "大家在这里慢慢讨论计划，一平方公里就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "一平方公里",
+     "after": "一平方英里",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一平方公里就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-square-back",
+   "text": "大家在这里慢慢讨论计划，一平方英里就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "一平方英里",
+     "after": "一平方公里",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一平方英里就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-pound",
+   "text": "大家在这里慢慢讨论计划，一磅就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "一磅",
+     "after": "一盎司",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一磅就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-pound-back",
+   "text": "大家在这里慢慢讨论计划，一盎司就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "一盎司",
+     "after": "一磅",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一盎司就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-gallon",
+   "text": "大家在这里慢慢讨论计划，一加仑就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "一加仑",
+     "after": "一品脱",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一加仑就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-gallon-back",
+   "text": "大家在这里慢慢讨论计划，一品脱就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "一品脱",
+     "after": "一加仑",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一品脱就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-field",
+   "text": "大家在这里慢慢讨论计划，一亩就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "一亩",
+     "after": "一公顷",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一亩就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-field-back",
+   "text": "大家在这里慢慢讨论计划，一公顷就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 15,
+     "before": "一公顷",
+     "after": "一亩",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一公顷就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-mixed",
+   "text": "大家在这里慢慢讨论计划，一 mile 就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 19,
+     "before": "一 mile ",
+     "after": "一 meter ",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一 mile 就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-mixed-back",
+   "text": "大家在这里慢慢讨论计划，一 meter 就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 20,
+     "before": "一 meter ",
+     "after": "一 mile ",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，一 meter 就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-word",
+   "text": "Please tell everyone that we drink a gallon and finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 47,
+     "before": "drink a gallon and",
+     "after": "drink a pint and",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we drink a gallon and finish the reading plan with the team."
+  },
+  {
+   "id": "unit-word-back",
+   "text": "Please tell everyone that we drink a pint and finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 45,
+     "before": "drink a pint and",
+     "after": "drink a gallon and",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we drink a pint and finish the reading plan with the team."
+  },
+  {
+   "id": "unit-decade",
+   "text": "Please tell everyone that we in the last decade finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 47,
+     "before": "in the last decade",
+     "after": "in the last century",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we in the last decade finish the reading plan with the team."
+  },
+  {
+   "id": "unit-decade-back",
+   "text": "Please tell everyone that we in the last century finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 48,
+     "before": "in the last century",
+     "after": "in the last decade",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we in the last century finish the reading plan with the team."
+  },
+  {
+   "id": "unit-money",
+   "text": "大家在这里慢慢讨论计划，用加元付款就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "用加元付款",
+     "after": "用澳元付款",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，用加元付款就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "unit-money-back",
+   "text": "大家在这里慢慢讨论计划，用澳元付款就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "用澳元付款",
+     "after": "用加元付款",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，用澳元付款就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "negation-letter-apostrophe",
+   "text": "大家在这里慢慢讨论计划，donʼt就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "donʼt",
+     "after": "do",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，donʼt就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "negation-letter-apostrophe-back",
+   "text": "大家在这里慢慢讨论计划，do就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "do",
+     "after": "donʼt",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，do就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "negation-prime",
+   "text": "大家在这里慢慢讨论计划，don′t就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 17,
+     "before": "don′t",
+     "after": "do",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，don′t就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "negation-prime-back",
+   "text": "大家在这里慢慢讨论计划，do就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 14,
+     "before": "do",
+     "after": "don′t",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "大家在这里慢慢讨论计划，do就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "negation-dare",
+   "text": "Please tell everyone that we darent finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 35,
+     "before": "darent",
+     "after": "dare",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we darent finish the reading plan with the team."
+  },
+  {
+   "id": "negation-dare-back",
+   "text": "Please tell everyone that we dare finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 33,
+     "before": "dare",
+     "after": "darent",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we dare finish the reading plan with the team."
+  },
+  {
+   "id": "negation-ought",
+   "text": "Please tell everyone that we oughtnt finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 36,
+     "before": "oughtnt",
+     "after": "ought",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we oughtnt finish the reading plan with the team."
+  },
+  {
+   "id": "negation-ought-back",
+   "text": "Please tell everyone that we ought finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 34,
+     "before": "ought",
+     "after": "oughtnt",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we ought finish the reading plan with the team."
+  },
+  {
+   "id": "code-year-in-roman",
+   "text": "Please tell everyone that we MMXX finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 33,
+     "before": "MMXX",
+     "after": "MMXXI",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we MMXX finish the reading plan with the team."
+  },
+  {
+   "id": "code-year-in-roman-back",
+   "text": "Please tell everyone that we MMXXI finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 34,
+     "before": "MMXXI",
+     "after": "MMXX",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Please tell everyone that we MMXXI finish the reading plan with the team."
+  },
+  {
+   "id": "useful-together",
+   "text": "大家在这里慢慢讨论计划，大家一起写会议记要就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 21,
+     "before": "大家一起写会议记要",
+     "after": "大家一起写会议纪要",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家在这里慢慢讨论计划，大家一起写会议纪要就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "useful-nearly",
+   "text": "大家在这里慢慢讨论计划，几乎所有会议记要就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 20,
+     "before": "几乎所有会议记要",
+     "after": "几乎所有会议纪要",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家在这里慢慢讨论计划，几乎所有会议纪要就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "useful-today",
+   "text": "大家在这里慢慢讨论计划，今天后台的拉曲请求就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 21,
+     "before": "今天后台的拉曲请求",
+     "after": "今天后台的拉取请求",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家在这里慢慢讨论计划，今天后台的拉取请求就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "useful-united",
+   "text": "大家在这里慢慢讨论计划，统一 cooper netties 配置就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 32,
+     "before": "统一 cooper netties 配置",
+     "after": "统一 kubernetes 配置",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家在这里慢慢讨论计划，统一 kubernetes 配置就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "useful-next",
+   "text": "Please tell everyone that we open the next pool request and finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 59,
+     "before": "open the next pool request and",
+     "after": "open the next pull request and",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Please tell everyone that we open the next pull request and finish the reading plan with the team."
+  },
+  {
+   "id": "useful-end",
+   "text": "Please tell everyone that we restart the back and finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 49,
+     "before": "restart the back and",
+     "after": "restart the back end",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Please tell everyone that we restart the back end finish the reading plan with the team."
+  },
+  {
+   "id": "useful-ci",
+   "text": "Please tell everyone that we run it in see eye and finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 50,
+     "before": "run it in see eye and",
+     "after": "run it in CI and",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Please tell everyone that we run it in CI and finish the reading plan with the team."
+  },
+  {
+   "id": "useful-this",
+   "text": "Please tell everyone that we open this post grass table and finish the reading plan with the team.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 29,
+     "end": 59,
+     "before": "open this post grass table and",
+     "after": "open this Postgres table and",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Please tell everyone that we open this Postgres table and finish the reading plan with the team."
+  },
+  {
+   "id": "useful-year-china",
+   "text": "大家在这里慢慢讨论计划，今年中国的会议记要就把结果告诉所有的同事们。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 21,
+     "before": "今年中国的会议记要",
+     "after": "今年中国的会议纪要",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家在这里慢慢讨论计划，今年中国的会议纪要就把结果告诉所有的同事们。"
+  },
+  {
+   "id": "near-letter-apostrophe",
+   "text": "we counted 3 teamʼ notes and then went home",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 17,
+     "end": 18,
+     "before": "ʼ",
+     "after": "",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "kind",
+     0
+    ]
+   ],
+   "display": "we counted 3 teamʼ notes and then went home"
+  },
+  {
+   "id": "split-added",
+   "text": "we read the notes this summer and then we talked about the travel plan with the team okay",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 80,
+     "end": 84,
+     "before": "team",
+     "after": "team I agree",
+     "kind": "term"
+    },
+    {
+     "start": 85,
+     "end": 89,
+     "before": "okay",
+     "after": "to pay all",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ],
+    [
+     "sentence",
+     1
+    ]
+   ],
+   "display": "we read the notes this summer and then we talked about the travel plan with the team okay"
+  },
+  {
+   "id": "split-added-apart",
+   "text": "we read the notes with the team this summer and then we talked about the travel plan okay",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 27,
+     "end": 31,
+     "before": "team",
+     "after": "team I agree",
+     "kind": "term"
+    },
+    {
+     "start": 85,
+     "end": 89,
+     "before": "okay",
+     "after": "to pay all",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ],
+    [
+     "sentence",
+     1
+    ]
+   ],
+   "display": "we read the notes with the team this summer and then we talked about the travel plan okay"
+  },
+  {
+   "id": "split-removed",
+   "text": "we read the notes and the plan is fine. Please send the report to Alex and call him back. then we go home and rest",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 62,
+     "before": "Please send the report",
+     "after": "Then",
+     "kind": "term"
+    },
+    {
+     "start": 63,
+     "end": 79,
+     "before": "to Alex and call",
+     "after": "we",
+     "kind": "term"
+    },
+    {
+     "start": 80,
+     "end": 88,
+     "before": "him back",
+     "after": "rest",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ],
+    [
+     "sentence",
+     1
+    ],
+    [
+     "sentence",
+     2
+    ]
+   ],
+   "display": "we read the notes and the plan is fine. Please send the report to Alex and call him back. then we go home and rest"
+  },
+  {
+   "id": "split-removed-zh",
+   "text": "我们看完了笔记计划没有问题然后请大家把报告发给同事再打电话给他们然后回家休息",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 15,
+     "end": 19,
+     "before": "请大家把",
+     "after": "请",
+     "kind": "term"
+    },
+    {
+     "start": 19,
+     "end": 23,
+     "before": "报告发给",
+     "after": "报",
+     "kind": "term"
+    },
+    {
+     "start": 23,
+     "end": 27,
+     "before": "同事再打",
+     "after": "同",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ],
+    [
+     "sentence",
+     1
+    ],
+    [
+     "sentence",
+     2
+    ]
+   ],
+   "display": "我们看完了笔记计划没有问题然后请大家把报告发给同事再打电话给他们然后回家休息"
+  },
+  {
+   "id": "split-added-and-removed",
+   "text": "we read the notes this summer and then we sat in the garden and talked about the long travel plan over tea with the whole team okay",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 77,
+     "end": 97,
+     "before": "the long travel plan",
+     "after": "it",
+     "kind": "term"
+    },
+    {
+     "start": 122,
+     "end": 126,
+     "before": "team",
+     "after": "team I agree",
+     "kind": "term"
+    },
+    {
+     "start": 127,
+     "end": 131,
+     "before": "okay",
+     "after": "to pay all",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ],
+    [
+     "sentence",
+     1
+    ],
+    [
+     "sentence",
+     2
+    ]
+   ],
+   "display": "we read the notes this summer and then we sat in the garden and talked about the long travel plan over tea with the whole team okay"
+  },
+  {
+   "id": "split-look-alike",
+   "text": "we checked foo-b-ar in our staging logs today",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 11,
+     "end": 15,
+     "before": "foo-",
+     "after": "n",
+     "kind": "term"
+    },
+    {
+     "start": 15,
+     "end": 16,
+     "before": "b",
+     "after": "о",
+     "kind": "term"
+    },
+    {
+     "start": 16,
+     "end": 19,
+     "before": "-ar",
+     "after": "t",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "control-character",
+     0
+    ],
+    [
+     "control-character",
+     1
+    ],
+    [
+     "control-character",
+     2
+    ]
+   ],
+   "display": "we checked foo-b-ar in our staging logs today"
+  },
+  {
+   "id": "many-fixes",
+   "text": "we moved cooper netties and post grass and pie torch and engine ex to the new rack while the others read the notes",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 9,
+     "end": 23,
+     "before": "cooper netties",
+     "after": "Kubernetes",
+     "kind": "term"
+    },
+    {
+     "start": 28,
+     "end": 38,
+     "before": "post grass",
+     "after": "Postgres",
+     "kind": "term"
+    },
+    {
+     "start": 43,
+     "end": 52,
+     "before": "pie torch",
+     "after": "PyTorch",
+     "kind": "term"
+    }
+   ],
+   "accepted": [
+    0,
+    1,
+    2
+   ],
+   "rejected": [],
+   "display": "we moved Kubernetes and Postgres and PyTorch and engine ex to the new rack while the others read the notes"
+  },
+  {
+   "id": "many-listed-fixes",
+   "text": "we moved cooper netties and post grass and pie torch and engine ex to the new rack while the others read the notes",
+   "terms": [
+    {
+     "source": "cooper netties",
+     "target": "Kubernetes",
+     "kind": "term"
+    },
+    {
+     "source": "post grass",
+     "target": "Postgres",
+     "kind": "term"
+    },
+    {
+     "source": "pie torch",
+     "target": "PyTorch",
+     "kind": "term"
+    },
+    {
+     "source": "engine ex",
+     "target": "nginx",
+     "kind": "term"
+    }
+   ],
+   "proposals": [
+    {
+     "start": 9,
+     "end": 23,
+     "before": "cooper netties",
+     "after": "Kubernetes",
+     "kind": "term"
+    },
+    {
+     "start": 28,
+     "end": 38,
+     "before": "post grass",
+     "after": "Postgres",
+     "kind": "term"
+    },
+    {
+     "start": 43,
+     "end": 52,
+     "before": "pie torch",
+     "after": "PyTorch",
+     "kind": "term"
+    },
+    {
+     "start": 57,
+     "end": 66,
+     "before": "engine ex",
+     "after": "nginx",
+     "kind": "term"
+    }
+   ],
+   "accepted": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "rejected": [],
+   "display": "we moved Kubernetes and Postgres and PyTorch and nginx to the new rack while the others read the notes"
   }
  ]
 }

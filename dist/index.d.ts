@@ -342,7 +342,8 @@ export declare function replayVoiceStreamEvents(events: Iterable<unknown>, optio
 /**
  * Unified transcript receiver accepting both segmentIndex and segmentId event families.
  * A segment whose range does not fit is `invalid`, but it had text: at least one sample more than the confirmed ones is then missing,
- * and finish() is `incomplete` until a final covers it.
+ * and finish() is `incomplete` until a final covers it. A new segment that arrives during a pause is missing audio too. Without sample
+ * positions it stays in `unconfirmed` until its key is accepted.
  * Untagged events are accepted until the first tagged event binds a recordingId; use one receiver per untagged recording.
  */
 export type TranscriptReceiverOptions = {

@@ -170,7 +170,10 @@ Frozen 20-clip manifest (7 LibriSpeech `en`, 7 FLEURS `zh`, 6 ASCEND `mixed`; 24
 | 0.6B, baseline `e6a71fa` | 4.60% / 4.22% / 3.25% | ~1,396 s (1,622.6 s total) | 1,498.7 s | 396.8 / 657.6 (`without_partial=0`) | 500.0 / 599.3 | — |
 | 0.6B, v0.3.0 `--partial-full-s 30` | 4.60% / 4.22% / 3.25% | 1,421.1 s (1,647.5 s total) | 1,523.6 s | 376.2 / 624.8 (`without_partial=0`) | 498.5 / 541.8 | 3.23% |
 | 0.6B, v0.3.0 default (`partial_full_s=4`) | **4.60% / 4.22% / 3.25%** | **689.3 s** (915.7 s total, **2.06x less partial audio**) | **791.8 s** | **374.4 / 625.7** (`without_partial=0`) | **498.5 / 541.8** | **6.14%** |
-| 1.7B, v0.3.0 default (`partial_full_s=4`) | **2.30% / 3.80% / 1.95%** | **661.5 s** (887.9 s total) | **764.0 s** | **433.9 / 592.8** (`without_partial=0`) | **509.4 / 854.9** | **6.41%** |
+| 1.7B, v0.3.0 `--partial-full-s 30` | 2.30% / 3.80% / 1.95% | 1,372.1 s (1,598.5 s total) | 1,474.6 s | 405.0 / 422.6 (`without_partial=0`) | 500.0 / 604.8 | 3.53% |
+| 1.7B, v0.3.0 default (`partial_full_s=4`) | **2.30% / 3.80% / 1.95%** | **689.8 s** (916.2 s total, **1.99x less partial audio**) | **792.3 s** | **403.6 / 423.3** (`without_partial=0`) | **498.5 / 541.8** | **6.51%** |
+
+The two 1.7B rows are one pair of runs, one after the other, with a load average of 1 to 3. `--partial-full-s 30` uses full previews, as `e6a71fa` does. An earlier run of the 1.7B default on a busier machine had a p95 of 592.8 ms for the first partial and 854.9 ms for the end of speech, with the same error rates.
 
 **Trade-off note:** Because Qwen3-ASR (`mlx-audio` 0.6.9) and `faster-whisper` 1.2.1 expose no public streaming encoder/KV resume API, windowing applies only to partials after 4 s (`partial_full_s=4`). Finals still decode the complete utterance, so final WER/CER/MER is identical by construction. On 2–20 s real utterances, partial audio drops ~2.06x (10.84x applies to continuous 20 s speech with an engine that keeps up), while live preview prefix error rises from 3.23% to 6.14% on 0.6B (`en` 3.06% -> 5.32%, `zh` 2.33% -> 4.69%, `mixed` 4.47% -> 8.62%). Pass `LiveOptions(partial_full_s=30)` if preview stability matters more than partial decode volume.
 
@@ -180,8 +183,8 @@ Command: `python3 bench_review.py --json` against `fixtures/review-eval-corpus.j
 
 | Mode | Cases (must-fix / must-not-touch) | Recall | Precision | FP / FN | Broken edits / applied | Number / negation edits | Review time median / p95 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Glossary-only (`glossary_reviewer`) | 64 (38 / 26) | 100.0% (76/76) | 100.0% (76/76) | 0 / 0 | 0.0% (0/76) | 0 / 0 | 0.17 ms / 0.55 ms |
-| Proposals stored in the corpus, no model (validator gate) | 88 (30 / 58) | 100.0% (35/35) | 100.0% (35/35) | 0 / 0 | 0.0% (0/35) | 0 / 0 | 0.06 ms / 0.22 ms |
+| Glossary-only (`glossary_reviewer`) | 64 (38 / 26) | 100.0% (76/76) | 100.0% (76/76) | 0 / 0 | 0.0% (0/76) | 0 / 0 | 0.18 ms / 0.58 ms |
+| Proposals stored in the corpus, no model (validator gate) | 88 (30 / 58) | 100.0% (35/35) | 100.0% (35/35) | 0 / 0 | 0.0% (0/35) | 0 / 0 | 0.06 ms / 0.24 ms |
 
 The second row replays good and bad proposals that a person wrote into the corpus. Its 100% measures the rules, not a model: what a reviewer of your own finds is not measured here.
 
@@ -189,8 +192,8 @@ On the corpus's mixed-speech cases, error rate moved from 7.10% to 0.00% (glossa
 
 ### Unified receiver and v0.3.0 TypeScript bundles
 
-- **10,000-replay disconnect fuzz (`test_hardening.mjs`):** 5,000 index-mode + 5,000 ID-mode seeded runs (5,050 without `recordingId`, 12,147 disconnects, 58,986 commits, 726 overflow runs) completed in ~0.3 s with **0 duplicate commits**, **0 silent drops**, and **0 partial leaks into `finalText`**. A second run of 10,000 index streams with wrong ranges ended 0 times as `completed` without a final.
-- **Published gzip-9 bundle sizes (`test_package.mjs`):** `dist/index.js` **11,470 B** (budget 11,479 B), `dist/pcm.js` **2,104 B** (budget 2,105 B), `dist/display.js` **8,985 B** (budget 9,734 B), `dist/review.js` **8,117 B** (budget 8,132 B). Most of `review.js` is lists: numbers, dates, units, currencies and negations in two languages, and character ranges that must be the same in Python.
+- **10,000-replay disconnect fuzz (`test_hardening.mjs`):** 5,000 index-mode + 5,000 ID-mode seeded runs (5,050 without `recordingId`, 12,147 disconnects, 58,986 commits, 726 overflow runs) completed in ~0.3 s with **0 duplicate commits**, **0 silent drops**, and **0 partial leaks into `finalText`**. A second run of 10,000 index streams with wrong ranges ended 0 times as `completed` without a final. A third run of 10,000 streams without `input` events, with samples, with bare indexes and with IDs, sends segments also during a pause: 0 ended as `completed` without one of them.
+- **Published gzip-9 bundle sizes (`test_package.mjs`):** `dist/index.js` **11,458 B** (budget 11,479 B), `dist/pcm.js` **2,104 B** (budget 2,105 B), `dist/display.js` **8,985 B** (budget 9,734 B), `dist/review.js` **8,125 B** (budget 8,132 B). Most of `review.js` is lists: numbers, dates, units, currencies and negations in two languages, and character ranges that must be the same in Python.
 
 ## Older measurements
 

@@ -1,6 +1,7 @@
 """The review layer: the rules for edits, the glossary, the controller, and the option of the command."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -46,7 +47,13 @@ class CorpusTests(unittest.TestCase):
     def test_the_frozen_files_are_unchanged(self) -> None:
         digests = [hashlib.sha256(data).hexdigest() for data in (GLOSSARY.read_bytes(), CORPUS_BYTES)]
         self.assertEqual(digests, ["8a88ced19ff8ecd8d7d75fa42dec9f5c816b262315c58c805fc13667825b2fbe",
-                                   "251b98cce9b35ceadcf7d087a90c8d80bb657f92848aaca93c06977975ba81a3"])
+                                   "fb0f39e01a76ffe4127952cb35399ce0727aaa90fd76b4e32515f96e30fee81e"])
+        answers = json.loads(CORPUS_BYTES)  # Everything but the labels, so that a better label cannot hide another answer.
+        del answers["status"]
+        for part in ("glossary_cases", "proposer_cases"):
+            answers[part] = [{key: value for key, value in case.items() if key not in ("category", "notes")} for case in answers[part]]
+        self.assertEqual(hashlib.sha256(json.dumps(answers, sort_keys=True).encode()).hexdigest(),
+                         "aa69dce5aa456f68d71aff625d54a2fdc5bdfde708141721b462d659a426c850")
         self.assertGreaterEqual(len(CORPUS["glossary_cases"]) + len(CORPUS["proposer_cases"]), 120)
 
     def test_every_glossary_pair_passes_the_rules(self) -> None:
@@ -180,7 +187,8 @@ class ValidatorTests(unittest.TestCase):
         outcome = validate_review(text, [edit(i, i + 8, "road map", "roadmap", "spacing") for i in at])
         self.assertEqual(len(outcome.edits), 256)
         self.assertLess(time.perf_counter() - started, 2)
-        for text in ("a" * 40_000, "1," * 20_000, "one-" * 10_000, "n" * 40_000, "一" * 40_000, "$" * 40_000):
+        for text in ("a" * 40_000, "1," * 20_000, "one-" * 10_000, "n" * 40_000, "一" * 40_000, "$" * 40_000, "上" * 40_000, "每上" * 20_000,
+                     "next " * 10_000, "end of the " * 5_000, "三个" * 20_000, "年" * 40_000):
             started = time.perf_counter()
             validate_review(text, [edit(5, 6, text[5], "x", "term")])
             self.assertLess(time.perf_counter() - started, 2)
@@ -460,13 +468,14 @@ class ControllerTests(unittest.TestCase):
 
     def test_a_callback_that_ends_its_thread_does_not_end_the_reviews(self) -> None:
         def callback(snapshot):
-            if snapshot.state != "committed":  # That one runs on the thread of the host.
+            if snapshot.state != "committed":
                 raise SystemExit(CANARY)
 
         controller = self.controller(on_change=callback)
         with patch("sys.stderr", new=io.StringIO()) as err:
             for name in "ab":
-                controller.commit(name, self.TEXT)
+                with contextlib.suppress(SystemExit):  # The thread that commits can also be the one that tells of `reviewing`.
+                    controller.commit(name, self.TEXT)
                 self.assertTrue(controller.wait(5))
                 self.assertEqual((controller.snapshot(name).state, controller.snapshot(name).error), ("reviewed", None))
         self.assertEqual((controller.stats()["callback_errors"], err.getvalue()), (4, ""))
@@ -492,6 +501,26 @@ class ControllerTests(unittest.TestCase):
             time.sleep(0.05)
             self.assertEqual((asked, controller.snapshot("a").state, controller.stats()["late"]), ([], "skipped", 0))
             self.assertEqual(controller.commit("a", self.TEXT).state, "skipped")  # Also after close().
+
+    def test_the_reviewer_is_asked_after_the_callback_heard_of_it(self) -> None:
+        """The thread that commits can still be in the callback for `committed` when the review starts on its own thread."""
+        asked = []
+        controller = self.controller(lambda request: asked.append(1) or [])
+        controller._on_change = lambda s: time.sleep(0.1) if s.state == "committed" else s.state == "reviewing" and controller.cancel()
+        controller.commit("a", self.TEXT)
+        self.assertTrue(controller.wait(5))
+        time.sleep(0.05)
+        self.assertEqual((asked, controller.snapshot("a").state, controller.stats()["late"]), ([], "skipped", 0))
+
+    def test_a_callback_can_wait_for_the_review(self) -> None:
+        for state in ("committed", "reviewing"):
+            waited = []
+            controller = self.controller()
+            controller._on_change = lambda s: s.state == state and waited.append(controller.wait(0.5))
+            controller.commit("a", self.TEXT)
+            self.assertTrue(controller.wait(5))
+            if state == "committed":  # The review runs on another thread, so it can end meanwhile.
+                self.assertEqual((waited, controller.snapshot("a").state), ([True], "reviewed"))
 
     def test_kept_utterances_have_a_limit(self) -> None:
         with patch.object(review, "_MAX_KEPT", 3):

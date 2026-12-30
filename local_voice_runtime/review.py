@@ -14,7 +14,7 @@ rules refuse each change of a number, a date or a negation, of repeated words, a
 """
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -38,7 +38,9 @@ _KINDS = frozenset(("term", "homophone", "punctuation", "spacing", "casing"))
 _MAX_EDITS = 256
 _MAX_EDIT_CHARS = 256
 _MAX_KEPT = 4096  # Utterances whose text a controller keeps for undo.
-_SHRINK, _GROW = -3, 2  # How many words one fix may take away or add. "okay" to "okay I agree to pay" is no fix of a word.
+# How many words the fixes of one text may take away or add, together. "okay" to "okay I agree to pay" is no fix of a word, also not
+# in two parts.
+_SHRINK, _GROW = 3, 2
 _WORD_KINDS = ("term", "homophone")
 _CONTEXT = 200  # Characters on each side of one edit that its own check reads. The whole text is checked once at the end.
 
@@ -117,9 +119,9 @@ _Rejected = list[tuple[ReviewRejection, int]]
 
 # --- The rules. Each character class is written out: Python and JavaScript know different Unicode versions. ---
 
-_HAN = r"\u3005-\u3007\u3021-\u3029\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3105-\u312f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
+_HAN = r"\u3005-\u3007\u3021-\u3029\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3105-\u312f\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
 _LETTERS = (
-    r"0-9A-Za-z\u00aa\u00b2\u00b3\u00b5\u00b9\u00ba\u00bc-\u00be\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u1fff\u20d0-\u20ff\u2100-\u218f"
+    r"0-9A-Za-z\u00aa\u00b2\u00b3\u00b5\u00b9\u00ba\u00bc-\u00be\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u1fff\u20d0-\u218f"
     r"\u2460-\u24ff\u2c00-\u2dff\ua640-\ud7ff\ufe20-\ufe2f\uff10-\uff19\uff21-\uff3a\uff41-\uff5a\uff66-\uffdc"
     r"\U00010000-\U0001cfff\U0001d400-\U0001efff"
 )
@@ -129,7 +131,7 @@ _HAS_LETTER = re.compile(f"[{_LETTERS}]")
 
 # A border before one of these, or after U+200D, is inside a character.
 _MARK = re.compile(
-    r"[\u0300-\u036f\u0483-\u0489\u0591-\u05c7\u064b-\u065f\u093a-\u093c\u093e-\u094f\u0e31\u0e34-\u0e3a\u0e47-\u0e4e\u1160-\u11ff"
+    r"[\u0300-\u036f\u0483-\u0489\u0591-\u05c7\u064b-\u065f\u093a-\u094f\u0e31-\u0e3a\u0e47-\u0e4e\u1160-\u11ff"
     r"\u1ab0-\u1aff\u1dc0-\u1dff\u200d\u20d0-\u20ff\u3099\u309a\ufe00-\ufe0f\ufe20-\ufe2f\U0001f3fb-\U0001f3ff\U000e0020-\U000e01ef]"
 )
 _FLAG = re.compile(r"[\U0001f1e6-\U0001f1ff]")
@@ -140,7 +142,7 @@ _HIDDEN = re.compile(
     + "".join(chr(plane * 0x10000 + 0xFFFE) + chr(plane * 0x10000 + 0xFFFF) for plane in range(1, 17)) + "]"
 )
 
-_SPACES = r"\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+_SPACES = r"\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 # What an edit of this kind may add or remove. Everything else must stay, in its order.
 _FREE = {
     "spacing": re.compile(rf"[{_SPACES}\-/._·]+"),
@@ -160,8 +162,7 @@ _ZEROS = (
     "11da0 11de0 11f50 16130 16a60 16ac0 16b50 16d70 1ccf0 1d7ce 1d7d8 1d7e2 1d7ec 1d7f6 1e140 1e2f0 1e4f0 1e5f1 1e950 1fbf0"
 )
 _DIGIT = (
-    r"0-9\u00b2\u00b3\u00b9\u00bc-\u00be\u2070-\u2089\u2150-\u218b\u2460-\u249b\u24ea-\u24ff\u2776-\u2793\u3220-\u3229\u3248-\u325f\u3280-\u3289"
-    r"\u32b1-\u32cb\u3358-\u3370\u33e0-\u33fe" + "".join(f"{chr(int(zero, 16))}-{chr(int(zero, 16) + 9)}" for zero in _ZEROS.split())
+    r"0-9\u00b2\u00b3\u00b9\u00bc-\u00be\u2070-\u2089\u2150-\u218b\u2460-\u24ff\u2776-\u2793\u3220-\u32cb\u3358-\u33fe" + "".join(f"{chr(int(zero, 16))}-{chr(int(zero, 16) + 9)}" for zero in _ZEROS.split())
 )
 _ZH_NUMBER = "零〇一二两兩三四五六七八九十百千万萬亿億半廿卅俩仨壹贰貳叁參肆伍陆陸柒捌玖拾佰仟\u3021-\u3029"
 _EDGE = r"0-9a-z_\u00c0-\u024f\u0300-\u036f"  # No English word starts or ends beside one of these.
@@ -169,7 +170,7 @@ _MONEY = r"$€£¢¥₩₹₽\uffe0\uffe1\uffe5%‰°№"
 # Units that can also stand two words behind the number, as in "5 square feet", and units that stand beside it only.
 _UNIT_WORD = (
     r"(?:(?:kilo|centi|milli)?(?:(?:me|li)t(?:er|re)|gram)s?|feet|foot|inch(?:es)?|"
-    r"(?:mile|yard|ounce|ton|degree|second|minute|hour|day|night|week|month|quarter|year)s?)"
+    r"(?:mile|yard|ounce|ton|gallon|pint|degree|second|minute|hour|day|night|week|month|quarter|year|decade)s?|centur(?:y|ies))"
 )
 _UNITS = rf"(?:percent|[ap]m|mph|lbs?|oz|[ckmgt]?(?:[mgbsw]|wh|hz?)|{_UNIT_WORD})"
 _CARDINAL = (
@@ -179,12 +180,14 @@ _CARDINAL = (
 # The other numbers, the names of days, months and parts of a day, and money.
 _NUMBER_WORD = (
     rf"(?:{_CARDINAL}(?:th)?|first|second|third|(?:fif|eigh|nin|twelf)th|minus|half|once|twice|double|triple|quarters?(?= of )|"
-    r"mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun|yester|to)day|tomorrow|tonight|"
-    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|(?:nov|dec)(?:ember)?|"
-    r"morning|(?:after)?noon|evening|(?:mid)?night|midday|weekend|(?:dai|hour|week|month|year)ly|ago|later|"
+    r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?|(?:yester|to)day|tomorrow|tonight|"
+    r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:r?uary|ch|il|ust|(?:em|o)ber)?|"
+    r"morning|(?:after)?noon|evening|(?:mid)?night|midday|weekend|(?:dai|hour|week|month|year)ly|ago|later|before|after|"
     r"(?:dollar|cent|euro|pound|rupee|ruble|peso|franc)s?|yen|yuan|(?:us|hk|tw|nt|sg|au|ca)d|eur|gbp|jpy|cny|rmb|krw|inr|chf)"
 )
-_BEFORE_DATE = r"(?:last|next|this|past|previous|coming|every|each|per|an?)"
+# "end of the week" and "early next month" too. The other side of each pair, as "beginning", then needs no place in the list.
+_BEFORE_DATE = r"(?:last|next|this|past|previous|coming|every|each|per|an?|early|late|start|end)[ \-]+(?:(?:of|at|in|the|last|next|this) +){0,3}"
+_SOME = r"(?:(?:few|several|couple(?: of)?|business|working) +)?"
 _FAR_UNIT = rf"(?: [a-z]+){{1,2}} {_UNIT_WORD}"
 # Each run with a digit or a sign for money, with what belongs to it: v2.1, PR-104, 1,500, 2026-04-14, $19.99, 5 km, 5 square feet.
 _RUN = re.compile(
@@ -193,17 +196,22 @@ _RUN = re.compile(
 )
 _AMOUNT = re.compile(f"[{_DIGIT}{_MONEY}]")
 _WORDS = re.compile(
-    rf"(?<![{_EDGE}])(?:{_BEFORE_DATE} +(?:(?=[{_DIGIT}])|(?:{_NUMBER_WORD}|{_UNIT_WORD})(?![{_EDGE}]))|"
+    rf"(?<![{_EDGE}])(?:{_BEFORE_DATE}(?:(?=[{_DIGIT}])|{_SOME}(?:{_NUMBER_WORD}|{_UNIT_WORD})(?![{_EDGE}]))|"
     rf"(?:{_CARDINAL}|half|once|twice){_FAR_UNIT}(?![{_EDGE}])|{_NUMBER_WORD}(?:[ \-]+(?:and +)?(?:{_NUMBER_WORD}|{_UNITS}))*(?![{_EDGE}]))"
 )
-# A numeral with the measure word after it, the dates that Chinese names without a numeral, and money.
+# A numeral with the measure word after it, the dates that Chinese names without a numeral, and money. A date or a measure keeps
+# what stands behind it: 今年 + 初, 三天 + 前. It does not take the start of another one: 今天 + 中午, 去年 + 前年, 本月 + 前端.
 _ZH_WEEK = "(?:[周週]|星期|[礼禮]拜)"
+_ZH_SIDE = "[前后後](?![天日年晚端])"
+_ZH_AFTER = f"[{_DIGIT}{_ZH_NUMBER}几幾]"
 _ZH_AMOUNT = re.compile(
-    rf"[第负負](?=[{_DIGIT}{_ZH_NUMBER}])|[{_ZH_NUMBER}]+|(?<=[{_DIGIT}{_ZH_NUMBER}])(?:分之|[个個]?[公英海毫厘平立千小星礼禮]?"
-    r"[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜]|[个個])[前后後内內初底末]?|[年月][初底末]|"
-    rf"大?[今明昨后後前当當去][天日年晚早]|{_ZH_WEEK}[日天末]|[上下本这這]+[个個半]?(?:[月季年]|{_ZH_WEEK})|"
-    r"[早晚]上|[清凌早]晨|傍晚|[深半午]夜|白天|[上下中正]午|"
-    r"[港台臺日韩韓美欧歐民][币幣元]|英[镑鎊]|[卢盧][比布]|法郎"
+    rf"[{_ZH_NUMBER}]+|(?:(?<={_ZH_AFTER})(?:分之|{_ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加]{{0,4}}"
+    r"[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜钟鐘亩畝仑侖磅夜][钟鐘头頭]?)|"
+    rf"大?[今明昨后後前当當去次每早晚上下中正清凌深午傍白][天日年晚早晨夜午旬]|[早晚]上|{_ZH_WEEK}[日天末]|"
+    rf"[上下本这這那每]{{1,3}}[个個半]?(?:[月季年]度?|{_ZH_WEEK}[日天]?)|[年月季]度?)"
+    rf"(?:{_ZH_SIDE}|[内內初底末]|(?<!天)中(?![午旬]))?|"
+    rf"(?<={_ZH_AFTER})(?:[个個]| ?(?:[ckm][gm]|{_UNIT_WORD})(?![{_EDGE}]))|[第负負前后後上下](?= ?{_ZH_AFTER})|"
+    r"[过過]去|[之以][前后後内內外上下]|[^ ]?[币幣镑鎊]|[港台臺日韩韓美欧歐加澳]元|[卢盧][比布]|法郎"
 )
 # The word after a number is a unit for all that these rules know, whatever its case and the comma before it. A single 一 is not
 # enough: it is also a part of other words.
@@ -211,14 +219,15 @@ _NEAR = re.compile(
     rf"(?:(?<=[{_DIGIT}{_ZH_NUMBER}])(?<!(?<![{_DIGIT}{_ZH_NUMBER}])一)[ ,，、.\-]{{0,2}}(?![{_ZH_NUMBER}年月日号號时時点點分秒天周週元块塊])|"
     rf"(?<![{_EDGE}]){_CARDINAL}(?:[ \-]+(?:and +)?{_CARDINAL})*[ ,.\-]+)([{_HAN}]{{1,3}}|[{_LETTERS}]+)"
 )
-_CODE = re.compile("(?<![A-Za-z])(?:[A-Z]{2,}(?:-[A-Z]{2,})+|[IVX]{2,})(?![A-Za-z])")  # Read in the text itself: ABC-XYZ, volume II.
+# Read in the text itself: ABC-XYZ, volume II, MMXX. Other Roman numerals look like common short names, for example CD and MIDI.
+_CODE = re.compile("(?<![A-Za-z])(?:[A-Z]{2,}(?:-[A-Z]{2,})+|(?:MM)?[IVX]{2,})(?![A-Za-z])")
 _NEGATION = re.compile(
     rf"[不没沒未别別無无非莫勿否毋甭]|(?<![{_EDGE}])(?:(?:no(?:t|r|ne|pe|body|thing|where)?|never|neither|cannot|without)(?![{_EDGE}])|"
-    rf"((?:[a-z]*n['’‘`´]|(?:do(?:es)?|did|is|are|was|were|ca|wo|(?:c|w|sh)ould|ha[ds]|have|must|need|ai|sha|might)n ?)t(?![{_EDGE}])))"
+    rf"((?:[a-z]*n['’‘`´ʼ′]|(?:do(?:es)?|did|is|are|was|were|ca|wo|(?:c|w|sh)ould|ha[ds]|have|must|need|ai|sha|might|dare|ought)n ?)t(?![{_EDGE}])))"
 )
 # Letters of other scripts that look like Latin ones, inside or beside a Latin word: "nоt" with a Cyrillic letter. A Greek mu can be a unit.
 _LOOKALIKE = re.compile("[a-z][\u0370-\u03bb\u03bd-\u058f]|[\u0370-\u03bb\u03bd-\u058f][a-z]|[\U0001d400-\U0001d7cb]")
-_APOSTROPHE = re.compile("(?<=[a-z])['’](?=[a-z])")
+_APOSTROPHE = re.compile("(?<=[a-z])['’ʼ′](?=[a-z])")
 _STOP = re.compile(rf"(?<![{_EDGE}])\.|\.(?![{_EDGE}])|[!?;。｡…\u203c\u2047-\u2049\n\r\u0085\u2028\u2029]")
 
 
@@ -263,26 +272,30 @@ def _protected(text: str, near: bool = False) -> tuple[list[list[_Token]], list[
     # "dont", "don t" and "don't" are one word, but "can't" is another.
     negations = [(*m.span(), re.sub("[^a-z]", "", m[1]) if m[1] else text[m.start():m.end()]) for m in _NEGATION.finditer(folded)]
     codes = [(*match.span(), match[0]) for match in _CODE.finditer(text)]
-    words = [(*m.span(1), m[1]) for m in _NEAR.finditer(folded)] if near else []
+    words = [(*m.span(1), m[1].replace("ʼ", "")) for m in _NEAR.finditer(folded)] if near else []  # An apostrophe that counts as a letter.
     return [runs, tokens(_WORDS), tokens(_ZH_AMOUNT), codes, words], negations
+
+
+def _places(text: str) -> Callable[[int, int], tuple[int, int]]:
+    """How many words begin before `start`, and how many end behind `end`."""
+    spans = [match.span() for match in _units(text)]
+    starts, ends = [span[0] for span in spans], [span[1] for span in spans]
+    return lambda start, end: (bisect_left(starts, start), len(ends) - bisect_right(ends, end))
 
 
 def _loss(old: str, new: str, moved: bool, near: bool = False) -> ReviewRejection | None:
     """The rule that `new` breaks. With `moved`, also "not bad but good" to "bad but not good": the words are all there."""
     (old_numbers, old_negations), (new_numbers, new_negations) = _protected(old, near), _protected(new, near)
-    places = [[match.start() for match in _units(text)] for text in (old, new)] if moved else None
+    places = [_places(text) for text in (old, new)] if moved else []
     reason: ReviewRejection
     for reason, before, after in (*(("number", *pair) for pair in zip(old_numbers, new_numbers)), ("negation", old_negations, new_negations)):
         if [token[2] for token in before] != [token[2] for token in after]:
             return reason
-        if places is None:
-            continue
-        for (start, end, _), (new_start, new_end, _) in zip(before, after):
-            if (
-                bisect_left(places[0], start) != bisect_left(places[1], new_start)
-                and len(places[0]) - bisect_left(places[0], end) != len(places[1]) - bisect_left(places[1], new_end)
-            ):
-                return reason
+        if places and any(
+            places[0](start, end)[0] != places[1](new_start, new_end)[0] and places[0](start, end)[1] != places[1](new_start, new_end)[1]
+            for (start, end, _), (new_start, new_end, _) in zip(before, after)
+        ):
+            return reason
     return None
 
 
@@ -298,9 +311,25 @@ def _is_listed(edit: ReviewEdit, pairs: frozenset[tuple[str, str]]) -> bool:
     return (_lower(edit.before), _lower(edit.after)) in pairs
 
 
-def _is_too_much(text: str, changed: int) -> bool:
-    """More than 40% of the words. A short text needs few changes to reach that, so it has no such limit."""
-    return len(text) >= 20 and changed * 5 > len(_units(text)) * 2
+def _excess(text: str, edits: Iterable[ReviewEdit], pairs: frozenset[tuple[str, str]]) -> ReviewRejection | None:
+    """More than 40% of the words change, or more words come or go than fixes of words need.
+
+    A short text needs few changes to reach 40%, so it has no such limit. Words that come do not pay for words that go.
+    """
+    changed = added = removed = 0
+    for edit in edits:
+        before, after = len(_units(edit.before)), len(_units(edit.after))
+        changed += max(before, after, 1)
+        if edit.kind in _WORD_KINDS and not _is_listed(edit, pairs):
+            added += max(0, after - before)
+            removed += max(0, before - after)
+    if len(text) >= 20 and changed * 5 > len(_units(text)) * 2:
+        return "too-much"
+    return "sentence" if added > _GROW or removed > _SHRINK else None
+
+
+def _look_alikes(text: str) -> int:
+    return len(_LOOKALIKE.findall(text.translate(_FOLD)))
 
 
 def _refuse(text: str, edit: ReviewEdit, pairs: frozenset[tuple[str, str]]) -> ReviewRejection | None:
@@ -316,24 +345,21 @@ def _refuse(text: str, edit: ReviewEdit, pairs: frozenset[tuple[str, str]]) -> R
     if reason is not None:
         return reason
     plain_old, plain_new = old.translate(_FOLD), new.translate(_FOLD)
-    if len(_LOOKALIKE.findall(plain_new)) > len(_LOOKALIKE.findall(plain_old)):
+    if _look_alikes(new) > _look_alikes(old):
         return "control-character"
     if _repeats(after) < _repeats(before):  # Its context comes later: two edits can fix both of two repeated words.
         return "repetition"
-    counts = len(_units(before)), len(_units(after))
     if kind in _FREE:
         same = _FREE[kind].sub("", before).lower() == _FREE[kind].sub("", after).lower()
     elif kind == "casing":
         same = before.lower() == after.lower()
     else:
-        same = min(counts) > 0
+        same = bool(_units(before) and _units(after))
     if not same or len(_APOSTROPHE.findall(plain_new)) < len(_APOSTROPHE.findall(plain_old)) and kind == "punctuation":
         return "kind"  # "we're" without its apostrophe is another word.
     if kind != "punctuation" and _STOP.findall(plain_old) != _STOP.findall(plain_new):
         return "sentence"
-    if kind in _WORD_KINDS and not listed and not _SHRINK <= counts[1] - counts[0] <= _GROW:
-        return "too-much" if _is_too_much(text, max(counts)) else "sentence"
-    return None
+    return _excess("", (edit,), pairs) and _excess(text, (edit,), pairs)  # The 40% alone is a matter of all edits together.
 
 
 def _splits(text: str, at: int) -> bool:
@@ -417,13 +443,10 @@ def _validate(text: str, proposals: object, pairs: frozenset[tuple[str, str]]) -
         batch = _loss(text, shown, False)
         if batch is None and _repeats(shown) < _repeats(text):
             batch = "repetition"
-        if batch is None and len(text) < 20:  # One fix can be more than the limit of a short text. All together stay as small as one.
-            growth = sum(len(_units(edit.after)) - len(_units(edit.before)) for edit in edits
-                         if edit.kind in _WORD_KINDS and not _is_listed(edit, pairs))
-            batch = None if _SHRINK <= growth <= _GROW else "sentence"
-        elif batch is None:
-            changed = sum(max(len(_units(edit.before)), len(_units(edit.after)), 1) for edit in edits)
-            batch = "too-much" if _is_too_much(text, changed) else None
+        if batch is None and _look_alikes(shown) > _look_alikes(text):  # "n", "о" and "t" from three edits.
+            batch = "control-character"
+        if batch is None:
+            batch = _excess(text, edits, pairs)
         if batch is not None:
             rejected += ((batch, index) for index, _ in kept)
             edits, shown = (), text
@@ -613,6 +636,7 @@ class ReviewController:
         self._open: dict[str, _Utterance] = {}  # Committed or reviewing.
         self._outbox: deque[ReviewSnapshot] = deque()
         self._speaker: int | None = None  # The thread that calls on_change now.
+        self._speaker_waits = 0  # Above 0 while on_change itself calls wait().
         self._threads: list[threading.Thread] = []
         self._closed = False
         self._counts = dict.fromkeys(("committed", "reviewed", "unchanged", "skipped", "timeouts", "failed", "malformed", "rejected", "busy",
@@ -674,7 +698,13 @@ class ReviewController:
         """Wait until no review runs and on_change has returned. False when the time is over first."""
         me = threading.get_ident()
         with self._changed:
-            return self._changed.wait_for(lambda: not self._open and (self._speaker == me or not (self._outbox or self._speaker)), timeout)
+            inside = self._speaker == me
+            self._speaker_waits += inside
+            self._changed.notify_all()
+            try:
+                return self._changed.wait_for(lambda: not self._open and (inside or not (self._outbox or self._speaker)), timeout)
+            finally:
+                self._speaker_waits -= inside
 
     def stats(self) -> dict[str, int]:
         with self._changed:
@@ -780,12 +810,17 @@ class ReviewController:
                 utterance.state = "reviewing"
                 self._tell(utterance)
             self._deliver()
-            with self._changed:
-                if utterance.request is not request or utterance.state != "reviewing":
-                    continue  # on_change ended it.
+
+            def is_over() -> bool:
+                return utterance.request is not request or utterance.state != "reviewing"
+
+            with self._changed:  # Another thread can be the one that calls on_change. It may end this review, so its call comes first.
+                self._changed.wait_for(lambda: is_over() or self._speaker_waits or not (self._outbox or self._speaker))
+                if is_over():
+                    continue
             state, error, outcome = _judge(request, self._reviewer, self._pairs)
             with self._changed:
-                if utterance.request is not request or utterance.state != "reviewing":
+                if is_over():
                     self._counts["late"] += 1
                 elif monotonic() > utterance.deadline:
                     self._counts["late"] += 1

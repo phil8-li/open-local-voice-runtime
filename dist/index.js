@@ -25,9 +25,8 @@ function fits(value, limit) {
     const { read, written } = utf8Encoder.encodeInto(value, scratch);
     return read === value.length && written <= limit;
 }
-const LONE_SURROGATE = /[\ud800-\udfff]/u;
 function wellFormed(text) {
-    return LONE_SURROGATE.test(text) ? text.replace(/[\ud800-\udfff]/gu, "\ufffd") : text;
+    return text.replace(/[\ud800-\udfff]/gu, "\ufffd");
 }
 function repair(snapshot) {
     for (const [key, value] of Object.entries(snapshot)) {
@@ -37,8 +36,8 @@ function repair(snapshot) {
             repair(value);
     }
 }
-function isId(value) {
-    return typeof value === "string" && value.length > 0 && fits(value, VOICE_STREAM_MAX_RECORDING_ID_LENGTH);
+function isId(value, limit = VOICE_STREAM_MAX_RECORDING_ID_LENGTH) {
+    return typeof value === "string" && value.length > 0 && fits(value, limit);
 }
 function assertPositiveSafeInteger(value, name) {
     if (!Number.isSafeInteger(value) || value < 1) {
@@ -77,7 +76,7 @@ function validateTimestamps(raw) {
         const word = field(item, "word");
         const wStart = field(item, "startMs");
         const wEnd = field(item, "endMs");
-        if (typeof word !== "string" || !word || !fits(word, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
+        if (!isId(word, VOICE_STREAM_MAX_TIMESTAMP_WORD_BYTES) ||
             !isOffset(wStart) || !isOffset(wEnd) || wEnd < wStart)
             return null;
         words[i] = { word, startMs: wStart + 0, endMs: wEnd + 0 };
@@ -114,7 +113,7 @@ function validateVoiceStreamEventObject(raw) {
         const isFinal = field(raw, "isFinal");
         const detectedLanguage = field(raw, "detectedLanguage");
         const rawTimestamps = field(raw, "timestamps");
-        if (typeof segmentId !== "string" || !segmentId || !fits(segmentId, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) ||
+        if (!isId(segmentId, VOICE_STREAM_MAX_SEGMENT_ID_LENGTH) ||
             !isOffset(revision) || typeof text !== "string" || !fits(text, VOICE_STREAM_MAX_TEXT_BYTES) ||
             typeof isFinal !== "boolean" ||
             (detectedLanguage !== undefined &&
@@ -511,7 +510,7 @@ function addExtras(raw, segment) {
     }
     if (stableText !== undefined && segment.text.startsWith(stableText))
         segment.stableText = stableText;
-    if (typeof language === "string" && language && fits(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
+    if (isId(language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
         segment.language = wellFormed(language);
     if (typeof levelDbfs === "number" && Number.isFinite(levelDbfs))
         segment.levelDbfs = levelDbfs + 0;
@@ -554,8 +553,7 @@ function longAudioSnapshot(raw, sessionId, optionalSamples = false) {
             const reason = field(obj, "reason");
             const retryHint = field(obj, "retryHint");
             const recoverable = field(obj, "recoverable");
-            if (!isId(reason) || typeof retryHint !== "string" || !retryHint ||
-                !fits(retryHint, VOICE_STREAM_MAX_TEXT_BYTES) || typeof recoverable !== "boolean")
+            if (!isId(reason) || !isId(retryHint, VOICE_STREAM_MAX_TEXT_BYTES) || typeof recoverable !== "boolean")
                 return null;
             return { type, recordingId, reason: wellFormed(reason), retryHint: wellFormed(retryHint), recoverable };
         }
@@ -1104,15 +1102,8 @@ export function createTranscriptReceiver(options = {}) {
         status = next;
         error = detail ? { code, detail: wellFormed(detail) } : { code };
     };
-    const openList = () => {
-        const out = [];
-        for (const [, e] of ledger.open())
-            if (family === "index" || !e.final)
-                out.push({ ...e.segment });
-        if (family === "index")
-            out.sort((a, b) => a.key - b.key);
-        return out;
-    };
+    const openList = () => [...ledger.open()].filter(([, e]) => family === "index" || !e.final)
+        .map(([, e]) => ({ ...e.segment })).sort((a, b) => family === "index" ? a.key - b.key : 0);
     function state() {
         const unconfirmed = openList();
         const p = transcriptJoiner(join);
@@ -1225,44 +1216,45 @@ export function createTranscriptReceiver(options = {}) {
             }
             return ok();
         }
-        if (status !== "recording")
-            return ignore("paused");
-        const isIdx = "segmentIndex" in ev;
-        const evFamily = isIdx ? "index" : "id";
+        const paused = status !== "recording", refuse = (reason) => ignore(paused ? "paused" : reason);
+        const isIdx = "segmentIndex" in ev, evFamily = isIdx ? "index" : "id";
         if (family !== null && family !== evFamily)
-            return ignore("invalid");
-        const seg = isIdx
-            ? {
-                key: ev.segmentIndex, revision: ev.revision, text: ev.text, isFinal: ev.isFinal,
-                ...(ev.kind !== undefined ? { kind: ev.kind } : {}),
-                ...(ev.reason !== undefined ? { reason: ev.reason } : {}),
-                ...(ev.startSample >= 0 ? { startSample: ev.startSample, endSample: ev.endSample } : {}),
-                ...(ev.language !== undefined ? { language: ev.language } : {}),
-            }
-            : {
-                key: ev.segmentId, revision: ev.revision, text: ev.text, isFinal: ev.isFinal,
-                ...(ev.detectedLanguage !== undefined ? { language: ev.detectedLanguage } : {}),
-            };
+            return refuse("invalid");
+        const language = isIdx ? ev.language : ev.detectedLanguage;
+        const seg = {
+            key: isIdx ? ev.segmentIndex : ev.segmentId, revision: ev.revision, text: ev.text, isFinal: ev.isFinal,
+            ...(isIdx && ev.kind !== undefined ? { kind: ev.kind } : {}),
+            ...(isIdx && ev.reason !== undefined ? { reason: ev.reason } : {}),
+            ...(isIdx && ev.startSample >= 0 ? { startSample: ev.startSample, endSample: ev.endSample } : {}),
+            ...(language !== undefined ? { language } : {}),
+        };
         const replace = seg.kind === "gap";
         const check = ledger.check(seg.key, seg.revision, replace);
         if (check === "stale-or-duplicate")
-            return ignore(check);
+            return refuse(check);
         bind();
         family ??= evFamily;
         if (check === "segment-limit") {
             overflow.add(!isIdx || overflow.size >= 256 ? "" : seg.key);
+            if (paused)
+                return ignore("paused");
             error = { code: "segment-overflow" };
             return { status: "overflow", code: "segment-overflow", maxSegments };
         }
         if (seg.startSample !== undefined) {
             const gap = seg.startSample - confirmed, ahead = seg.key - ledger.next();
-            const wrong = gap < ahead || (!ahead && gap);
+            const wrong = paused || gap < ahead || (!ahead && gap);
             hasSamples = true;
             input = Math.max(input, seg.endSample, wrong ? confirmed + 1 : 0);
             if (wrong)
-                return ignore("invalid");
+                return refuse("invalid");
         }
         const prev = ledger.get(seg.key);
+        if (paused) {
+            if (!prev)
+                ledger.put(seg.key, { revision: 0, final: false, segment: { ...seg, isFinal: false } });
+            return ignore("paused");
+        }
         if (replace && prev)
             seg.revision = Math.max(seg.revision, prev.revision + 1);
         ledger.put(seg.key, { revision: seg.revision, final: seg.isFinal, segment: seg });
