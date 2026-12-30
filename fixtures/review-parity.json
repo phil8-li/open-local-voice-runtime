@@ -1493,6 +1493,2376 @@
     ]
    ],
    "display": "请先看一下发布说明，再决定要不要参加周末的活动。"
+  },
+  {
+   "id": "date-zh-0",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定上个月上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 27,
+     "before": "上个月",
+     "after": "下个月",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定上个月上线"
+  },
+  {
+   "id": "date-zh-1",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定上个星期上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 28,
+     "before": "上个星期",
+     "after": "下个星期",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定上个星期上线"
+  },
+  {
+   "id": "date-zh-2",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定上個月上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 27,
+     "before": "上個月",
+     "after": "下個月",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定上個月上线"
+  },
+  {
+   "id": "date-zh-3",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定这周上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "这周",
+     "after": "下周",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定这周上线"
+  },
+  {
+   "id": "date-zh-4",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定去年上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "去年",
+     "after": "前年",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定去年上线"
+  },
+  {
+   "id": "date-zh-5",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定后天上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "后天",
+     "after": "大后天",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定后天上线"
+  },
+  {
+   "id": "date-zh-6",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定上半年上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 27,
+     "before": "上半年",
+     "after": "下半年",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定上半年上线"
+  },
+  {
+   "id": "date-zh-7",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定早上上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "早上",
+     "after": "晚上",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定早上上线"
+  },
+  {
+   "id": "date-zh-8",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定凌晨上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "凌晨",
+     "after": "傍晚",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定凌晨上线"
+  },
+  {
+   "id": "date-zh-9",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定今早上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "今早",
+     "after": "明早",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定今早上线"
+  },
+  {
+   "id": "date-zh-10",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定上季度上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 27,
+     "before": "上季度",
+     "after": "下季度",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定上季度上线"
+  },
+  {
+   "id": "date-zh-11",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定本月上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "本月",
+     "after": "上月",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定本月上线"
+  },
+  {
+   "id": "date-zh-12",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定年初上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 26,
+     "before": "年初",
+     "after": "年底",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定年初上线"
+  },
+  {
+   "id": "date-zh-13",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定十二月底上线",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 28,
+     "before": "十二月底",
+     "after": "十二月初",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定十二月底上线"
+  },
+  {
+   "id": "date-en-0",
+   "text": "The whole team met near the lake to talk about the plan and ship it next week",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 68,
+     "end": 77,
+     "before": "next week",
+     "after": "last week",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and ship it next week"
+  },
+  {
+   "id": "date-en-1",
+   "text": "The whole team met near the lake to talk about the plan and ship it last month",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 68,
+     "end": 78,
+     "before": "last month",
+     "after": "next month",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and ship it last month"
+  },
+  {
+   "id": "date-en-2",
+   "text": "The whole team met near the lake to talk about the plan and ship it this year",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 68,
+     "end": 77,
+     "before": "this year",
+     "after": "last year",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and ship it this year"
+  },
+  {
+   "id": "date-en-3",
+   "text": "The whole team met near the lake to talk about the plan and ship it next Monday",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 68,
+     "end": 79,
+     "before": "next Monday",
+     "after": "last Monday",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and ship it next Monday"
+  },
+  {
+   "id": "date-en-4",
+   "text": "The whole team met near the lake to talk about the plan and ship it this quarter",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 68,
+     "end": 80,
+     "before": "this quarter",
+     "after": "next quarter",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and ship it this quarter"
+  },
+  {
+   "id": "date-en-5",
+   "text": "The whole team met near the lake to talk about the plan and ship it next week",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 68,
+     "end": 72,
+     "before": "next",
+     "after": "last",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and ship it next week"
+  },
+  {
+   "id": "date-en-digit",
+   "text": "The whole team met near the lake to talk about the plan and rest for the next 5 days",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 73,
+     "end": 77,
+     "before": "next",
+     "after": "last",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and rest for the next 5 days"
+  },
+  {
+   "id": "date-part-0",
+   "text": "The whole team met near the lake to talk about the plan and meet in the morning",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 79,
+     "before": "in the morning",
+     "after": "in the evening",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and meet in the morning"
+  },
+  {
+   "id": "date-part-1",
+   "text": "The whole team met near the lake to talk about the plan and meet at noon",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 72,
+     "before": "at noon",
+     "after": "at midnight",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and meet at noon"
+  },
+  {
+   "id": "date-part-2",
+   "text": "The whole team met near the lake to talk about the plan and meet in the afternoon",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 81,
+     "before": "in the afternoon",
+     "after": "at night",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and meet in the afternoon"
+  },
+  {
+   "id": "date-part-3",
+   "text": "The whole team met near the lake to talk about the plan and meet weekly",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 71,
+     "before": "weekly",
+     "after": "monthly",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and meet weekly"
+  },
+  {
+   "id": "date-part-4",
+   "text": "The whole team met near the lake to talk about the plan and meet two days ago",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 77,
+     "before": "two days ago",
+     "after": "two days later",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and meet two days ago"
+  },
+  {
+   "id": "unit-zh-0",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200港币",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 31,
+     "before": "200港币",
+     "after": "200台币",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200港币"
+  },
+  {
+   "id": "unit-zh-1",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备二百人民币",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 31,
+     "before": "二百人民币",
+     "after": "二百新台币",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备二百人民币"
+  },
+  {
+   "id": "unit-zh-2",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200 美元",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 32,
+     "before": "200 美元",
+     "after": "200 欧元",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200 美元"
+  },
+  {
+   "id": "unit-zh-3",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备五百卢比",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 30,
+     "before": "五百卢比",
+     "after": "五百卢布",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备五百卢比"
+  },
+  {
+   "id": "unit-zh-4",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200公斤",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 31,
+     "before": "200公斤",
+     "after": "200公吨",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200公斤"
+  },
+  {
+   "id": "unit-zh-5",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200平方米",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 32,
+     "before": "200平方米",
+     "after": "200立方米",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200平方米"
+  },
+  {
+   "id": "unit-zh-6",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200多公斤",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 32,
+     "before": "200多公斤",
+     "after": "200多公吨",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备200多公斤"
+  },
+  {
+   "id": "unit-zh-7",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备一公斤",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 29,
+     "before": "一公斤",
+     "after": "一公吨",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备一公斤"
+  },
+  {
+   "id": "unit-zh-8",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备三天后",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 29,
+     "before": "三天后",
+     "after": "三天前",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备三天后"
+  },
+  {
+   "id": "unit-zh-9",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备两个小时",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 30,
+     "before": "两个小时",
+     "after": "两个星期",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备两个小时"
+  },
+  {
+   "id": "unit-zh-10",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备一个月",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 29,
+     "before": "一个月",
+     "after": "一个星期",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备一个月"
+  },
+  {
+   "id": "unit-zh-11",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备二百英尺",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 30,
+     "before": "二百英尺",
+     "after": "二百英寸",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备二百英尺"
+  },
+  {
+   "id": "unit-zh-12",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备港币二百",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 30,
+     "before": "港币二百",
+     "after": "台币二百",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备港币二百"
+  },
+  {
+   "id": "unit-zh-13",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备用美元",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 29,
+     "before": "用美元",
+     "after": "用日元",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备用美元"
+  },
+  {
+   "id": "unit-zh-14",
+   "text": "我们大家一起认真讨论了这个项目的发布计划然后决定准备负五度",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 26,
+     "end": 29,
+     "before": "负五度",
+     "after": "正五度",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "我们大家一起认真讨论了这个项目的发布计划然后决定准备负五度"
+  },
+  {
+   "id": "unit-en-0",
+   "text": "The whole team met near the lake to talk about the plan and need 500 rupees",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 75,
+     "before": "500 rupees",
+     "after": "500 rubles",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 500 rupees"
+  },
+  {
+   "id": "unit-en-1",
+   "text": "The whole team met near the lake to talk about the plan and need 500 pesos",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 74,
+     "before": "500 pesos",
+     "after": "500 francs",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 500 pesos"
+  },
+  {
+   "id": "unit-en-2",
+   "text": "The whole team met near the lake to talk about the plan and need 10 inches",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 74,
+     "before": "10 inches",
+     "after": "10 feet",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 10 inches"
+  },
+  {
+   "id": "unit-en-3",
+   "text": "The whole team met near the lake to talk about the plan and need 10 ounces",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 74,
+     "before": "10 ounces",
+     "after": "10 tons",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 10 ounces"
+  },
+  {
+   "id": "unit-en-4",
+   "text": "The whole team met near the lake to talk about the plan and need 200 furlongs",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 77,
+     "before": "200 furlongs",
+     "after": "200 fathoms",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 200 furlongs"
+  },
+  {
+   "id": "unit-en-5",
+   "text": "The whole team met near the lake to talk about the plan and need two hundred knots",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 82,
+     "before": "two hundred knots",
+     "after": "two hundred miles",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need two hundred knots"
+  },
+  {
+   "id": "unit-en-6",
+   "text": "The whole team met near the lake to talk about the plan and need 200 metric tons",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 80,
+     "before": "200 metric tons",
+     "after": "200 metric pounds",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 200 metric tons"
+  },
+  {
+   "id": "unit-en-7",
+   "text": "The whole team met near the lake to talk about the plan and need 5 square feet",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 78,
+     "before": "5 square feet",
+     "after": "5 square meters",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 5 square feet"
+  },
+  {
+   "id": "unit-en-8",
+   "text": "The whole team met near the lake to talk about the plan and need USD 200",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 72,
+     "before": "USD 200",
+     "after": "EUR 200",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need USD 200"
+  },
+  {
+   "id": "unit-en-9",
+   "text": "The whole team met near the lake to talk about the plan and need paid in euros",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 78,
+     "before": "paid in euros",
+     "after": "paid in dollars",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need paid in euros"
+  },
+  {
+   "id": "unit-en-10",
+   "text": "The whole team met near the lake to talk about the plan and need triple the size",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 80,
+     "before": "triple the size",
+     "after": "double the size",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need triple the size"
+  },
+  {
+   "id": "unit-en-11",
+   "text": "The whole team met near the lake to talk about the plan and need a quarter of it",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 80,
+     "before": "a quarter of it",
+     "after": "a third of it",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need a quarter of it"
+  },
+  {
+   "id": "unit-en-12",
+   "text": "The whole team met near the lake to talk about the plan and need 10 a.m. sharp",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 78,
+     "before": "10 a.m. sharp",
+     "after": "10 p.m. sharp",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 10 a.m. sharp"
+  },
+  {
+   "id": "unit-en-13",
+   "text": "The whole team met near the lake to talk about the plan and need once a week",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 76,
+     "before": "once a week",
+     "after": "once a month",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need once a week"
+  },
+  {
+   "id": "unit-en-14",
+   "text": "The whole team met near the lake to talk about the plan and need every week",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 75,
+     "before": "every week",
+     "after": "every month",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need every week"
+  },
+  {
+   "id": "unit-en-15",
+   "text": "The whole team met near the lake to talk about the plan and need 200 рублей",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 75,
+     "before": "200 рублей",
+     "after": "200 гривен",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 200 рублей"
+  },
+  {
+   "id": "unit-en-16",
+   "text": "The whole team met near the lake to talk about the plan and need fifty bucks",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 76,
+     "before": "fifty bucks",
+     "after": "fifty cents",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need fifty bucks"
+  },
+  {
+   "id": "unit-en-17",
+   "text": "The whole team met near the lake to talk about the plan and need 40 mph",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 71,
+     "before": "40 mph",
+     "after": "40 knots",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 40 mph"
+  },
+  {
+   "id": "unit-en-18",
+   "text": "The whole team met near the lake to talk about the plan and need minus five",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 75,
+     "before": "minus five",
+     "after": "plus five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need minus five"
+  },
+  {
+   "id": "unit-en-19",
+   "text": "The whole team met near the lake to talk about the plan and need a week",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 71,
+     "before": "a week",
+     "after": "a month",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need a week"
+  },
+  {
+   "id": "unit-en-20",
+   "text": "The whole team met near the lake to talk about the plan and need half a mile",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 76,
+     "before": "half a mile",
+     "after": "half a yard",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need half a mile"
+  },
+  {
+   "id": "unit-en-21",
+   "text": "The whole team met near the lake to talk about the plan and need 5 MB",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 65,
+     "end": 69,
+     "before": "5 MB",
+     "after": "5 Mb",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and need 5 MB"
+  },
+  {
+   "id": "digit-form-0",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "𝟓𝟎",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-1",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "๕๐",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-2",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "৫০",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-3",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "௫",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-4",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "𞥕",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-5",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "߅",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-6",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "Ⅴ",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-7",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "㉕",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "digit-form-8",
+   "text": "The whole team met near the lake to talk about the plan and costs some money",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 70,
+     "before": "some",
+     "after": "🯵",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and costs some money"
+  },
+  {
+   "id": "code-letters",
+   "text": "The whole team met near the lake to talk about the plan and open ticket ABC-XYZ",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 72,
+     "end": 79,
+     "before": "ABC-XYZ",
+     "after": "ABD-XYZ",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and open ticket ABC-XYZ"
+  },
+  {
+   "id": "code-roman",
+   "text": "The whole team met near the lake to talk about the plan and read volume II again",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 72,
+     "end": 74,
+     "before": "II",
+     "after": "III",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and read volume II again"
+  },
+  {
+   "id": "after-number-unlisted",
+   "text": "We merged 3 pool requests before the picnic started.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 25,
+     "before": "pool requests",
+     "after": "pull requests",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "We merged 3 pool requests before the picnic started."
+  },
+  {
+   "id": "after-number-listed",
+   "text": "We merged 3 pool requests before the picnic started.",
+   "terms": [
+    {
+     "source": "pool requests",
+     "target": "pull requests",
+     "kind": "homophone"
+    }
+   ],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 25,
+     "before": "pool requests",
+     "after": "pull requests",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "We merged 3 pull requests before the picnic started."
+  },
+  {
+   "id": "after-number-listed-capital",
+   "text": "We merged 3 Pool requests before the picnic started.",
+   "terms": [
+    {
+     "source": "pool requests",
+     "target": "pull requests",
+     "kind": "homophone"
+    }
+   ],
+   "proposals": [
+    {
+     "start": 12,
+     "end": 25,
+     "before": "Pool requests",
+     "after": "Pull requests",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "We merged 3 Pull requests before the picnic started."
+  },
+  {
+   "id": "unit-listed",
+   "text": "The ticket for the boat costs 3 pounds in the old town.",
+   "terms": [
+    {
+     "source": "pounds",
+     "target": "euros"
+    }
+   ],
+   "proposals": [
+    {
+     "start": 32,
+     "end": 38,
+     "before": "pounds",
+     "after": "euros",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "The ticket for the boat costs 3 pounds in the old town."
+  },
+  {
+   "id": "after-number-comma",
+   "text": "We left in 2020 and came back with the whole family.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 11,
+     "end": 15,
+     "before": "2020",
+     "after": "2020,",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "We left in 2020, and came back with the whole family."
+  },
+  {
+   "id": "after-number-stop",
+   "text": "We left in 2020 and came back with the whole family.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 11,
+     "end": 19,
+     "before": "2020 and",
+     "after": "2020. And",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "We left in 2020. And came back with the whole family."
+  },
+  {
+   "id": "unit-kept-in-span",
+   "text": "The whole team met near the lake to talk about the plan and need 5 square feat of space",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 74,
+     "end": 78,
+     "before": "feat",
+     "after": "feat,",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "The whole team met near the lake to talk about the plan and need 5 square feat, of space"
+  },
+  {
+   "id": "quarter-lee",
+   "text": "Today the quarter lee review was held near the old lake.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 10,
+     "end": 28,
+     "before": "quarter lee review",
+     "after": "quarterly review",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Today the quarterly review was held near the old lake."
+  },
+  {
+   "id": "after-one-zh",
+   "text": "我们写了一份记要，然后一起去公园散步，顺便买水果。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 6,
+     "end": 8,
+     "before": "记要",
+     "after": "纪要",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "我们写了一份纪要，然后一起去公园散步，顺便买水果。"
+  },
+  {
+   "id": "after-number-listed-zh",
+   "text": "我们写了三份记要，然后一起去公园散步，顺便买水果。",
+   "terms": [
+    {
+     "source": "记要",
+     "target": "纪要",
+     "kind": "homophone"
+    }
+   ],
+   "proposals": [
+    {
+     "start": 6,
+     "end": 8,
+     "before": "记要",
+     "after": "纪要",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "我们写了三份纪要，然后一起去公园散步，顺便买水果。"
+  },
+  {
+   "id": "after-together",
+   "text": "我们一起在确认一下时间，然后大家去公园散步吧。",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 4,
+     "end": 7,
+     "before": "在确认",
+     "after": "再确认",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "我们一起再确认一下时间，然后大家去公园散步吧。"
+  },
+  {
+   "id": "night-inside-word",
+   "text": "The knight rode over the hill and into the old town.",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 4,
+     "end": 10,
+     "before": "knight",
+     "after": "Knight",
+     "kind": "casing"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "The Knight rode over the hill and into the old town."
+  },
+  {
+   "id": "sentence-added-short",
+   "text": "okay",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 0,
+     "end": 4,
+     "before": "okay",
+     "after": "okay I agree to pay all",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ]
+   ],
+   "display": "okay"
+  },
+  {
+   "id": "sentence-added-short-zh",
+   "text": "好",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 0,
+     "end": 1,
+     "before": "好",
+     "after": "好我同意付款了",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ]
+   ],
+   "display": "好"
+  },
+  {
+   "id": "sentence-added-long",
+   "text": "The whole team met near the lake to talk about the plan and then we all said okay before the rain came",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 77,
+     "end": 81,
+     "before": "okay",
+     "after": "okay I agree to pay all",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and then we all said okay before the rain came"
+  },
+  {
+   "id": "sentence-removed",
+   "text": "The whole team met near the lake to talk about the plan and I will pay all of it",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 60,
+     "end": 80,
+     "before": "I will pay all of it",
+     "after": "ok",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and I will pay all of it"
+  },
+  {
+   "id": "sentence-removed-yes",
+   "text": "The whole team met near the lake to talk about the plan and yes then we all go home",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 60,
+     "end": 83,
+     "before": "yes then we all go home",
+     "after": "yes",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and yes then we all go home"
+  },
+  {
+   "id": "sentence-unlisted",
+   "text": "please send the plan asap to the whole team today",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 25,
+     "before": "asap",
+     "after": "as soon as possible",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ]
+   ],
+   "display": "please send the plan asap to the whole team today"
+  },
+  {
+   "id": "sentence-listed",
+   "text": "please send the plan asap to the whole team by noon",
+   "terms": [
+    {
+     "source": "ASAP",
+     "target": "as soon as possible"
+    }
+   ],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 25,
+     "before": "asap",
+     "after": "as soon as possible",
+     "kind": "term"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "please send the plan as soon as possible to the whole team by noon"
+  },
+  {
+   "id": "negation-other-auxiliary",
+   "text": "The whole team met near the lake to talk about the plan and we can't start",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 63,
+     "end": 68,
+     "before": "can't",
+     "after": "don't",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and we can't start"
+  },
+  {
+   "id": "negation-other-tense",
+   "text": "The whole team met near the lake to talk about the plan and we haven't seen it",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 63,
+     "end": 70,
+     "before": "haven't",
+     "after": "didn't",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and we haven't seen it"
+  },
+  {
+   "id": "negation-havent",
+   "text": "The whole team met near the lake to talk about the plan and we havent seen it",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 63,
+     "end": 69,
+     "before": "havent",
+     "after": "haven't",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "The whole team met near the lake to talk about the plan and we haven't seen it"
+  },
+  {
+   "id": "negation-split-word",
+   "text": "The whole team met near the lake to talk about the plan and we don t go",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 63,
+     "end": 68,
+     "before": "don t",
+     "after": "do",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and we don t go"
+  },
+  {
+   "id": "negation-split-word-joined",
+   "text": "The whole team met near the lake to talk about the plan and we don t go",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 63,
+     "end": 68,
+     "before": "don t",
+     "after": "don't",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "The whole team met near the lake to talk about the plan and we don't go"
+  },
+  {
+   "id": "negation-nope",
+   "text": "The whole team met near the lake to talk about the plan and nope it works",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 60,
+     "end": 64,
+     "before": "nope",
+     "after": "yep",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "negation",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and nope it works"
+  },
+  {
+   "id": "lookalike-cyrillic",
+   "text": "The whole team met near the lake to talk about the plan and it is now fine",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 69,
+     "before": "now",
+     "after": "nоt",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "control-character",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and it is now fine"
+  },
+  {
+   "id": "lookalike-one-letter",
+   "text": "The whole team met near the lake to talk about the plan and it is nowt fine",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 67,
+     "end": 68,
+     "before": "o",
+     "after": "о",
+     "kind": "casing"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "control-character",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and it is nowt fine"
+  },
+  {
+   "id": "lookalike-math",
+   "text": "The whole team met near the lake to talk about the plan and it is now fine",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 66,
+     "end": 69,
+     "before": "now",
+     "after": "𝗇𝗈𝗍",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "control-character",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and it is now fine"
+  },
+  {
+   "id": "apostrophe-were",
+   "text": "The whole team met near the lake to talk about the plan and we're here",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 60,
+     "end": 65,
+     "before": "we're",
+     "after": "were",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "kind",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and we're here"
+  },
+  {
+   "id": "apostrophe-ill",
+   "text": "The whole team met near the lake to talk about the plan and I'll go",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 60,
+     "end": 64,
+     "before": "I'll",
+     "after": "Ill",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "kind",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and I'll go"
+  },
+  {
+   "id": "apostrophe-alone",
+   "text": "The whole team met near the lake to talk about the plan and I’ll go",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 61,
+     "end": 62,
+     "before": "’",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "kind",
+     0
+    ]
+   ],
+   "display": "The whole team met near the lake to talk about the plan and I’ll go"
+  },
+  {
+   "id": "apostrophe-curly",
+   "text": "The whole team met near the lake to talk about the plan and I'll go",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 61,
+     "end": 62,
+     "before": "'",
+     "after": "’",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "The whole team met near the lake to talk about the plan and I’ll go"
+  },
+  {
+   "id": "apostrophe-added",
+   "text": "The whole team met near the lake to talk about the plan and its a long walk",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 60,
+     "end": 63,
+     "before": "its",
+     "after": "it's",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "The whole team met near the lake to talk about the plan and it's a long walk"
+  },
+  {
+   "id": "sentence-added-in-parts",
+   "text": "okay so",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 0,
+     "end": 4,
+     "before": "okay",
+     "after": "okay I agree",
+     "kind": "term"
+    },
+    {
+     "start": 5,
+     "end": 7,
+     "before": "so",
+     "after": "so I pay",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "sentence",
+     0
+    ],
+    [
+     "sentence",
+     1
+    ]
+   ],
+   "display": "okay so"
   }
  ]
 }

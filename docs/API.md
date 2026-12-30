@@ -236,7 +236,7 @@ Data types: `DisplayRange`, `DisplayTimeRange`, `DisplaySegment`, `DisplaySpan`,
 
 ### Optional post-utterance review layer
 
-Optional display-only review of final commits (`local_voice_runtime.review`, lazily exported from `local_voice_runtime`, standard library only, zero model loading). **Recognized text (`Partial`, `Commit`, journals, raw events) is never altered.** Every proposed edit passes a deterministic 15-rule validator (`validate_review`) that rejects out-of-bounds/overlapping/split-grapheme spans, invisible control characters, any modification to numbers/dates/amounts/codes (including notation changes like `二十` -> `20`), negation changes (`不`, `没`, `not`, `no`, `never`, `n't`), deleting repeated words, whole-sentence additions/deletions, unapproved translations, and batch rewrites above 40% of units (skipped only for sentences under 20 code points). Spoken dictation is strictly data (`ReviewRequest.text`), so prompt-injection attempts cannot bypass the validator.
+Optional display-only review of final commits (`local_voice_runtime.review`, lazily exported from `local_voice_runtime`, standard library only, zero model loading). **Recognized text (`Partial`, `Commit`, journals, raw events) is never altered.** Every proposed edit passes a deterministic 15-rule validator (`validate_review`) that rejects out-of-bounds/overlapping/split-grapheme spans, invisible control characters, any modification to numbers/dates/amounts/codes (including notation changes like `二十` -> `20`), negation changes (`不`, `没`, `not`, `no`, `never`, `n't`), deleting repeated words, more than two words added or three removed by one fix (a sentence without punctuation), unapproved translations, and batch rewrites above 40% of units (skipped only for sentences under 20 code points). A date can be without a digit (`上个月`, `next week`, `morning`). The word after a number counts as its unit, whatever it is. A fix that is a pair in `terms`, without regard to A-Z case, may change such a word, the language, and any number of words, but never a listed unit, a currency or a negation. Spoken dictation is strictly data (`ReviewRequest.text`), so prompt-injection attempts cannot bypass the validator.
 
 ```python
 from local_voice_runtime import ReviewController, ReviewTerm, glossary_reviewer, join_punctuation
@@ -253,7 +253,7 @@ print(join_punctuation(["增长１０％", "-5%"]))               # 增长１０
 | Name | What it does |
 | --- | --- |
 | `validate_review(text, proposals, *, terms=())` | Pure 15-rule validator returning `ReviewOutcome(text, edits, rejected)` without touching original text |
-| `glossary_reviewer(terms)` | Offline non-AI `Reviewer` (longest source first, then leftmost, ASCII case-insensitive, word boundaries, `not_after`/`not_before` guards) |
+| `glossary_reviewer(terms)` | Offline non-AI `Reviewer` (longest source first, then leftmost, ASCII case-insensitive, word boundaries, `not_after`/`not_before` guards). A capital at the start of a sentence stays (`Pool request` -> `Pull request`), but not in a name with its own capitals (`gRPC`) or for the kind `casing` |
 | `load_review_terms(path)` | Loads `{"version": 1, "pairs": [...]}` into `tuple[ReviewTerm, ...]`; rejects digits, negations, duplicates, and empty sources |
 | `ReviewController(reviewer, *, terms=(), timeout_ms=3000, max_pending=16, on_change=None)` | Async per-utterance lifecycle (`listening`, `committed`, `reviewing`, `reviewed`, `unchanged`, `skipped`) with `commit`, `supersede`, `cancel`, `undo`, `redo`, `snapshot`, `wait`, text-free `stats()`, and `close()` |
 
@@ -512,7 +512,7 @@ console.log(rx.finish().status, rx.state().finalText) // completed hello world
 ```
 
 - **Both families, one receiver:** The first segment locks the key family (`segmentIndex` or `segmentId`). A later segment of the other family returns `{ status: "ignored", reason: "invalid" }`.
-- **Disconnect-safe & no partial leaks:** `disconnect(reason?)` pauses delivery, preserves already confirmed finals and their keys (blocking duplicates on replay), and moves open partial text into `state().unconfirmed` (never `finalText`). `reconnect()` (or a `resume` event) resumes and allows lower revisions for open segments after a producer restart. `finish()` returns `completed` only when nothing is open and (for indexed streams) no sample is missing; otherwise `incomplete` with `error.code === "missing-final"` and `unconfirmed` populated. `cancel()` clears all text.
+- **Disconnect-safe & no partial leaks:** `disconnect(reason?)` pauses delivery, preserves already confirmed finals and their keys (blocking duplicates on replay), and moves open partial text into `state().unconfirmed` (never `finalText`). `reconnect()` (or a `resume` event) resumes and allows lower revisions for open segments after a producer restart. `finish()` returns `completed` only when nothing is open and (for indexed streams) no sample is missing (a segment that was refused because its range does not fit counts as missing); otherwise `incomplete` with `error.code === "missing-final"` and `unconfirmed` populated. `cancel()` clears all text.
 - **Optional `recordingId`:** Untagged events are accepted until the first tagged event arrives (even if `options.recordingId` is set), after which untagged events return `recording-mismatch`. A wrong tag is always `recording-mismatch`.
 - **Explicit overflow:** Exceeding `maxSegments` returns `{ status: "overflow", code: "segment-overflow", maxSegments }` and sets `state().error` (`TranscriptReceiverError`) with zero silent drops.
 
@@ -667,8 +667,8 @@ console.log(controller.undo("u1").displayText)     // in cooper netties
 
 | Name | What it does |
 | --- | --- |
-| `validateReview(text, proposals, options?)` | Pure 15-rule validator returning `ReviewOutcome` (`text`, `edits`, `rejected`) in UTF-16 offsets. Rejects number/date/amount/code changes, negation edits, repetition deletions, control characters, whole-sentence edits, unapproved translations, and >40% batch rewrites (>=20 code points) |
-| `glossaryReviewer(terms)` | Offline non-AI reviewer matching `ReviewTerm[]` (longest source first, then leftmost, ASCII case-insensitive, word boundaries, `notAfter`/`notBefore` guards) |
+| `validateReview(text, proposals, options?)` | Pure 15-rule validator returning `ReviewOutcome` (`text`, `edits`, `rejected`) in UTF-16 offsets. Rejects number/date/amount/unit/code changes, negation edits, repetition deletions, control characters and look-alike letters, added or removed sentences, unapproved translations, and >40% batch rewrites (>=20 code points) |
+| `glossaryReviewer(terms)` | Offline non-AI reviewer matching `ReviewTerm[]` (longest source first, then leftmost, ASCII case-insensitive, word boundaries, `notAfter`/`notBefore` guards). Capitals as in Python |
 | `createReviewController(reviewer, options?)` | Async per-utterance `ReviewController` (`commit`, `supersede`, `cancel`, `undo`, `redo`, `snapshot`, `wait`, text-free `stats()`, `close`) with AbortSignal timeout (default 3000 ms), stale-result dropping, and utterance isolation |
 | `toCodePointEdits(text, edits)` / `toUtf16Edits(text, edits)` | Convert `ReviewEdit[]` offsets between UTF-16 code units and Python/wire Unicode code points |
 

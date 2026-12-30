@@ -782,7 +782,7 @@ export function joinPunctuation(parts: Iterable<string>): string {
       continue
     }
     const prev = lastChar(text), left = fold(text.slice(-2)), right = fold(part.slice(0, 2))
-    const num = /^[+-＋]?[0-9]/.test(right)
+    const num = /^[+\-＋]?[0-9]/.test(right)
     const join = /\s/u.test(prev) || /^\s/u.test(part)
       || (/[0-9][.:]$/.test(left) && digit.test(right[0]!))
       || (digit.test(left.slice(-1)) && /^(?:[.:][0-9]|[%‰])/.test(right))

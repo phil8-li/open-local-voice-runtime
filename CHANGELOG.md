@@ -17,8 +17,8 @@ Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
 ### Verified
 
-- Goal 0A: Confirmed across 10,000 seeded TypeScript streams and 4,000 Python `LiveCore` / `DecodeSession` / replay runs that partial text never becomes a committed result on disconnect/drop; closed neighboring disconnect losses in `createTranscriptReceiver`.
-- Goal 0B: Confirmed `bench_live.py` never counted finals as first partials, and fixed hidden missing-partial reporting by adding `partial_coverage` (`without_partial`, `first_word_never_matched`) and `first_any_partial`.
+- Partial text never becomes a committed result when a stream drops: checked with 10,000 seeded TypeScript streams and 4,000 Python `LiveCore` / `DecodeSession` / replay runs. Closed neighboring disconnect losses in `createTranscriptReceiver`.
+- `bench_live.py` never counted a final as a first partial. Fixed hidden missing-partial reporting by adding `partial_coverage` (`without_partial`, `first_word_never_matched`) and `first_any_partial`.
 
 ## 0.2.1
 

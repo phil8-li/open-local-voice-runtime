@@ -71,7 +71,8 @@ Full details and CI coverage: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 | Feature / command | macOS (Apple silicon) | macOS (Intel) | Linux | Windows |
 | --- | --- | --- | --- | --- |
 | Step 1 demo (`review_live.py --demo`) | Tested (CI & dev) — `python3` | Not tested | Tested (CI) — `python3` | CI job (`py` / `python`) |
-| Core runtime (audio, journal, state machine, review) | Tested (CI & dev) | Not tested | Tested (CI) | Tested (CI) |
+| Core runtime (audio, journal, state machine) | Tested (CI & dev) | Not tested | Tested (CI) | Tested (CI) |
+| Review layer | Tested (CI & dev) | Not tested | CI job | CI job |
 | `qwen-mlx` (`pip install '.[mlx]'`) | Tested with corpus speech | No (Apple silicon only) | No | No |
 | `faster-whisper` (`pip install '.[whisper]'`) | Tested with corpus speech | Not tested | CPU supported (not speech-tested in CI) | CPU supported (not speech-tested in CI) |
 | `pocketsphinx` (default US English) | Tested (Python 3.11 / 3.13) | Not tested | Tested (CI, Python 3.11 / 3.13) | Not tested |

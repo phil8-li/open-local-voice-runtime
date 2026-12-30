@@ -24,7 +24,10 @@ export type ReviewRequest = {
     readonly after?: string | undefined;
     readonly terms?: readonly string[] | undefined;
 };
-/** A wrong text and its right form. No match after a text of `notAfter` or before one of `notBefore`. */
+/**
+ * A wrong text and its right form. No match after a text of `notAfter` or before one of `notBefore`. For `validateReview`, a fix
+ * that is such a pair, without regard to A-Z case, may also change the language of a word, stand after a number, and have any length.
+ */
 export type ReviewTerm = {
     source: string;
     target: string;
@@ -48,7 +51,7 @@ export type ReviewSnapshot = {
     canUndo: boolean;
     canRedo: boolean;
 };
-/** The signal aborts when nobody waits for the answer any more. */
+/** The signal aborts when nobody waits for the answer any more. An error is never shown, because its message could hold the text. */
 export type Reviewer = (request: ReviewRequest, signal: AbortSignal) => readonly unknown[] | Promise<readonly unknown[]>;
 export type ReviewControllerOptions = {
     /** Default: the terms of a glossary reviewer. */
@@ -81,11 +84,14 @@ export type ReviewController = {
     stats(): ReviewStats;
     close(): void;
 };
-/** The text with the edits that pass every rule. An exact pair in `terms` may also change the language of a word. */
+/** The text with the edits that pass every rule. */
 export declare function validateReview(text: string, proposals: unknown, options?: {
     terms?: readonly ReviewTerm[] | undefined;
 }): ReviewOutcome;
-/** A reviewer without a model. The longest source wins, then the leftmost. Throws for a term that the rules can never accept. */
+/**
+ * A reviewer without a model. The longest source wins, then the leftmost. A capital at the start of a sentence stays, but not in a
+ * name with its own capitals (gRPC), or when casing is the fix. Throws for a term that the rules can never accept.
+ */
 export declare function glossaryReviewer(terms: readonly ReviewTerm[]): (request: ReviewRequest) => ReviewEdit[];
 /** Edits with the offsets of the Python package. */
 export declare function toCodePointEdits(text: string, edits: readonly ReviewEdit[]): ReviewEdit[];

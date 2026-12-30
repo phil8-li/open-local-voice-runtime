@@ -177,7 +177,7 @@ function lehmer(seed) {
   }
 }
 
-test("Goal 0A: a drop never confirms partial text across 10,000 random streams", () => {
+test("a drop never confirms partial text across 10,000 random streams", () => {
   const pick = lehmer(20261230)
   let partialInConfirmed = 0
   let falseCompleted = 0
@@ -309,6 +309,89 @@ test("unified receiver: explicit overflow error in both ID and index modes (no s
   assert.equal(idxEnd.status, "completed")
   assert.equal(idxEnd.finalText, "first second third")
   assert.equal(idxEnd.error, null)
+})
+
+const ranged = (segmentIndex, startSample, endSample, text, extra = {}) =>
+  ({ type: "transcript", segmentIndex, revision: 0, text, isFinal: true, startSample, endSample, ...extra })
+
+test("unified receiver: a refused range is missing audio, never a completed result", () => {
+  const plain = { type: "transcript", segmentIndex: 0, revision: 0, text: "a", isFinal: true }
+  for (const [name, events, text] of [
+    ["overlap", [ranged(0, 0, 100, "a"), ranged(1, 90, 200, "LOST")], "a"],
+    ["hole", [ranged(0, 0, 100, "a"), ranged(1, 150, 200, "LOST")], "a"],
+    ["late start", [ranged(0, 500, 1000, "LOST")], ""],
+    ["index only, then a range", [plain, ranged(1, 100, 200, "LOST")], "a"],
+    ["gap", [ranged(0, 0, 100, "a"), { type: "gap", segmentIndex: 1, startSample: 90, endSample: 200, reason: "sleep" }], "a"],
+    ["partial", [ranged(0, 0, 100, "a"), ranged(1, 90, 200, "LOST", { isFinal: false })], "a"],
+    ["inside confirmed audio", [ranged(0, 0, 100, "a"), ranged(1, 20, 80, "LOST")], "a"],
+    ["behind the head", [ranged(0, 0, 100, "a"), ranged(2, 50, 200, "LOST")], "a"],
+  ]) {
+    for (const end of ["finish", "event"]) {
+      const receiver = createTranscriptReceiver()
+      const results = events.map((event) => receiver.push(event))
+      assert.deepEqual(results.at(-1), { status: "ignored", reason: "invalid" }, name)
+      assert.equal(receiver.state().retryFrom?.segmentIndex, events.length - 1, name)
+      if (end === "finish") receiver.finish()
+      else receiver.push({ type: "end" })
+      const { status, finalText, error } = receiver.state()
+      assert.deepEqual([status, finalText, error], ["incomplete", text, { code: "missing-final" }], `${name}, ${end}`)
+    }
+  }
+  // The same event that comes early is refused when its turn comes. A host that goes on without a repair must see the loss.
+  for (const goOn of [true, false]) {
+    const early = createTranscriptReceiver()
+    early.push(ranged(1, 60, 70, "LOST"))
+    early.push(ranged(0, 0, 100, "a"))
+    assert.deepEqual(early.state().error, { code: "producer-error", detail: "range-mismatch" })
+    if (goOn) early.reconnect()
+    assert.deepEqual([early.finish().status, early.state().error, early.state().finalText], ["incomplete", { code: "missing-final" }, "a"])
+  }
+  const repaired = createTranscriptReceiver()
+  repaired.push(ranged(0, 0, 100, "a"))
+  repaired.push(ranged(1, 90, 200, "b"))
+  assert.equal(repaired.push(ranged(1, 100, 200, "b")).status, "accepted")
+  assert.deepEqual([repaired.finish().status, repaired.state().finalText], ["completed", "a b"])
+})
+
+test("unified receiver: 10,000 random streams with wrong ranges never end as completed without a final", () => {
+  const pick = lehmer(20261232)
+  let refused = 0, completed = 0, incomplete = 0, repairs = 0
+  for (let run = 0; run < 10000; run++) {
+    const receiver = createTranscriptReceiver({ maxSegments: 32 })
+    const count = 1 + pick(6), plain = pick(4) === 0 ? pick(count) : -1
+    const got = new Set()
+    const push = (i, start, end) => {
+      const text = `w${i}`
+      const event = i === plain ? { type: "transcript", segmentIndex: i, revision: 0, text, isFinal: true } : ranged(i, start, end, text)
+      const result = receiver.push(event)
+      if (result.status === "accepted") for (const { key } of result.commits) got.add(key)
+      else if (result.reason === "invalid") refused++
+    }
+    const order = Array.from({ length: count }, (_, i) => i)
+    if (pick(2)) order.sort(() => pick(3) - 1)
+    for (const i of order) {
+      const wrong = pick(5) === 0
+      const start = i * 100 + (wrong ? pick(90) - 45 + (i ? 0 : 45) : 0)
+      push(i, start, wrong && pick(3) === 0 ? start + 1 + pick(40) : i * 100 + 100)
+      if (wrong && pick(2)) {
+        repairs++
+        if (receiver.state().status === "paused") receiver.reconnect()
+        push(i, i * 100, i * 100 + 100)
+      }
+    }
+    if (receiver.state().status === "paused") receiver.reconnect()
+    const { status, finalText, retryFrom } = receiver.finish()
+    assert.equal(finalText, [...got].sort((a, b) => a - b).map((i) => `w${i}`).join(" "), `run ${run}`)
+    if (status === "completed") {
+      completed++
+      assert.equal(got.size, count, `run ${run}: completed without a final`)
+    } else {
+      incomplete++
+      assert.equal(status, "incomplete", `run ${run}`)
+      assert.equal(retryFrom?.segmentIndex, got.size, `run ${run}`)
+    }
+  }
+  assert.ok(refused > 1000 && completed > 1000 && incomplete > 1000 && repairs > 1000, `${[refused, completed, incomplete, repairs]}`)
 })
 
 test("unified receiver: missing recordingId works seamlessly and binds on first tag", () => {

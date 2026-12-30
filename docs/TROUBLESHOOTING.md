@@ -28,7 +28,7 @@ The TypeScript session has three reasons of its own:
 | `range-mismatch` | A segment does not start where the last one ended | The same |
 | `producer-failed` | The producer ended as `failed` | Send the audio in a new recording, if you kept it |
 
-`createTranscriptReceiver` reports `TranscriptReceiverError` codes: `segment-overflow` (more than `maxSegments` open/tracked segments; never drops silently), `disconnected` (host called `disconnect()`), `producer-error` (producer emitted an `error` event), and `missing-final` (`finish()` called while segments remained unconfirmed).
+`createTranscriptReceiver` reports `TranscriptReceiverError` codes: `segment-overflow` (more than `maxSegments` open/tracked segments; never drops silently), `disconnected` (the host called `disconnect()`, or an `error` event with `recoverable: true` or the code `network` came), `producer-error` (another `error` event, an `end` event with the state `failed`, or `detail: "range-mismatch"`: a final that came early does not start where the one before it ended), and `missing-final` (`finish()` came while a segment had no final, or audio had none). A segment that `push()` refused because its range does not fit counts as missing: call `reconnect()`, then send the segments from `retryFrom` again.
 
 ### Optional review error codes
 

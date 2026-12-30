@@ -341,6 +341,8 @@ export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionO
 export declare function replayVoiceStreamEvents(events: Iterable<unknown>, options?: VoiceStreamReplayOptions): VoiceStreamReplayResult;
 /**
  * Unified transcript receiver accepting both segmentIndex and segmentId event families.
+ * A segment whose range does not fit is `invalid`, but it had text: at least one sample more than the confirmed ones is then missing,
+ * and finish() is `incomplete` until a final covers it.
  * Untagged events are accepted until the first tagged event binds a recordingId; use one receiver per untagged recording.
  */
 export type TranscriptReceiverOptions = {

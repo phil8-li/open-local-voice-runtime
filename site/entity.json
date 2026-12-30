@@ -41,9 +41,9 @@
   },
   "sameAs": ["https://github.com/phil8-li/open-local-voice-runtime"],
   "counts": {
-    "totalTests": 711,
-    "pythonTests": 554,
-    "typescriptTests": 157,
+    "totalTests": 720,
+    "pythonTests": 558,
+    "typescriptTests": 162,
     "npmRuntimeDeps": 0,
     "sampleRateHz": 16000,
     "maxClipSeconds": 300,

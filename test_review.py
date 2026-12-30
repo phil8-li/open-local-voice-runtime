@@ -201,6 +201,18 @@ class GlossaryTests(unittest.TestCase):
         guarded = ReviewTerm("tea pot", "teapot", "spacing", not_after=("my ",), not_before=(" lid",))
         self.assertEqual(self.display("my tea pot, a tea pot lid and a tea pot", guarded), "my tea pot, a tea pot lid and a teapot")
 
+    def test_the_capital_of_a_name_stays_as_the_host_wrote_it(self) -> None:
+        """A capital at the start of a sentence is right for "pull request" and wrong for "gRPC"."""
+        for source, target, kind, text, shown in (
+            ("IOS", "iOS", "casing", "Please check the IOS app of the museum today.", "Please check the iOS app of the museum today."),
+            ("Npm", "npm", "casing", "Npm is a tool that many people here use.", "npm is a tool that many people here use."),
+            ("gee rpc", "gRPC", "homophone", "Gee rpc is very fast in this small test.", "gRPC is very fast in this small test."),
+            ("mac os", "macOS", "spacing", "Mac os runs on the old laptop at home.", "macOS runs on the old laptop at home."),
+            ("pool request", "pull request", "homophone", "Pool request seven is ready to be read.", "Pull request seven is ready to be read."),
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(self.display(text, ReviewTerm(source, target, kind)), shown)  # type: ignore[arg-type]
+
     def test_text_from_the_host_is_no_pattern(self) -> None:
         self.assertEqual(self.display("the a.b tool and the axb tool are here now", ReviewTerm("a.b", "A/B", "spacing")),
                          "the A/B tool and the axb tool are here now")
@@ -316,9 +328,10 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controller.snapshot("a").error, "review-timeout")
 
     def test_a_late_answer_changes_nothing(self) -> None:
-        release, answered = threading.Event(), threading.Event()
+        release, started, answered = threading.Event(), threading.Event(), threading.Event()
 
         def reviewer(request):
+            started.set()
             if request.text == self.TEXT:
                 release.wait(5)
             answered.set()
@@ -328,8 +341,7 @@ class ControllerTests(unittest.TestCase):
             with self.subTest(action):
                 release.clear()
                 controller = self.controller(reviewer, timeout_ms=50 if action == "timeout" else 3000)
-                started = threading.Event()
-                controller._on_change = lambda s: s.state == "reviewing" and started.set()
+                started.clear()
                 controller.commit("a", self.TEXT)
                 self.assertTrue(started.wait(5))
                 if action == "timeout":
@@ -445,6 +457,41 @@ class ControllerTests(unittest.TestCase):
             self.assertTrue(controller.wait(5))
         self.assertEqual([controller.snapshot(n).display_text for n in "ab"], [self.TEXT] * 2)
         self.assertEqual((controller.stats()["callback_errors"], err.getvalue()), (8, ""))
+
+    def test_a_callback_that_ends_its_thread_does_not_end_the_reviews(self) -> None:
+        def callback(snapshot):
+            if snapshot.state != "committed":  # That one runs on the thread of the host.
+                raise SystemExit(CANARY)
+
+        controller = self.controller(on_change=callback)
+        with patch("sys.stderr", new=io.StringIO()) as err:
+            for name in "ab":
+                controller.commit(name, self.TEXT)
+                self.assertTrue(controller.wait(5))
+                self.assertEqual((controller.snapshot(name).state, controller.snapshot(name).error), ("reviewed", None))
+        self.assertEqual((controller.stats()["callback_errors"], err.getvalue()), (4, ""))
+
+    def test_a_host_that_stops_its_own_thread_can_do_so(self) -> None:
+        def callback(snapshot):
+            raise KeyboardInterrupt
+
+        controller = self.controller(lambda request: [], on_change=callback)
+        with self.assertRaises(KeyboardInterrupt):
+            controller._utterances["a"] = review._Utterance("a", ReviewRequest("x"))
+            controller._outbox.append(controller._utterances["a"].snapshot())
+            controller._deliver()
+        self.assertEqual(controller.stats()["callback_errors"], 1)
+
+    def test_a_review_that_ends_in_the_callback_never_asks_the_reviewer(self) -> None:
+        for action in ("cancel", "close"):
+            asked = []
+            controller = self.controller(lambda request: asked.append(1) or [])
+            controller._on_change = lambda s: s.state == "reviewing" and getattr(controller, action)()
+            controller.commit("a", self.TEXT)
+            self.assertTrue(controller.wait(5))
+            time.sleep(0.05)
+            self.assertEqual((asked, controller.snapshot("a").state, controller.stats()["late"]), ([], "skipped", 0))
+            self.assertEqual(controller.commit("a", self.TEXT).state, "skipped")  # Also after close().
 
     def test_kept_utterances_have_a_limit(self) -> None:
         with patch.object(review, "_MAX_KEPT", 3):

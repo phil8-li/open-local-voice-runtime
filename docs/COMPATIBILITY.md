@@ -11,7 +11,7 @@
 | TypeScript | Strict, with `exactOptionalPropertyTypes` | 5.9.3 | 5.9.3 |
 | macOS | 15 and later | 27.3.1, Apple silicon | macOS 15, Python 3.12, without packages |
 | Linux | Yes | Not tested | Ubuntu |
-| Windows | Audio, journal, state machine, review, Step 1 demo | Not tested | `test_audio`, `test_journal`, `test_live_core`, `test_review`, and `examples/review_live.py --demo` on Python 3.12. Engines and `local-voice-live` do not run there |
+| Windows | Audio, journal, state machine. The review layer and the Step 1 demo have a CI job that is new in 0.3.0 | Not tested | `test_audio`, `test_journal`, `test_live_core`, `test_review`, and `examples/review_live.py --demo` on Python 3.12. Engines and `local-voice-live` do not run there |
 | Browsers | Current versions with ES modules. Capture needs `AudioWorklet` and a secure page | Headless Chromium, with synthetic audio | None |
 
 Not tested: Intel Macs, Firefox, Safari, mobile browsers, Electron, and any real microphone.

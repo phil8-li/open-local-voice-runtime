@@ -281,7 +281,7 @@ _COUNTERS = frozenset(
 )
 _WIDE_CLOSING = frozenset("。．，、；：！？）】》」』〉〕％")
 _WIDE_NO_PCT = _WIDE_CLOSING - {"％"}
-_SIGNED_DIGIT = re.compile("[+-＋]?[0-9]")
+_SIGNED_DIGIT = re.compile(r"[+\-＋]?[0-9]")
 _CLOSING = _WIDE_CLOSING | frozenset(".,!?;:)]}”’…")
 _WIDE_OPENING = frozenset("（【《「『〈〔")
 _OPENING = _WIDE_OPENING | frozenset("([{“‘")

@@ -68,6 +68,15 @@ test("the vectors shared with Python", () => {
   }
 })
 
+test("each decimal digit of the Python list is a number here too", () => {
+  const zeros = readFileSync(join(import.meta.dirname, "local_voice_runtime/review.py"), "utf8").match(/_ZEROS = \(([^)]+)\)/)[1].match(/[0-9a-f]+/g)
+  assert.equal(zeros.length, 75)
+  const text = "The tickets cost some money at the front desk this morning."
+  for (const digit of zeros.flatMap((zero) => Array.from({ length: 10 }, (_, i) => String.fromCodePoint(parseInt(zero, 16) + i)))) {
+    assert.deepEqual(validateReview(text, [replace(text, "some", digit)]).rejected, [["number", 0]], digit.codePointAt(0).toString(16))
+  }
+})
+
 test("random edits get the same decision in both languages", () => {
   const python = process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3")
   let seed = 11
@@ -132,6 +141,33 @@ test("an answer that is no list changes nothing, and hostile items do not run", 
   const accessor = { ...good, get after() { ran = true; return "Kubernetes" } }
   assert.deepEqual(validateReview(TEXT, [accessor, Object.create(good)]).rejected, [["malformed", 0], ["malformed", 1]])
   assert.equal(ran, false)
+})
+
+test("the capital of a name stays as the host wrote it", () => {
+  for (const [source, target, kind, text, shown] of [
+    ["IOS", "iOS", "casing", "Please check the IOS app of the museum today.", "Please check the iOS app of the museum today."],
+    ["Npm", "npm", "casing", "Npm is a tool that many people here use.", "npm is a tool that many people here use."],
+    ["gee rpc", "gRPC", "homophone", "Gee rpc is very fast in this small test.", "gRPC is very fast in this small test."],
+    ["mac os", "macOS", "spacing", "Mac os runs on the old laptop at home.", "macOS runs on the old laptop at home."],
+    ["pool request", "pull request", "homophone", "Pool request seven is ready to be read.", "Pull request seven is ready to be read."],
+  ]) {
+    const terms = [{ source, target, kind }]
+    assert.equal(validateReview(text, glossaryReviewer(terms)({ text }, never), { terms }).text, shown)
+  }
+})
+
+test("a review that ends in the callback never asks the reviewer, and close() keeps what is known", async () => {
+  for (const action of ["cancel", "close"]) {
+    let asked = 0
+    const controller = createReviewController(() => { asked++; return [] }, { onChange: ({ state }) => { if (state === "reviewing") controller[action]() } })
+    controller.commit("a", TEXT)
+    await controller.wait()
+    assert.deepEqual([asked, controller.snapshot("a").state, controller.stats().late], [0, "skipped", 0])
+    assert.equal(controller.commit("a", TEXT).state, "skipped")
+    controller.close()
+    assert.throws(() => controller.commit("b", TEXT))
+    assert.throws(() => controller.supersede("a", TEXT))
+  }
 })
 
 test("a term that can never work is refused without its text", () => {

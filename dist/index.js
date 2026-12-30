@@ -619,7 +619,7 @@ function drainContiguous(ledger, confirmed, onMismatch, onCommit) {
         if (!head)
             break;
         if (head.segment.startSample !== undefined && head.segment.startSample !== confirmed) {
-            onMismatch(head.segment);
+            onMismatch(head.segment, confirmed);
             break;
         }
         const taken = ledger.take();
@@ -1247,22 +1247,21 @@ export function createTranscriptReceiver(options = {}) {
         const check = ledger.check(seg.key, seg.revision, replace);
         if (check === "stale-or-duplicate")
             return ignore(check);
+        bind();
+        family ??= evFamily;
         if (check === "segment-limit") {
-            bind();
-            family ??= evFamily;
             overflow.add(!isIdx || overflow.size >= 256 ? "" : seg.key);
             error = { code: "segment-overflow" };
             return { status: "overflow", code: "segment-overflow", maxSegments };
         }
-        if (isIdx && seg.startSample !== undefined && seg.endSample !== undefined) {
-            const idx = seg.key, next = ledger.next();
-            if (seg.startSample < confirmed || seg.startSample - confirmed < idx - next || (idx === next && seg.startSample !== confirmed))
-                return ignore("invalid");
+        if (seg.startSample !== undefined) {
+            const gap = seg.startSample - confirmed, ahead = seg.key - ledger.next();
+            const wrong = gap < ahead || (!ahead && gap);
             hasSamples = true;
-            input = Math.max(input, seg.endSample);
+            input = Math.max(input, seg.endSample, wrong ? confirmed + 1 : 0);
+            if (wrong)
+                return ignore("invalid");
         }
-        bind();
-        family ??= evFamily;
         const prev = ledger.get(seg.key);
         if (replace && prev)
             seg.revision = Math.max(seg.revision, prev.revision + 1);
@@ -1279,7 +1278,7 @@ export function createTranscriptReceiver(options = {}) {
         }
         else {
             overflow.delete(seg.key);
-            confirmed = drainContiguous(ledger, confirmed, (s) => { ledger.drop(s.key); setErr("paused", "producer-error", "range-mismatch"); }, commit);
+            confirmed = drainContiguous(ledger, confirmed, (s, at) => { ledger.drop(s.key); input = Math.max(input, at + 1); setErr("paused", "producer-error", "range-mismatch"); }, commit);
             if (!overflow.size && error?.code === "segment-overflow")
                 error = null;
             if (ending)

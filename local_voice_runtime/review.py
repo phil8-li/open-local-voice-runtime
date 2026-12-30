@@ -38,6 +38,8 @@ _KINDS = frozenset(("term", "homophone", "punctuation", "spacing", "casing"))
 _MAX_EDITS = 256
 _MAX_EDIT_CHARS = 256
 _MAX_KEPT = 4096  # Utterances whose text a controller keeps for undo.
+_SHRINK, _GROW = -3, 2  # How many words one fix may take away or add. "okay" to "okay I agree to pay" is no fix of a word.
+_WORD_KINDS = ("term", "homophone")
 _CONTEXT = 200  # Characters on each side of one edit that its own check reads. The whole text is checked once at the end.
 
 
@@ -134,7 +136,7 @@ _FLAG = re.compile(r"[\U0001f1e6-\U0001f1ff]")
 # Nothing that a reader cannot see may enter the text. The only space is U+0020.
 _HIDDEN = re.compile(
     r"[\u0000-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f"
-    r"\u2800\u3000\u3164\ud800-\udfff\ufdd0-\ufdef\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\ufffe\uffff\U000e0000-\U000e0fff"
+    r"\u2800\u3000\u3164\ud800-\udfff\ufdd0-\ufdef\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\ufffe\uffff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
     + "".join(chr(plane * 0x10000 + 0xFFFE) + chr(plane * 0x10000 + 0xFFFF) for plane in range(1, 17)) + "]"
 )
 
@@ -151,40 +153,72 @@ _FREE = {
 # The patterns below read text whose A-Z and full-width forms were folded to small ASCII. Folding keeps each position.
 _FOLD = {**{code: code + 32 for code in range(65, 91)}, **{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}}
 _FOLD.update({code: code - 0xFEE0 + 32 for code in range(0xFF21, 0xFF3B)})
+# The zeros of all decimal digits of Unicode 17. The nine after each are the other digits. Folding makes the full-width ones ASCII.
+_ZEROS = (
+    "660 6f0 7c0 966 9e6 a66 ae6 b66 be6 c66 ce6 d66 de6 e50 ed0 f20 1040 1090 17e0 1810 1946 19d0 1a80 1a90 1b50 1bb0 1c40 1c50 a620 a8d0 a900 "
+    "a9d0 a9f0 aa50 abf0 104a0 10d30 10d40 11066 110f0 11136 111d0 112f0 11450 114d0 11650 116c0 116d0 116da 11730 118e0 11950 11bf0 11c50 11d50 "
+    "11da0 11de0 11f50 16130 16a60 16ac0 16b50 16d70 1ccf0 1d7ce 1d7d8 1d7e2 1d7ec 1d7f6 1e140 1e2f0 1e4f0 1e5f1 1e950 1fbf0"
+)
 _DIGIT = (
-    r"0-9\u00b2\u00b3\u00b9\u00bc-\u00be\u0660-\u0669\u06f0-\u06f9\u0966-\u096f\u2070-\u2089\u2150-\u218b\u2460-\u249b\u24ea-\u24ff\u2776-\u2793"
-    r"\u3220-\u3229\u3280-\u3289"
+    r"0-9\u00b2\u00b3\u00b9\u00bc-\u00be\u2070-\u2089\u2150-\u218b\u2460-\u249b\u24ea-\u24ff\u2776-\u2793\u3220-\u3229\u3248-\u325f\u3280-\u3289"
+    r"\u32b1-\u32cb\u3358-\u3370\u33e0-\u33fe" + "".join(f"{chr(int(zero, 16))}-{chr(int(zero, 16) + 9)}" for zero in _ZEROS.split())
 )
 _ZH_NUMBER = "零〇一二两兩三四五六七八九十百千万萬亿億半廿卅俩仨壹贰貳叁參肆伍陆陸柒捌玖拾佰仟\u3021-\u3029"
 _EDGE = r"0-9a-z_\u00c0-\u024f\u0300-\u036f"  # No English word starts or ends beside one of these.
 _MONEY = r"$€£¢¥₩₹₽\uffe0\uffe1\uffe5%‰°№"
-_UNITS = (
-    r"(?:percent|dollars?|cents?|euros?|pounds?|yen|yuan|point|o'clock|am|pm|[kcm]?m|[km]?g|[kmgt]b|m?s|h|[kmg]?hz|mph|miles?|"
-    r"(?:kilo|centi|milli)?met(?:er|re)s?|(?:kilo)?grams?|lit(?:er|re)s?|degrees?|seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
+# Units that can also stand two words behind the number, as in "5 square feet", and units that stand beside it only.
+_UNIT_WORD = (
+    r"(?:(?:kilo|centi|milli)?(?:(?:me|li)t(?:er|re)|gram)s?|feet|foot|inch(?:es)?|"
+    r"(?:mile|yard|ounce|ton|degree|second|minute|hour|day|night|week|month|quarter|year)s?)"
 )
+_UNITS = rf"(?:percent|[ap]m|mph|lbs?|oz|[ckmgt]?(?:[mgbsw]|wh|hz?)|{_UNIT_WORD})"
+_CARDINAL = (
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"(?:twen|thir|four?|fif|six|seven|eigh|nine)t(?:een|y|ie(?:s|th))|(?:hundred|thousand|million|billion|trillion)s?|dozens?)"
+)
+# The other numbers, the names of days, months and parts of a day, and money.
 _NUMBER_WORD = (
-    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen(?:th)?|"
-    r"(?:twen|thir|for|fif|six|seven|eigh|nine)t(?:y|ies|ieth)|(?:hundred|thousand|million|billion|trillion)(?:s|th)?|half|dozens?|once|twice|"
-    r"first|second|third|(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf)th|"
-    r"(?:mon|tues|wednes|thurs|fri|satur|sun|yester|to)day|tomorrow|tonight|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|"
-    r"january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)"
+    rf"(?:{_CARDINAL}(?:th)?|first|second|third|(?:fif|eigh|nin|twelf)th|minus|half|once|twice|double|triple|quarters?(?= of )|"
+    r"mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun|yester|to)day|tomorrow|tonight|"
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|(?:nov|dec)(?:ember)?|"
+    r"morning|(?:after)?noon|evening|(?:mid)?night|midday|weekend|(?:dai|hour|week|month|year)ly|ago|later|"
+    r"(?:dollar|cent|euro|pound|rupee|ruble|peso|franc)s?|yen|yuan|(?:us|hk|tw|nt|sg|au|ca)d|eur|gbp|jpy|cny|rmb|krw|inr|chf)"
 )
-# Each run with a digit or a sign for money, with what belongs to it: v2.1, PR-104, 1,500, 2026-04-14, $19.99, 5 km.
+_BEFORE_DATE = r"(?:last|next|this|past|previous|coming|every|each|per|an?)"
+_FAR_UNIT = rf"(?: [a-z]+){{1,2}} {_UNIT_WORD}"
+# Each run with a digit or a sign for money, with what belongs to it: v2.1, PR-104, 1,500, 2026-04-14, $19.99, 5 km, 5 square feet.
 _RUN = re.compile(
     rf"(?:[{_DIGIT}{_MONEY}a-z_+\-\u2212\u2013#~±×=<>≤≥≈^@&*/\\√]|[.'’](?=[{_DIGIT}a-z])|(?<=[{_DIGIT}])[,:](?=[{_DIGIT}]))+"
-    rf"(?: ?{_UNITS}(?![{_EDGE}]))?"
+    rf"(?:(?: ?{_UNITS}|{_FAR_UNIT})(?![{_EDGE}]))?"
 )
 _AMOUNT = re.compile(f"[{_DIGIT}{_MONEY}]")
-_WORDS = re.compile(rf"(?<![{_EDGE}]){_NUMBER_WORD}(?:[ \-]+(?:and +)?(?:{_NUMBER_WORD}|{_UNITS}))*(?![{_EDGE}])")
-# A numeral with the measure word after it, and the days that Chinese names without a numeral.
+_WORDS = re.compile(
+    rf"(?<![{_EDGE}])(?:{_BEFORE_DATE} +(?:(?=[{_DIGIT}])|(?:{_NUMBER_WORD}|{_UNIT_WORD})(?![{_EDGE}]))|"
+    rf"(?:{_CARDINAL}|half|once|twice){_FAR_UNIT}(?![{_EDGE}])|{_NUMBER_WORD}(?:[ \-]+(?:and +)?(?:{_NUMBER_WORD}|{_UNITS}))*(?![{_EDGE}]))"
+)
+# A numeral with the measure word after it, the dates that Chinese names without a numeral, and money.
+_ZH_WEEK = "(?:[周週]|星期|[礼禮]拜)"
 _ZH_AMOUNT = re.compile(
-    rf"第(?=[{_DIGIT}{_ZH_NUMBER}])|[{_ZH_NUMBER}]+|(?<=[{_DIGIT}{_ZH_NUMBER}])(?:分之|[年月日号號时時点點分秒天周週個个块塊元角毛美欧歐円岁歲度倍折米里克斤吨噸升])|"
-    r"[今明昨后後前当當][天日年晚]|(?:周|週|星期|礼拜|禮拜)[日天末]|[上下][周週月]|[上下中]午"
+    rf"[第负負](?=[{_DIGIT}{_ZH_NUMBER}])|[{_ZH_NUMBER}]+|(?<=[{_DIGIT}{_ZH_NUMBER}])(?:分之|[个個]?[公英海毫厘平立千小星礼禮]?"
+    r"[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜]|[个個])[前后後内內初底末]?|[年月][初底末]|"
+    rf"大?[今明昨后後前当當去][天日年晚早]|{_ZH_WEEK}[日天末]|[上下本这這]+[个個半]?(?:[月季年]|{_ZH_WEEK})|"
+    r"[早晚]上|[清凌早]晨|傍晚|[深半午]夜|白天|[上下中正]午|"
+    r"[港台臺日韩韓美欧歐民][币幣元]|英[镑鎊]|[卢盧][比布]|法郎"
 )
+# The word after a number is a unit for all that these rules know, whatever its case and the comma before it. A single 一 is not
+# enough: it is also a part of other words.
+_NEAR = re.compile(
+    rf"(?:(?<=[{_DIGIT}{_ZH_NUMBER}])(?<!(?<![{_DIGIT}{_ZH_NUMBER}])一)[ ,，、.\-]{{0,2}}(?![{_ZH_NUMBER}年月日号號时時点點分秒天周週元块塊])|"
+    rf"(?<![{_EDGE}]){_CARDINAL}(?:[ \-]+(?:and +)?{_CARDINAL})*[ ,.\-]+)([{_HAN}]{{1,3}}|[{_LETTERS}]+)"
+)
+_CODE = re.compile("(?<![A-Za-z])(?:[A-Z]{2,}(?:-[A-Z]{2,})+|[IVX]{2,})(?![A-Za-z])")  # Read in the text itself: ABC-XYZ, volume II.
 _NEGATION = re.compile(
-    rf"[不没沒未别別無无非莫勿否]|(?<![{_EDGE}])(?:(?:not|no|never|none|nor|neither|nobody|nothing|nowhere|cannot|without)(?![{_EDGE}])|"
-    rf"((?:[a-z]*n['’‘`´]|(?:do|did|does|is|are|was|were|ca|wo|could|would|should|has|have|had|must|need|ai|sha|might)n)t(?![{_EDGE}])))"
+    rf"[不没沒未别別無无非莫勿否毋甭]|(?<![{_EDGE}])(?:(?:no(?:t|r|ne|pe|body|thing|where)?|never|neither|cannot|without)(?![{_EDGE}])|"
+    rf"((?:[a-z]*n['’‘`´]|(?:do(?:es)?|did|is|are|was|were|ca|wo|(?:c|w|sh)ould|ha[ds]|have|must|need|ai|sha|might)n ?)t(?![{_EDGE}])))"
 )
+# Letters of other scripts that look like Latin ones, inside or beside a Latin word: "nоt" with a Cyrillic letter. A Greek mu can be a unit.
+_LOOKALIKE = re.compile("[a-z][\u0370-\u03bb\u03bd-\u058f]|[\u0370-\u03bb\u03bd-\u058f][a-z]|[\U0001d400-\U0001d7cb]")
+_APOSTROPHE = re.compile("(?<=[a-z])['’](?=[a-z])")
 _STOP = re.compile(rf"(?<![{_EDGE}])\.|\.(?![{_EDGE}])|[!?;。｡…\u203c\u2047-\u2049\n\r\u0085\u2028\u2029]")
 
 
@@ -215,21 +249,27 @@ def _repeats(text: str) -> int:
 _Token = tuple[int, int, str]
 
 
-def _protected(text: str) -> tuple[list[list[_Token]], list[_Token]]:
-    """What no edit may change: three lists of numbers and dates, and one of negations. In the order of the text."""
+def _protected(text: str, near: bool = False) -> tuple[list[list[_Token]], list[_Token]]:
+    """What no edit may change: lists of numbers, dates and codes, and one of negations. In the order of the text.
+
+    `near` adds each word after a number.
+    """
     folded = text.translate(_FOLD)
 
     def tokens(pattern: re.Pattern[str]) -> list[_Token]:
         return [(*match.span(), text[match.start():match.end()]) for match in pattern.finditer(folded)]
 
     runs = [token for token in tokens(_RUN) if _AMOUNT.search(folded, token[0], token[1])]
-    negations = [(*m.span(), "n't" if m[1] else text[m.start():m.end()]) for m in _NEGATION.finditer(folded)]
-    return [runs, tokens(_WORDS), tokens(_ZH_AMOUNT)], negations
+    # "dont", "don t" and "don't" are one word, but "can't" is another.
+    negations = [(*m.span(), re.sub("[^a-z]", "", m[1]) if m[1] else text[m.start():m.end()]) for m in _NEGATION.finditer(folded)]
+    codes = [(*match.span(), match[0]) for match in _CODE.finditer(text)]
+    words = [(*m.span(1), m[1]) for m in _NEAR.finditer(folded)] if near else []
+    return [runs, tokens(_WORDS), tokens(_ZH_AMOUNT), codes, words], negations
 
 
-def _loss(old: str, new: str, moved: bool) -> ReviewRejection | None:
+def _loss(old: str, new: str, moved: bool, near: bool = False) -> ReviewRejection | None:
     """The rule that `new` breaks. With `moved`, also "not bad but good" to "bad but not good": the words are all there."""
-    (old_numbers, old_negations), (new_numbers, new_negations) = _protected(old), _protected(new)
+    (old_numbers, old_negations), (new_numbers, new_negations) = _protected(old, near), _protected(new, near)
     places = [[match.start() for match in _units(text)] for text in (old, new)] if moved else None
     reason: ReviewRejection
     for reason, before, after in (*(("number", *pair) for pair in zip(old_numbers, new_numbers)), ("negation", old_negations, new_negations)):
@@ -254,18 +294,30 @@ def _is_translation(before: str, after: str) -> bool:
     return {scripts(before), scripts(after)} == {(True, False), (False, True)}
 
 
+def _is_listed(edit: ReviewEdit, pairs: frozenset[tuple[str, str]]) -> bool:
+    return (_lower(edit.before), _lower(edit.after)) in pairs
+
+
+def _is_too_much(text: str, changed: int) -> bool:
+    """More than 40% of the words. A short text needs few changes to reach that, so it has no such limit."""
+    return len(text) >= 20 and changed * 5 > len(_units(text)) * 2
+
+
 def _refuse(text: str, edit: ReviewEdit, pairs: frozenset[tuple[str, str]]) -> ReviewRejection | None:
     """What is wrong with one edit that is well formed and in its place, or None."""
-    before, after, kind = edit.before, edit.after, edit.kind
+    before, after, kind, listed = edit.before, edit.after, edit.kind, _is_listed(edit, pairs)
     if _HIDDEN.search(after):
         return "control-character"
-    if _is_translation(before, after) and (before, after) not in pairs:
+    if _is_translation(before, after) and not listed:
         return "translation"  # First, because a translated sentence also breaks other rules, and this name says more.
     left, right = text[max(0, edit.start - _CONTEXT):edit.start], text[edit.end:edit.end + _CONTEXT]
     old, new = left + before + right, left + after + right
-    reason = _loss(old, new, True)
+    reason = _loss(old, new, True, not listed)
     if reason is not None:
         return reason
+    plain_old, plain_new = old.translate(_FOLD), new.translate(_FOLD)
+    if len(_LOOKALIKE.findall(plain_new)) > len(_LOOKALIKE.findall(plain_old)):
+        return "control-character"
     if _repeats(after) < _repeats(before):  # Its context comes later: two edits can fix both of two repeated words.
         return "repetition"
     counts = len(_units(before)), len(_units(after))
@@ -275,12 +327,12 @@ def _refuse(text: str, edit: ReviewEdit, pairs: frozenset[tuple[str, str]]) -> R
         same = before.lower() == after.lower()
     else:
         same = min(counts) > 0
-    if not same:
-        return "kind"
-    if kind != "punctuation" and _STOP.findall(old.translate(_FOLD)) != _STOP.findall(new.translate(_FOLD)):
+    if not same or len(_APOSTROPHE.findall(plain_new)) < len(_APOSTROPHE.findall(plain_old)) and kind == "punctuation":
+        return "kind"  # "we're" without its apostrophe is another word.
+    if kind != "punctuation" and _STOP.findall(plain_old) != _STOP.findall(plain_new):
         return "sentence"
-    if kind in ("term", "homophone") and abs(counts[0] - counts[1]) > 6:
-        return "sentence"
+    if kind in _WORD_KINDS and not listed and not _SHRINK <= counts[1] - counts[0] <= _GROW:
+        return "too-much" if _is_too_much(text, max(counts)) else "sentence"
     return None
 
 
@@ -365,9 +417,13 @@ def _validate(text: str, proposals: object, pairs: frozenset[tuple[str, str]]) -
         batch = _loss(text, shown, False)
         if batch is None and _repeats(shown) < _repeats(text):
             batch = "repetition"
-        if batch is None and len(text) >= 20:  # A short text needs few changes to reach the limit.
+        if batch is None and len(text) < 20:  # One fix can be more than the limit of a short text. All together stay as small as one.
+            growth = sum(len(_units(edit.after)) - len(_units(edit.before)) for edit in edits
+                         if edit.kind in _WORD_KINDS and not _is_listed(edit, pairs))
+            batch = None if _SHRINK <= growth <= _GROW else "sentence"
+        elif batch is None:
             changed = sum(max(len(_units(edit.before)), len(_units(edit.after)), 1) for edit in edits)
-            batch = "too-much" if changed * 5 > len(_units(text)) * 2 else None
+            batch = "too-much" if _is_too_much(text, changed) else None
         if batch is not None:
             rejected += ((batch, index) for index, _ in kept)
             edits, shown = (), text
@@ -375,7 +431,11 @@ def _validate(text: str, proposals: object, pairs: frozenset[tuple[str, str]]) -
 
 
 def validate_review(text: str, proposals: object, *, terms: Iterable[ReviewTerm | Mapping[str, object]] = ()) -> ReviewOutcome:
-    """The text with the edits that pass every rule. An exact pair in `terms` may also change the language of a word."""
+    """The text with the edits that pass every rule.
+
+    A fix that is a pair in `terms`, without regard to A-Z case, may also change the language of a word, stand after a number,
+    and have any length.
+    """
     if not isinstance(text, str):
         raise ValueError("Expected the text to be a string")
     return _validate(text, proposals, _pairs(_read_terms(terms)))
@@ -401,7 +461,7 @@ def _read_term(index: int, raw: object) -> ReviewTerm:
 
 
 def _pairs(terms: Iterable[ReviewTerm]) -> frozenset[tuple[str, str]]:
-    return frozenset((term.source, term.target) for term in terms)
+    return frozenset((_lower(term.source), _lower(term.target)) for term in terms)
 
 
 def _is_edge(char: str) -> bool:
@@ -427,7 +487,7 @@ class _Glossary:
                 (runs, *_), negations = _protected(side)
                 if runs or negations:
                     raise ValueError(f"Term {index} can never be used: {'number' if runs else 'negation'}")
-            reason = _refuse(term.source, edit, frozenset(((term.source, term.target),)))
+            reason = _refuse(term.source, edit, _pairs((term,)))
             if reason is not None:
                 raise ValueError(f"Term {index} can never be used: {reason}")
             seen.add(folded)
@@ -454,7 +514,8 @@ class _Glossary:
                     continue
                 taken[at:end] = b"\1" * len(source)  # Also when the text is right already: no shorter term may touch it.
                 target = term.target
-                if "A" <= text[at] <= "Z" and "a" <= target[0] <= "z":
+                # A capital at the start of a sentence stays, but not in a name with its own capitals (gRPC), or when casing is the fix.
+                if term.kind != "casing" and "A" <= text[at] <= "Z" and "a" <= target[0] <= "z" and target == _lower(target):
                     target = target[0].upper() + target[1:]
                 if text[at:end] != target:
                     edits.append(ReviewEdit(at, end, text[at:end], target, term.kind))
@@ -686,6 +747,10 @@ class ReviewController:
                 self._on_change(snapshot)  # type: ignore[misc]
             except Exception:
                 failed = True
+            except BaseException:  # SystemExit, for example. It ends a thread of the host, but not one of the two here.
+                failed = True
+                if threading.current_thread() not in self._threads:
+                    raise
             finally:
                 with self._changed:
                     self._speaker = None
@@ -715,6 +780,9 @@ class ReviewController:
                 utterance.state = "reviewing"
                 self._tell(utterance)
             self._deliver()
+            with self._changed:
+                if utterance.request is not request or utterance.state != "reviewing":
+                    continue  # on_change ended it.
             state, error, outcome = _judge(request, self._reviewer, self._pairs)
             with self._changed:
                 if utterance.request is not request or utterance.state != "reviewing":

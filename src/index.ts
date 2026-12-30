@@ -794,14 +794,14 @@ function validateCursor(maxSegments: number, collectText: boolean, startIndex: n
 function drainContiguous<T extends { startSample?: number; endSample?: number }>(
   ledger: ReturnType<typeof segmentLedger<LedgerEntry & { segment: T }>>,
   confirmed: number,
-  onMismatch: (seg: T) => void,
+  onMismatch: (seg: T, confirmed: number) => void,
   onCommit: (seg: T) => void,
 ): number {
   while (true) {
     const head = ledger.head()
     if (!head) break
     if (head.segment.startSample !== undefined && head.segment.startSample !== confirmed) {
-      onMismatch(head.segment)
+      onMismatch(head.segment, confirmed)
       break
     }
     const taken = ledger.take()
@@ -1299,6 +1299,8 @@ export function replayVoiceStreamEvents(
 
 /**
  * Unified transcript receiver accepting both segmentIndex and segmentId event families.
+ * A segment whose range does not fit is `invalid`, but it had text: at least one sample more than the confirmed ones is then missing,
+ * and finish() is `incomplete` until a final covers it.
  * Untagged events are accepted until the first tagged event binds a recordingId; use one receiver per untagged recording.
  */
 export type TranscriptReceiverOptions = {
@@ -1502,22 +1504,21 @@ export function createTranscriptReceiver(options: TranscriptReceiverOptions = {}
     const replace = seg.kind === "gap"
     const check = ledger.check(seg.key, seg.revision, replace)
     if (check === "stale-or-duplicate") return ignore(check)
+    bind()
+    family ??= evFamily
     if (check === "segment-limit") {
-      bind()
-      family ??= evFamily
       overflow.add(!isIdx || overflow.size >= 256 ? "" : seg.key)
       error = { code: "segment-overflow" }
       return { status: "overflow", code: "segment-overflow", maxSegments }
     }
-    if (isIdx && seg.startSample !== undefined && seg.endSample !== undefined) {
-      const idx = seg.key as number, next = ledger.next()
-      if (seg.startSample < confirmed || seg.startSample - confirmed < idx - next || (idx === next && seg.startSample !== confirmed)) return ignore("invalid")
+    if (seg.startSample !== undefined) {
+      const gap = seg.startSample - confirmed, ahead = (seg.key as number) - ledger.next()
+      const wrong = gap < ahead || (!ahead && gap)
       hasSamples = true
-      input = Math.max(input, seg.endSample)
+      input = Math.max(input, seg.endSample!, wrong ? confirmed + 1 : 0)
+      if (wrong) return ignore("invalid")
     }
 
-    bind()
-    family ??= evFamily
     const prev = ledger.get(seg.key)
     if (replace && prev) seg.revision = Math.max(seg.revision, prev.revision + 1)
     ledger.put(seg.key, { revision: seg.revision, final: seg.isFinal, segment: seg })
@@ -1533,7 +1534,7 @@ export function createTranscriptReceiver(options: TranscriptReceiverOptions = {}
       overflow.delete(seg.key)
       confirmed = drainContiguous(
         ledger, confirmed,
-        (s) => { ledger.drop(s.key); setErr("paused", "producer-error", "range-mismatch") },
+        (s, at) => { ledger.drop(s.key); input = Math.max(input, at + 1); setErr("paused", "producer-error", "range-mismatch") },
         commit,
       )
       if (!overflow.size && error?.code === "segment-overflow") error = null
