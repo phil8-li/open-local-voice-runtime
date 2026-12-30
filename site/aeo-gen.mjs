@@ -53,6 +53,7 @@ if (settings.length) {
     entity = entity.replace(new RegExp(`("${key}": )\\d+`), `$1${E.counts[key]}`);
   }
   fs.writeFileSync(ENTITY_PATH, entity);
+  Object.assign(E, JSON.parse(entity)); // The answers of the FAQ hold the pin too.
 }
 const BASE = E.url.replace(/\/+$/, "") + "/";
 
