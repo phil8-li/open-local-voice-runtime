@@ -1,5 +1,3 @@
-// Offsets in the public view are UTF-16. Cursors inside pairs snap left;
-// non-empty selections expand to include the whole character.
 function insidePair(text, at) {
     return at > 0 && text.codePointAt(at - 1) > 0xffff;
 }
@@ -43,7 +41,6 @@ function map(view, from, start, end) {
     else if (insidePair(text, end))
         end++;
     const { spans } = view;
-    // The first segment whose end is strictly after the left edge.
     let lo = 0, hi = spans.length;
     while (lo < hi) {
         const mid = Math.floor((lo + hi) / 2);
@@ -83,7 +80,6 @@ export function mapRawToDisplay(display, start, end) {
 export function mapDisplayToRaw(display, start, end) {
     return map(display, "display", start, end);
 }
-// Copy only known data properties. Invalid optional metadata never costs text.
 function field(input, key, malformed) {
     if (!input || typeof input !== "object")
         return undefined;
@@ -106,7 +102,6 @@ function time(start, end, divisor = 1) {
 function indexOf(value) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value + 0 : undefined;
 }
-// Never repair a key: two distinct IDs could become the same recording.
 function id(value) {
     return typeof value === "string" && value && !/[\ud800-\udfff]/u.test(value) ? value : undefined;
 }
@@ -167,12 +162,12 @@ function evidence(ctx, s, maxGap) {
         return p.forced ? "continuous" : "unknown";
     return s.timeRange.startMs < p.timeRange.endMs ? "unknown" : "continuous";
 }
-// The CJK ranges of joinTranscript. Check the last scalar by itself, as in the legacy entry point.
 const cjk = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
 const digit = /[0-9]/;
 const alnum = /[0-9A-Za-z]/;
 const counter = /^[个個件页頁张張本条條次章节節名位人只隻台臺辆輛篇层層楼樓岁歲元块塊角度天周週年月日号號时時点點分秒期册份组組家项項倍种種步]/u;
-const wideClosing = "。．，、；：！？）】》」』〉〕％";
+const wideNoPct = "。．，、；：！？）】》」』〉〕";
+const wideClosing = wideNoPct + "％";
 const wideOpening = "（【《「『〈〔";
 const suffixChar = /[A-Za-z0-9.,:/。，-]/u;
 function lastChar(s) {
@@ -187,6 +182,10 @@ function continuesDate(before, token) {
     if (/(?:^|[^0-9])[0-9]{1,2}月$/u.test(prefix))
         return +token >= 1 && +token <= 31;
     return /(?:^|[^0-9])[0-9]{1,2}[点點时時]$/u.test(prefix) && token.length === 2 && +token <= 59;
+}
+function touches(prev, next, right, extra = "") {
+    return ("([{“‘" + wideOpening + wideNoPct + extra).includes(prev) || wideOpening.includes(next) ||
+        (".,!?;:)]}”’…" + wideClosing).includes(next) && !alnum.test(fold(right.charAt(1)));
 }
 function separator(b, locale, raw, shown, neighbors) {
     const { left, right, at } = b;
@@ -208,12 +207,8 @@ function separator(b, locale, raw, shown, neighbors) {
         if (cjk.test(prev) && counter.test(raw.charAt(after.end)) && (!following || following.continuity === "continuous"))
             return "";
     }
-    if (locale !== "preserve") {
-        if (("([{“‘" + wideOpening + wideClosing).includes(prev) || wideOpening.includes(next))
-            return "";
-        if ((".,!?;:)]}”’…" + wideClosing).includes(next) && !alnum.test(fold(right.charAt(1))))
-            return "";
-    }
+    if (locale !== "preserve" && touches(prev, next, right, "％"))
+        return "";
     if (locale === "zh") {
         if (after && cjk.test(prev))
             return "";
@@ -225,7 +220,6 @@ function separator(b, locale, raw, shown, neighbors) {
     }
     return legacy;
 }
-// Match on a width-folded copy only. Every replacement is one BMP character.
 function fold(raw) {
     return raw.replace(/[０-９Ａ-Ｚａ-ｚ．：／－％]/gu, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
         .replace(/(?<=[0-9])，(?=[0-9])/gu, ",");
@@ -254,8 +248,6 @@ function digitBefore(g, end, limit = 0, priorDigit = false) {
         end--;
     return end > limit ? digit.test(g.charAt(end - 1)) : priorDigit;
 }
-// Do not let a neighboring word become part of a number. Keep digit|digit
-// together in the scan so one ambiguous cut prevents a partial merge.
 function* runs(g, borders, priorDigit = false) {
     let start = 0, cursor = 0;
     for (let i = 0; i <= borders.length; i++) {
@@ -291,7 +283,6 @@ function* runs(g, borders, priorDigit = false) {
         start = end;
     }
 }
-// A run is tight everywhere, loose everywhere, or left to ordinary spacing.
 function decide(run, raw, g) {
     const { crossings, token, shape, start, end } = run;
     const trailing = ({ at, left }) => left.length >= 2 && digit.test(g.charAt(at - 2)) &&
@@ -391,7 +382,6 @@ function render(parts, options, context = {}, fixed) {
     const neighbors = { starts: new Map(), ends: new Map(), borders: new Map(borders.map(b => [b.at, b])) };
     const matches = [];
     const blocked = new Set();
-    // A partial cannot retroactively remove a separator from the committed tail.
     if (fixed)
         for (const [i, span] of fixed.spans.entries()) {
             if (span.display.start > (fixed.spans[i - 1]?.display.end ?? 0))
@@ -412,7 +402,6 @@ function render(parts, options, context = {}, fixed) {
             neighbors.ends.set(run.end, run);
         }
     }
-    // Consume plain digit runs too, so a long number without a stop is linear.
     for (const match of g.matchAll(/[0-9]+(?:。[0-9]+)?/gu)) {
         if (!match[0].includes("。"))
             continue;
@@ -452,7 +441,6 @@ export function formatTranscriptDisplay(segments, options = {}) {
 function shift(range, by) {
     return { start: range.start + by, end: range.end + by };
 }
-// Rebase both slices and concatenations, making fresh objects at the host boundary.
 function combine(views, from = 0, until = Infinity) {
     const spans = [], ambiguities = [];
     let rawText = "", displayText = "", texts = 0, timed = 0;
@@ -482,8 +470,6 @@ function combine(views, from = 0, until = Infinity) {
     }
     return { rawText, displayText, spans, ambiguities, timestampStatus: !timed ? "missing" : texts === timed ? "complete" : "partial" };
 }
-// Future input can extend only the final word-like suffix. Moving the cut to a
-// segment edge can split an earlier run: keep moving until no match straddles it.
 function settledCount({ view, matches, g }) {
     let h = g.length;
     while (h && suffixChar.test(g.charAt(h - 1)))
@@ -505,7 +491,6 @@ function settledCount({ view, matches, g }) {
     return count;
 }
 function suffix(text) {
-    // Copy the last 32 scalars, not a slice retaining a large source string.
     return [...text.slice(-64)].slice(-32).join("");
 }
 function projector(options, collect) {
@@ -527,14 +512,11 @@ function projector(options, collect) {
             remember(ctx, part);
         if (ctx.last)
             ctx.last = { ...ctx.last, text: suffix(ctx.last.text) };
-        // The version-prefix rule looks past even arbitrarily long white space.
         ctx.priorDigit = digitBefore(result.g, chunk.rawText.length, 0, ctx.priorDigit);
         ctx.rawSuffix = suffix((ctx.rawSuffix ?? "") + chunk.rawText);
         ctx.displaySuffix = suffix((ctx.displaySuffix ?? "") + chunk.displayText);
         if (hardCut)
             ctx.hardCut = true;
-        // If the cut moved into a finished numeric phrase, its left-hand number
-        // will no longer be in the next scan. Preserve its already known separator.
         const first = result.view.spans[count];
         ctx.fixedSeparator = first && suffixChar.test(fold(lastChar(ctx.rawSuffix)))
             ? result.view.displayText.slice(chunk.displayText.length, first.display.start) : undefined;
@@ -597,8 +579,6 @@ export function createTranscriptDisplaySession(options = {}) {
         drop();
         return output.finish(discard);
     }
-    // One push may release several reordered finals. No output object aliases
-    // the internal history, even if a host changes a returned time or candidate.
     function accepted(pieces = null) {
         const chunks = Array.isArray(pieces) ? pieces : pieces ? [pieces] : [];
         const first = chunks[0];
@@ -640,8 +620,6 @@ export function createTranscriptDisplaySession(options = {}) {
     function push(input) {
         if (terminal())
             return { status: "ignored", reason: "terminal" };
-        // Finish reading the host object before inspecting the current watermarks.
-        // A property descriptor trap can cancel the session or push another event.
         const raw = {};
         for (const name of ["type", "recordingId", "segmentIndex", "segmentId", "revision", "text", "kind", "isFinal",
             "state", "segments", "recoverable", "continuity", "forced", "startSample", "endSample", "startMs", "endMs"]) {
@@ -736,4 +714,27 @@ export function createTranscriptDisplaySession(options = {}) {
         cancel: options => stop("cancelled", field(options, "discardCommitted") === true),
         revoke: options => stop("revoked", field(options, "discardCommitted") === true),
     };
+}
+/** Join pieces that one speaker said without a pause. Only the space between two pieces is decided. */
+export function joinPunctuation(parts) {
+    let text = "";
+    for (const raw of parts) {
+        if (typeof raw !== "string")
+            throw new TypeError("Expected transcript text");
+        const part = raw.replace(/[\ud800-\udfff]/gu, "�");
+        if (!part)
+            continue;
+        if (!text) {
+            text = part;
+            continue;
+        }
+        const prev = lastChar(text), left = fold(text.slice(-2)), right = fold(part.slice(0, 2));
+        const num = /^[+-＋]?[0-9]/.test(right);
+        const join = /\s/u.test(prev) || /^\s/u.test(part)
+            || (/[0-9][.:]$/.test(left) && digit.test(right[0]))
+            || (digit.test(left.slice(-1)) && /^(?:[.:][0-9]|[%‰])/.test(right))
+            || (!(num && left.slice(-1) === "%") && (touches(prev, part.charAt(0), part) || (cjk.test(prev) && cjk.test(part) && !num)));
+        text += join ? part : " " + part;
+    }
+    return text;
 }

@@ -2,7 +2,6 @@ const RATE = 16000;
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 const sum = (values) => values.reduce((total, value) => total + value, 0);
 const clamp = (value) => Math.min(32767, Math.max(-32768, Math.floor(value)));
-// floor(value * by / over)
 const scaled = (value, by, over) => ((value - value % over) / over) * by + Math.floor(((value % over) * by) / over);
 function bessel(x) {
     let total = 1;
@@ -21,15 +20,14 @@ function tapsOf(phase, up, half, cutoff) {
     const scale = 32768 / sum(taps);
     const quantized = taps.map((tap) => Math.floor(tap * scale + 0.5));
     quantized[quantized.indexOf(Math.max(...quantized))] += 32768 - sum(quantized);
-    return Int16Array.from(quantized);
+    return quantized;
 }
 function assertWhole(value, name, low, high = Number.MAX_SAFE_INTEGER) {
     if (!Number.isSafeInteger(value) || value < low || value > high) {
         throw new RangeError(`${name} must be a whole number from ${low} to ${high}`);
     }
 }
-/** Downmix, filter and resample. Any split of the input gives the same samples. */
-export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0, }) {
+export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0, mode = "filter", }) {
     assertWhole(sampleRate, "sampleRate", 8000, 192000);
     assertWhole(channels, "channels", 1, 32);
     assertWhole(startSample, "startSample", 0);
@@ -37,24 +35,27 @@ export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0,
     const up = RATE / divisor;
     const down = sampleRate / divisor;
     const cutoff = 0.46875 * Math.min(1, RATE / sampleRate);
-    const half = up === down ? 0 : Math.ceil(24 / (2 * cutoff));
-    const before = Math.max(0, half - 1);
+    const area = mode === "area";
+    if (!area && mode !== "filter")
+        throw new RangeError("mode must be filter or area");
+    const half = area ? Math.ceil((down - 1) / up) : up === down ? 0 : Math.ceil(24 / (2 * cutoff));
+    const before = area ? 0 : Math.max(0, half - 1);
+    const scale = area ? down : 32768;
     const phases = [];
     let origin;
-    let frame = 0; // Next input.
-    let next = 0; // Next output.
-    let held = new Int16Array(before);
-    // Rounds up.
+    let frame = 0;
+    let next = 0;
+    let held = new Float64Array(before);
     const outputAt = (position) => Math.max(0, -scaled(-position, up, down));
     function restart(at) {
-        held = new Int16Array(before);
+        held = new Float64Array(before);
         frame = at;
         next = outputAt(at);
     }
     function run(input) {
         let from = scaled(next, down, up) - before - frame + held.length;
         let phase = ((next % up) * down) % up;
-        const frames = new Int16Array(held.length + input.length);
+        const frames = new Float64Array(held.length + input.length);
         frames.set(held);
         frames.set(input, held.length);
         frame += input.length;
@@ -62,15 +63,12 @@ export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0,
         const end = outputAt(frame - half);
         const samples = new Int16Array(Math.max(0, end - next));
         for (; next < end; next++) {
-            let total = frames[from];
-            if (half) {
-                const taps = (phases[phase] ??= tapsOf(phase, up, half, cutoff));
-                total = 16384;
-                for (let i = 0; i < taps.length; i++)
-                    total += frames[from + i] * taps[i];
-                total /= 32768;
-            }
-            samples[next - offset] = clamp(total);
+            const taps = (phases[phase] ??= area ? Array.from({ length: half + 1 }, (_, i) => Math.max(0, Math.min((i + 1) * up, phase + down) - Math.max(i * up, phase)))
+                : half ? tapsOf(phase, up, half, cutoff) : [scale]);
+            let total = scale / 2;
+            for (let i = 0; i < taps.length; i++)
+                total += frames[from + i] * taps[i];
+            samples[next - offset] = clamp(total / scale);
             phase += down;
             from += Math.floor(phase / up);
             phase %= up;
@@ -80,7 +78,7 @@ export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0,
     }
     function flush() {
         const end = frame;
-        const chunks = run(new Int16Array(half));
+        const chunks = run(new Float64Array(half).fill(area ? held.at(-1) ?? 0 : 0));
         restart(end);
         return chunks;
     }
@@ -102,16 +100,17 @@ export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0,
             const first = frameIndex === undefined ? frame : frameIndex - zero;
             const last = first + frames;
             assertWhole(Math.max(last + half, startSample + outputAt(last)), "The end position", 0);
-            const mono = new Int16Array(frames);
+            const mono = new Float64Array(frames);
             for (let i = 0; i < frames; i++) {
                 let total = 0;
                 for (let c = 0; c < channels; c++) {
                     const value = planar ? planes[c][i] : planes[0][i * channels + c];
-                    if (value !== value)
+                    if (value !== value && !area)
                         throw new RangeError("Audio samples must not be NaN");
-                    total += integers ? value : clamp(value * 32768 + 0.5);
+                    const level = integers ? value : value * 32768;
+                    total += !area ? clamp(level + 0.5) : Number.isFinite(value) ? level : 0;
                 }
-                mono[i] = Math.floor((2 * total + channels) / (2 * channels));
+                mono[i] = area ? total / channels : Math.floor(total / channels + 0.5);
             }
             origin = zero;
             const chunks = first > frame ? flush() : [];
@@ -125,7 +124,6 @@ export function createPcmNormalizer({ sampleRate, channels = 1, startSample = 0,
         },
     };
 }
-/** Little endian on every machine. */
 export function encodePcm16(samples) {
     const bytes = new DataView(new ArrayBuffer(samples.length * 2));
     samples.forEach((sample, i) => bytes.setInt16(2 * i, sample, true));

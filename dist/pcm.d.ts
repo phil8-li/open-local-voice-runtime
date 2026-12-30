@@ -19,13 +19,13 @@ export type PcmNormalizer = {
     readonly nextSample: number;
 };
 export type PcmNormalizerOptions = {
+    /** "filter" (default, windowed sinc) or "area" (mix channels before clamping, box average). */
+    mode?: "filter" | "area";
     /** Whole hertz from 8,000 to 192,000. */
     sampleRate: number;
     channels?: number;
     /** Where the first frame sits. After a device change pass the old `nextSample`. */
     startSample?: number;
 };
-/** Downmix, filter and resample. Any split of the input gives the same samples. */
-export declare function createPcmNormalizer({ sampleRate, channels, startSample, }: PcmNormalizerOptions): PcmNormalizer;
-/** Little endian on every machine. */
+export declare function createPcmNormalizer({ sampleRate, channels, startSample, mode, }: PcmNormalizerOptions): PcmNormalizer;
 export declare function encodePcm16(samples: Int16Array): Uint8Array;

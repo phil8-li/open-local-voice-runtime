@@ -2,12 +2,23 @@
 
 Upgrade notes and the way back: [migration](docs/MIGRATION.md).
 
-## Unreleased
+## 0.3.0
 
 ### Added
 
+- Optional post-utterance review layer in Python (`local_voice_runtime.review`, lazily exported from `local_voice_runtime`) and TypeScript (`@phil8-li/open-local-voice-runtime/review`, compiled to `dist/review.js` and `dist/review.d.ts`): deterministic 15-rule validator (`validate_review` / `validateReview`), offline `glossary_reviewer` / `glossaryReviewer`, `load_review_terms`, async `ReviewController` / `createReviewController` with timeout/supersede/cancel/undo/redo and text-free `stats()`, cross-runtime UTF-16/code-point helpers, CLI `--review-terms FILE` on `local-voice-live transcribe` and `stream`, model-free examples (`examples/review_live.py`, `examples/review_live.mjs`), and evaluation harness (`bench_review.py` + `fixtures/review-eval-corpus.json` + frozen `fixtures/review-glossary-default.json`). Recognized text is never modified.
+- Windowed partial decoding (`LiveOptions.partial_full_s = 4`, configurable 0–30; `30` restores full-utterance partials) cutting repeated audio sent to the engine by **10.84x** on 20 s continuous speech while keeping partial count and full-utterance final accuracy unchanged, plus `partial_samples` / `final_samples` counters in `stats()` and explicit `partial_coverage` (`without_partial`, `first_word_never_matched`), `decode_audio`, and `partial_prefix_error` reporting in `bench_live.py`.
+- Unified disconnect-safe TypeScript receiver (`createTranscriptReceiver`) built over a shared internal segment ledger for both `segmentIndex` and `segmentId` streams, supporting omitted `recordingId`, preserving confirmed finals across disconnects, listing open partials in `unconfirmed`, and reporting explicit `segment-overflow` errors while keeping all legacy exports unchanged (verified across 10,000 seeded disconnect/reconnect replays with 0 duplicates and 0 silent drops).
+- PCM `area` resampling mode (`PcmNormalizer(..., mode="area")` and `createPcmNormalizer({ ..., mode: "area" })`) mixing channels before clamping via box average with Python/TypeScript bit-for-bit parity.
+- Punctuation-spacing-only joiner (`join_punctuation` in Python, `joinPunctuation` in TypeScript) for pieces of one continuous utterance (`增长１０％` + `-5%` -> `增长１０％ -5%`, `12:` + `05` -> `12:05`, `3．` + `14` -> `3．14`) without altering characters.
 - Optional audio-independent transcript display layer in TypeScript (`@phil8-li/open-local-voice-runtime/display`) and Python (`local_voice_runtime.display`, lazily exported from `local_voice_runtime`): `formatTranscriptDisplay` / `format_transcript_display`, bidirectional offset mapping (`mapRawToDisplay` / `mapDisplayToRaw`, `toCodePointOffset` / `toUtf16Offset` and Python equivalents), explicit ambiguity flags with candidate lists, locale modes (`preserve`, `zh`, `en`), honest `locatable: false` when timestamps are absent, and streaming committed-vs-partial projection (`createTranscriptDisplaySession` / `TranscriptDisplaySession`) with recording isolation and bounded `segmentIndex` + `collectText: false` memory.
-- Synthetic display evaluation corpus (`fixtures/display-eval-corpus.json`, 345 handwritten annotated cases), baseline counterexample suites (`test_display_baseline.mjs`, `test_display_baseline.py`), unit/adversarial suites (`test_display.mjs`, `test_display.py`), and quantitative/parity/4-hour memory benchmark (`bench_display.py`, `test_bench_display.py`). Default `joinTranscript`, `join_transcript`, `dist/index.js`, `dist/pcm.js`, and committed event schemas are unchanged.
+- Synthetic display evaluation corpus (`fixtures/display-eval-corpus.json`, 345 handwritten annotated cases), baseline counterexample suites (`test_display_baseline.mjs`, `test_display_baseline.py`), unit/adversarial suites (`test_display.mjs`, `test_display.py`), and quantitative/parity/4-hour memory benchmark (`bench_display.py`, `test_bench_display.py`). Default `joinTranscript`, `join_transcript`, and committed event schemas are unchanged.
+- Model-free 30-second Quick Start Step 1 in `README.md` with an OS compatibility matrix and automated clean-directory verification in `test_docs.py` and CI.
+
+### Verified
+
+- Goal 0A: Confirmed across 10,000 seeded TypeScript streams and 4,000 Python `LiveCore` / `DecodeSession` / replay runs that partial text never becomes a committed result on disconnect/drop; closed neighboring disconnect losses in `createTranscriptReceiver`.
+- Goal 0B: Confirmed `bench_live.py` never counted finals as first partials, and fixed hidden missing-partial reporting by adding `partial_coverage` (`without_partial`, `first_word_never_matched`) and `first_any_partial`.
 
 ## 0.2.1
 

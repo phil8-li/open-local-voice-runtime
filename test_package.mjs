@@ -18,29 +18,50 @@ run(npm, ["install", "--offline", "--no-audit", "--no-fund", `./${packed.filenam
 
 test("the archive holds the build, its types and the license, and nothing else", () => {
   assert.deepEqual(packed.files.map(({ path }) => path).sort(), ["LICENSE", "README.md", "dist/display.d.ts", "dist/display.js", "dist/index.d.ts", "dist/index.js",
-    "dist/pcm.d.ts", "dist/pcm.js", "package.json"])
+    "dist/pcm.d.ts", "dist/pcm.js", "dist/review.d.ts", "dist/review.js", "package.json"])
   assert.deepEqual(readdirSync(join(folder, "node_modules")).filter((name) => !name.startsWith(".")), ["@phil8-li"])
 })
 
 test("captured audio and a session work from the installed package", () => {
   const output = run(process.execPath, ["--input-type=module", "-e", `
-    import { createLongAudioSession, joinTranscript } from "@phil8-li/open-local-voice-runtime"
+    import { createLongAudioSession, createTranscriptReceiver, joinTranscript } from "@phil8-li/open-local-voice-runtime"
     import { createPcmNormalizer, encodePcm16 } from "@phil8-li/open-local-voice-runtime/pcm"
     const pcm = createPcmNormalizer({ sampleRate: 48000 })
     const chunks = [...pcm.push(new Float32Array(4800), 0), ...pcm.flush()]
+    const area = createPcmNormalizer({ sampleRate: 48000, channels: 2, mode: "area" })
+    const areaSamples = area.push(new Float32Array([1.5, -0.5, 1.5, -0.5, 1.5, -0.5]), 0)[0]?.samples[0]
     const session = createLongAudioSession({ recordingId: "r" })
     session.push({ type: "input", recordingId: "r", endSample: pcm.nextSample })
     session.push({ type: "gap", recordingId: "r", segmentIndex: 0, startSample: 0, endSample: pcm.nextSample, reason: "sleep" })
+    const rx = createTranscriptReceiver()
+    rx.push({ type: "transcript", segmentId: "s1", revision: 1, text: "ok", isFinal: true })
     console.log(JSON.stringify([chunks.reduce((bytes, chunk) => bytes + encodePcm16(chunk.samples).length, 0),
-      session.finish().state, joinTranscript(["你好", "世界", "ok"])]))`])
-  assert.deepEqual(JSON.parse(output), [3200, "completed", "你好世界 ok"])
+      session.finish().state, joinTranscript(["你好", "世界", "ok"]), areaSamples, rx.finish().finalText]))`])
+  assert.deepEqual(JSON.parse(output), [3200, "completed", "你好世界 ok", 16384, "ok"])
 })
 
 test("the optional display entry point works from the installed package", () => {
   const output = run(process.execPath, ["--input-type=module", "-e", `
-    import { formatTranscriptDisplay } from "@phil8-li/open-local-voice-runtime/display"
-    console.log(formatTranscriptDisplay(["3", { text: ".14", continuity: "continuous" }]).displayText)`])
-  assert.equal(output.trim(), "3.14")
+    import { formatTranscriptDisplay, joinPunctuation } from "@phil8-li/open-local-voice-runtime/display"
+    console.log(JSON.stringify([
+      formatTranscriptDisplay(["3", { text: ".14", continuity: "continuous" }]).displayText,
+      joinPunctuation(["增长１０％", "-5%"]),
+    ]))`])
+  assert.deepEqual(JSON.parse(output), ["3.14", "增长１０％ -5%"])
+})
+
+test("the optional review entry point works from the installed package", () => {
+  const output = run(process.execPath, ["--input-type=module", "-e", `
+    import { createReviewController, glossaryReviewer, validateReview } from "@phil8-li/open-local-voice-runtime/review"
+    const reviewer = glossaryReviewer([{ source: "cooper netties", target: "Kubernetes", kind: "homophone" }])
+    const out = validateReview("in cooper netties", reviewer({ text: "in cooper netties" }))
+    const ctrl = createReviewController(reviewer)
+    ctrl.commit("u1", "in cooper netties")
+    await ctrl.wait()
+    const reviewed = ctrl.snapshot("u1").displayText
+    const undone = ctrl.undo("u1").displayText
+    console.log(JSON.stringify([out.text, reviewed, undone]))`])
+  assert.deepEqual(JSON.parse(output), ["in Kubernetes", "in Kubernetes", "in cooper netties"])
 })
 
 test("hosts written for 0.1.0 and 0.2.0 compile against the installed types", () => {
@@ -51,10 +72,13 @@ test("hosts written for 0.1.0 and 0.2.0 compile against the installed types", ()
 })
 
 test("the examples run from a copy beside the installed package", () => {
-  for (const name of ["headless_stream.mjs", "fault_scenarios.mjs", "live_view.mjs"]) copyFileSync(join(root, "examples", name), join(folder, name))
+  for (const name of ["headless_stream.mjs", "fault_scenarios.mjs", "live_view.mjs", "review_live.mjs"]) copyFileSync(join(root, "examples", name), join(folder, name))
   run(process.execPath, ["headless_stream.mjs", "--demo", "--json"])
   run(process.execPath, ["fault_scenarios.mjs", "--scenario", "all", "--json"])
   assert.match(run(process.execPath, ["live_view.mjs", "--demo"]), /complete/i)
+  const reviewOut = run(process.execPath, ["review_live.mjs", "--demo"])
+  assert.match(reviewOut, /Kubernetes/)
+  assert.match(reviewOut, /^undo\s+we in the cooper netties cluster$/m)
 })
 
 test("the published size stays within 3% of the measured one", () => {
@@ -62,4 +86,5 @@ test("the published size stays within 3% of the measured one", () => {
   assert.ok(size("display.js") <= Math.ceil(9450 * 1.03), `display.js has ${size("display.js")} bytes`)
   assert.ok(size("index.js") <= 11145 * 1.03, `index.js has ${size("index.js")} bytes`)
   assert.ok(size("pcm.js") <= 2044 * 1.03, `pcm.js has ${size("pcm.js")} bytes`)
+  assert.ok(size("review.js") <= Math.ceil(7895 * 1.03), `review.js has ${size("review.js")} bytes`)
 })

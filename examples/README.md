@@ -4,6 +4,8 @@ Run them from the repository root. Those with `--demo` need no model and no micr
 
 | Command | Shows |
 | --- | --- |
+| `python3 examples/review_live.py --demo` | 30-second model-free walkthrough: preview, final commit, post-utterance review fixes, undo, and redo |
+| `node examples/review_live.mjs --demo` | The same preview -> commit -> review -> undo flow in TypeScript / Node 24+ |
 | `python3 examples/live.py --demo` | Partial and final text with a stand-in engine. With a WAV file it uses your engine |
 | `local-voice-live stream < audio.raw \| node examples/live_view.mjs` | The event stream as captions in a terminal. `audio.raw` is mono 16 kHz PCM16 |
 | `node examples/live_view.mjs --demo` | The same with made-up events, one of them a gap |

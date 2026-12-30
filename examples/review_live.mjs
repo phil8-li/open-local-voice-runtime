@@ -6,11 +6,7 @@
 // No model, no microphone, no network. It prints transcript text, so treat the output like the recording.
 import { createInterface } from "node:readline"
 import { createLongAudioSession } from "@phil8-li/open-local-voice-runtime"
-
-const { createReviewController, glossaryReviewer } = await import("@phil8-li/open-local-voice-runtime/review").catch((error) => {
-  if (error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error
-  return import("../dist/review.js") // A checkout whose package.json does not name this entry point.
-})
+import { createReviewController, glossaryReviewer } from "@phil8-li/open-local-voice-runtime/review"
 
 const RATE = 16000
 const WORD = RATE / 4 // One word in each 250 ms.

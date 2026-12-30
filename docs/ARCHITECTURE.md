@@ -5,6 +5,7 @@ Three parts with one timeline. Each works without the others.
 | Part | Files | Depends on |
 | --- | --- | --- |
 | Live runtime | `local_voice_runtime/` | `local_voice.py` for shared types. Engines on demand |
+| Optional display & review | `local_voice_runtime/display.py`, `review.py`; `src/display.ts`, `src/review.ts` | Standard library / nothing |
 | Clip and event tools | `local_voice.py` | Nothing. PocketSphinx on demand |
 | Event receiver, PCM converter | `src/index.ts`, `src/pcm.ts` | Nothing |
 
@@ -73,7 +74,7 @@ A change that breaks one of these is a bug, whatever else it improves.
 
 | Choice | Instead of | Because |
 | --- | --- | --- |
-| Decode the whole utterance for each partial and final | Continue from the stable text | Errors rose from about 8% to 13% in Mandarin and mixed speech on 20 clips each |
+| Decode the whole utterance for each final; decode partials from start up to `partial_full_s` (4 s), then a rolling ~1 s tail | Continue finals from stable text | Continuing finals raised errors from ~8% to 13% in Mandarin and mixed speech; keeping full finals preserves final accuracy while cutting repeated partial audio >10x on 20 s continuous speech |
 | Start the final after 160 ms, confirm at 500 ms | Start at 500 ms | It saves the decode time after the endpoint |
 | Cut a long utterance at its quietest frame, with no overlap | Overlap and compare text | A repeated phrase is always real speech, and is never removed |
 | Stable text is what two partials agree on, minus two units | A longer hold | Fewer stable words change, and little text waits |

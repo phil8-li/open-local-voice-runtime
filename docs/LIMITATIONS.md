@@ -14,6 +14,8 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 
 - Input is PCM. Convert compressed formats first.
 - One utterance is at most 30 s, by default 20 s. A longer one is cut at its quietest point, which can still fall inside a word. `forced` marks the cut.
+- **Windowed partials after 4 s (`partial_full_s=4`).** Installed `mlx-audio` 0.6.9 (Qwen3-ASR) and `faster-whisper` 1.2.1 expose no public API to resume encoder or KV cache state across incremental audio chunks. To reduce repeated partial audio without touching model internals, partials after 4 s decode a rolling ~1 s tail instead of the full utterance. Finals still decode the whole utterance, so final accuracy does not change, but live preview accuracy degrades on speech longer than 4 s ([measured values](PERFORMANCE.md#real-20-clip-qwen3-asr-benchmark-before-vs-after)). Set `LiveOptions(partial_full_s=30)` to restore full-utterance previews.
+- **`PcmNormalizer` `area` mode is a box average.** It mixes channels before clamping and maps non-finite floats to `0`, but frequencies above 8 kHz fold back into speech. Keep `mode="filter"` (default) for speech recognition.
 - Overlapping speakers become one text. There are no speaker names, no noise removal and no punctuation repair.
 - Without `onnxruntime` the detector works on loudness only. Fans, music and keyboards can fool it.
 - **A source that sends no `start_sample` cannot learn that its capture lost audio.** The session puts the next chunk right after the last one. This includes a restart: see [storage](#storage).
@@ -45,15 +47,22 @@ What each error means, and what to do, is in [troubleshooting](TROUBLESHOOTING.m
 - `finalText` grows with the recording. Use `collectText: false` and store the commits for bounded memory.
 - **`createVoiceSession`, `createHeadlessTranscriptConsumer` and `replayVoiceStreamEvents` take 4,096 segments by default**, about 2 hours at one sentence every 2 seconds. Later segments are refused, and the status can still be `end`. The consumer and the replay then have `droppedSegments`, the number of refused finals. Set `onOverflow: "throw"` or a higher `maxSegments`, or use `createLongAudioSession`, which has no such limit. `createVoiceSession` reports only `segment-limit`, in `push()` and in `stats().rejections`. `replay_voice_stream_events` in Python has the same limit, key and option.
 - `confirmedText` puts one space between segments, also between Chinese ones. `join: "script"` uses the rule of `joinTranscript`.
+- **Untagged streams in `createTranscriptReceiver`.** When events omit `recordingId`, the receiver accepts them until the first tagged event arrives. Untagged streams cannot distinguish two concurrent recordings on one shared transport; use one receiver per recording or tag events with `recordingId`.
 
 ## Optional display layer
 
 - **Separator-only scope.** `@phil8-li/open-local-voice-runtime/display` and `local_voice_runtime.display` only decide `""` vs `" "` at segment borders. They never rewrite characters, fold full-width text in output, or detect wrong numbers already emitted inside one segment by an engine.
+- **`join_punctuation` / `joinPunctuation` caller promise.** This lightweight border-only joiner assumes every input piece comes from one continuous utterance, which is why `12:` + `05` joins to `12:05` and `3．` + `14` joins to `3．14` (while `增长１０％` + `-5%` stays `增长１０％ -5%`). If parts cross sentence boundaries, `Step 3.` + `14 items` becomes `Step 3.14 items`; use `formatTranscriptDisplay` when continuity is unknown.
 - **Continuity evidence in `LiveSession`.** Commits tile the timeline even across pauses, so touching sample ranges alone do not prove continuous speech. `forced: true` is treated as continuous and `forced: false` (or a `silence`/`gap` commit) as a boundary; in `LiveSession` output, split numbers therefore join only across forced cuts. A third-party producer that sends touching ranges across pauses without `forced` supplies false continuity evidence.
 - **Conservative split preservation.** Trailing punctuation cuts such as `3.` + `14` or `12:` + `05` stay split and flagged because they cannot be separated from sentence boundaries (`Step 3.` + `14 items`). Chinese numerals (`二十` + `三`) join as ordinary CJK characters without a flag. Decimal commas (`3,14`) are not recognized and never merge (`3` + `,` + `14` is flagged; `3,` + `14` reads as a list). Continuous `10` + `,` + `200` merges to `10,200`, which looks identical to a spaceless list.
 - **Missing timestamps.** When timing fields are absent or invalid, `locatable` is `false` and `timeRange` is `null`; the layer never interpolates times or invents confidence scores.
 - **Streaming holdback cap and memory.** A continuous tail of ambiguous suffix characters settles hard at 64 segments, treating the next border as `unknown`; only then can streamed output differ from batch formatting. With `segmentIndex` and `collectText: false`, memory stays bounded by the tail and open window; with `segmentId`, committed IDs must be retained to prevent duplicate commits, so memory grows by one ID per commit.
 - **Synthetic metrics are not microphone accuracy.** `bench_display.py` evaluates handwritten synthetic fixtures and seeded splits whose labels follow the display contract; 100% synthetic pass rate proves contract compliance, not accuracy on real speech or real microphones.
+
+## Optional review layer
+
+- **Display-only and conservative by design.** `local_voice_runtime.review` and `@phil8-li/open-local-voice-runtime/review` never modify recognized commits, journals, or raw events. The validator blocks every edit touching numbers, dates, currency amounts, IDs/codes (including `二十` -> `20`), negations, repeated words, whole sentences, unapproved translations, or more than 40% of units in sentences of 20+ code points.
+- **Glossary scope vs custom reviewers.** `glossary_reviewer` / `glossaryReviewer` fixes only explicit glossary pairs; it does not understand context beyond `not_after` / `not_before` guards. Custom AI reviewers supplied by a host are still bounded by the validator and must not be trusted for unverified numbers, names, or commands.
 
 ## The older clip tools
 

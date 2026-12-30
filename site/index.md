@@ -1,10 +1,10 @@
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime v0.2.1 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime v0.3.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds windowed partial text, fast finals, named gaps, an optional guarded post-utterance review layer, and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM unified disconnect-safe receiver, PCM normalizer, display layer, and review layer (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
 
 - **Author:** [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
 - **License:** MIT
-- **Version:** v0.2.1 (active 0.x release)
+- **Version:** v0.3.0 (active 0.x release)
 - **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
 - **Repository:** https://github.com/phil8-li/open-local-voice-runtime
 - **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
@@ -18,7 +18,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 | Metric | Verified value |
 | --- | --- |
-| Automated tests | 491 total (417 Python `unittest` + 74 Node 24 TypeScript) |
+| Automated tests | 711 total (554 Python `unittest` + 157 Node 24 TypeScript) |
 | Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
 | Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
 | Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
@@ -29,7 +29,10 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 ## Capabilities
 
-- Live sessions on any engine that transcribes clips: stable and pending partial text, a final decode that starts before the endpoint, retries, cancellation and named gaps
+- Live sessions on any engine that transcribes clips: windowed partial text (partial_full_s=4 cuts repeated partial audio >10x on 20 s continuous speech), full-utterance fast finals, retries, cancellation and named gaps
+- Optional post-utterance display review layer (@phil8-li/open-local-voice-runtime/review and local_voice_runtime.review) with deterministic 15-rule guardrails against number, negation and repetition edits, offline glossary reviewer, CLI --review-terms, and one-step undo without altering recognized text
+- Unified disconnect-safe TypeScript transcript receiver (createTranscriptReceiver) supporting both segmentIndex and segmentId streams, omitted recordingId, preserved finals across reconnects, and explicit segment-overflow errors
+- Optional display formatting (@phil8-li/open-local-voice-runtime/display and local_voice_runtime.display) including joinPunctuation / join_punctuation and PCM area resampling mode (mix before clamp) with Python/TypeScript parity
 - Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default
 - Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves
 - Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)

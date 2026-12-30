@@ -10,7 +10,9 @@ import io
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
+import time
 import typing
 import unittest
 from unittest.mock import patch
@@ -48,10 +50,34 @@ class DocumentTests(unittest.TestCase):
         clip |= {target.id for node in tree.body if isinstance(node, ast.Assign) for target in node.targets
                  if isinstance(target, ast.Name)}
         clip = {name for name in clip if not name.startswith("_") and hasattr(local_voice, name)} - {"main"}
-        types = "".join(read(f"dist/{name}.d.ts") for name in ("index", "pcm", "display"))
+        types = "".join(read(f"dist/{name}.d.ts") for name in ("index", "pcm", "display", "review"))
         web = set(re.findall(r"^export (?:declare )?(?:const|function|type) (\w+)", types, re.M))
         self.assertGreater(min(len(clip), len(web), len(local_voice_runtime.__all__)), 40)
         self.assertEqual(self.missing(clip | web | set(local_voice_runtime.__all__), "docs/API.md"), [])
+
+    def test_readme_step_1_runs_in_empty_directory(self) -> None:
+        if not (ROOT / ".git").exists() or os.name == "nt":
+            self.skipTest("requires a POSIX Git checkout")
+        match = re.search(r"^```sh\n(.*?)^```", read("README.md"), re.M | re.S)
+        self.assertIsNotNone(match, "README.md must start with a ```sh Quick start block")
+        assert match is not None
+        script = match.group(1)
+        self.assertIn("git clone", script)
+        self.assertIn("examples/review_live.py --demo", script)
+        env = dict(os.environ)
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = f"url.{ROOT.as_uri()}.insteadOf"
+        env["GIT_CONFIG_VALUE_0"] = "https://github.com/phil8-li/open-local-voice-runtime.git"
+        env["GIT_ALLOW_PROTOCOL"] = "file"
+        with tempfile.TemporaryDirectory() as folder:
+            started = time.monotonic()
+            proc = subprocess.run(["sh", "-eu"], input=script, text=True, cwd=folder, env=env,
+                                  capture_output=True, timeout=60, check=False)
+            elapsed = time.monotonic() - started
+        self.assertEqual(proc.returncode, 0, f"README Step 1 failed: {proc.stderr}")
+        self.assertLess(elapsed, 60.0)
+        for token in ("preview", "commit", "review", "Kubernetes", "undo"):
+            self.assertIn(token, proc.stdout)
 
     def test_troubleshooting_has_every_error_code(self) -> None:
         text = read("docs/TROUBLESHOOTING.md")
@@ -92,7 +118,7 @@ class DocumentTests(unittest.TestCase):
             expected = re.findall(r"^\s*print\(.*\)\s+# (.+)$", sample, re.M)
             self.assertEqual(printed.getvalue().split("\n")[:-1], expected)
             ran += 1
-        self.assertEqual(ran, 4)
+        self.assertEqual(ran, 5)
 
     def test_the_python_samples_with_an_engine_say_when_text_is_missing(self) -> None:
         """They printed one text of three and ended with exit code 0, because nobody looked at the result."""

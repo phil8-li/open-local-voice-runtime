@@ -28,6 +28,20 @@ The TypeScript session has three reasons of its own:
 | `range-mismatch` | A segment does not start where the last one ended | The same |
 | `producer-failed` | The producer ended as `failed` | Send the audio in a new recording, if you kept it |
 
+`createTranscriptReceiver` reports `TranscriptReceiverError` codes: `segment-overflow` (more than `maxSegments` open/tracked segments; never drops silently), `disconnected` (host called `disconnect()`), `producer-error` (producer emitted an `error` event), and `missing-final` (`finish()` called while segments remained unconfirmed).
+
+### Optional review error codes
+
+These belong to `ReviewErrorCode` in `local_voice_runtime.review` and `@phil8-li/open-local-voice-runtime/review` (separate from runtime `ErrorCode`). When any of them occurs, the recognized text stays untouched and `state` becomes `skipped`.
+
+| Code | What happened | What the host does |
+| --- | --- | --- |
+| `review-timeout` | Reviewer exceeded `timeout_ms` / `timeoutMs` (default 3,000 ms) | Keep showing `raw_text` / `rawText`; late results are dropped automatically |
+| `review-failed` | Reviewer raised an exception or rejected its Promise | Keep showing raw text; inspect reviewer health without logging speech text |
+| `review-malformed` | Reviewer returned a non-list or more than 256 proposals | Fix the reviewer's response shape; raw text stays intact |
+| `review-rejected` | Reviewer returned proposals, and every edit failed validation or the batch exceeded safety rules | Keep showing raw text; check `validate_review` / `validateReview` rejections |
+| `review-busy` | More than `max_pending` / `maxPending` (default 16) reviews were already queued | Show raw text for the skipped utterance, or reduce reviewer latency |
+
 Reasons of a gap: `discontinuity` (`start_sample` jumped), `overrun` (a full buffer with `overflow="gap"`), `engine-failed` (you skipped the utterance), and every reason that your host gave to `skip`.
 
 `push` can also refuse a single event:

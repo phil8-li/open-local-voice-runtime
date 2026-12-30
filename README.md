@@ -1,13 +1,14 @@
 # Open Local Voice Runtime
 
-Open Local Voice Runtime (`v0.2.1`, active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) brings live and long speech-to-text to engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, and an exact record of every audio sample that reached it. With a journal and a spool, that record survives a crash.
+Open Local Voice Runtime (`v0.3.0`, active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) brings live and long speech-to-text to engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, an exact record of every audio sample that reached it, and an optional post-utterance display review layer that never modifies recognized text. With a journal and a spool, that record survives a crash.
 
 [![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [Live site](https://phil8-li.github.io/open-local-voice-runtime/) · [Setup runbook](https://phil8-li.github.io/open-local-voice-runtime/setup.md) · [Compare](https://phil8-li.github.io/open-local-voice-runtime/compare/) · [llms.txt](https://phil8-li.github.io/open-local-voice-runtime/llms.txt) · [MIT License](LICENSE)
 
 For developers who build dictation, notes or captions and want the speech to stay on the device.
 
-- **Live text from any engine.** The engine only transcribes finished clips. The runtime adds partials, pauses, retries and cancellation.
+- **Live text from any engine.** The engine only transcribes finished clips. The runtime adds windowed partials, pauses, retries and cancellation.
 - **No silent loss.** Each sample that you feed is in a commit, in a named gap, or still buffered. After `kill -9` a journal keeps the text and a spool keeps the audio without text. What was lost while nothing ran becomes a gap when you [say where the audio goes on](docs/API.md#crash-safety).
+- **Safe optional review.** Show glossary or reviewer fixes beside the recognized text, with strict guardrails against number, negation or repetition edits and one-step undo back to the exact raw commit.
 - **Local.** No network calls, no telemetry, no transcript logs. It never downloads a model by itself.
 - **Small.** The Python core needs only the standard library. The TypeScript package has no dependencies.
 
@@ -15,44 +16,67 @@ It does not record: your application owns the microphone. It has no speaker name
 
 ## Quick start
 
-You need Python 3.10 or later. 3.11 or 3.13 installs fastest, because PocketSphinx has ready builds for them.
+### Step 1: No model needed — see the full flow in 30 seconds
 
-1. Install it in a virtual environment. On a Mac with Apple silicon use the extra `mlx`, elsewhere `whisper`.
+Requires Python 3.10+ only (no `pip install`, no speech model, no microphone). A stand-in engine speaks and prints live preview, committed final text, post-utterance review fixes, undo to the exact raw text, and redo:
 
-   ```sh
-   git clone https://github.com/phil8-li/open-local-voice-runtime.git && cd open-local-voice-runtime
-   python3 -m venv .venv && . .venv/bin/activate
-   pip install '.[mlx]'
-   ```
+```sh
+git clone --depth 1 https://github.com/phil8-li/open-local-voice-runtime.git
+cd open-local-voice-runtime
+python3 examples/review_live.py --demo
+```
 
-2. See live text without a model or a microphone.
+On Windows, run `py examples/review_live.py --demo`. Drop `--demo` for real-paced playback (~7 seconds). With Node 24+, `npm ci && npm run build && node examples/review_live.mjs --demo` runs the same flow in TypeScript.
 
-   ```sh
-   python examples/live.py --demo
-   ```
+### Step 2: Install an engine for real audio
 
-3. Download a speech model, about 1 GB. Elsewhere take `Systran/faster-whisper-small`. Then ask what this machine can run.
+Python 3.11 or 3.13 installs fastest because PocketSphinx has ready wheels for them. On Apple silicon use the `mlx` extra; elsewhere use `whisper`:
 
-   ```sh
-   hf download mlx-community/Qwen3-ASR-0.6B-8bit
-   local-voice-live doctor
-   ```
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+pip install '.[mlx]'
+```
 
-4. Transcribe a WAV file of any length.
+### Step 3: Download a speech model and check your machine
 
-   ```sh
-   local-voice-live transcribe meeting.wav
-   ```
+Download a model (~1 GB; use `Systran/faster-whisper-small` outside Apple silicon), then inspect what this machine can run:
 
-   No recording at hand? On a Mac, `say -o meeting.wav --data-format=LEI16@16000 "The meeting starts at nine."` makes one.
+```sh
+hf download mlx-community/Qwen3-ASR-0.6B-8bit
+local-voice-live doctor
+```
 
-5. Stream audio. Any program that writes PCM to standard output works. Here a file takes the place of a recorder:
+### Step 4: Transcribe a WAV file of any length
 
-   ```sh
-   ffmpeg -loglevel error -i meeting.wav -f s16le -ar 16000 -ac 1 - | local-voice-live stream
-   ```
+```sh
+local-voice-live transcribe meeting.wav
+```
 
-   Each line of output is a JSON event.
+Add `--review-terms fixtures/review-glossary-default.json` to apply offline glossary review to display output while keeping JSON commits raw. No recording at hand? On a Mac, `say -o meeting.wav --data-format=LEI16@16000 "The meeting starts at nine."` makes one.
+
+### Step 5: Stream audio
+
+Any program that writes 16 kHz mono signed 16-bit PCM to standard output works. Here a file takes the place of a recorder:
+
+```sh
+ffmpeg -loglevel error -i meeting.wav -f s16le -ar 16000 -ac 1 - | local-voice-live stream
+```
+
+Each line of output is a JSON event.
+
+## Platform compatibility
+
+Full details and CI coverage: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+| Feature / command | macOS (Apple silicon) | macOS (Intel) | Linux | Windows |
+| --- | --- | --- | --- | --- |
+| Step 1 demo (`review_live.py --demo`) | Tested (CI & dev) — `python3` | Not tested | Tested (CI) — `python3` | CI job (`py` / `python`) |
+| Core runtime (audio, journal, state machine, review) | Tested (CI & dev) | Not tested | Tested (CI) | Tested (CI) |
+| `qwen-mlx` (`pip install '.[mlx]'`) | Tested with corpus speech | No (Apple silicon only) | No | No |
+| `faster-whisper` (`pip install '.[whisper]'`) | Tested with corpus speech | Not tested | CPU supported (not speech-tested in CI) | CPU supported (not speech-tested in CI) |
+| `pocketsphinx` (default US English) | Tested (Python 3.11 / 3.13) | Not tested | Tested (CI, Python 3.11 / 3.13) | Not tested |
+| TypeScript package (Node 24 / 26, ESM) | Tested (dev) | Not tested | Tested (CI) | Not tested |
+| Physical microphones | Not verified | Not verified | Not verified | Not verified |
 
 ## Use it in Python
 
@@ -114,7 +138,7 @@ for await (const line of createInterface({ input: process.stdin })) { // From `l
 console.log(session.state().state) // completed
 ```
 
-`@phil8-li/open-local-voice-runtime/pcm` turns browser or Electron audio of any rate into the samples that the runtime needs. [examples/browser-capture](examples/browser-capture/) is a complete page. For other transcript providers the package has [recording-isolated sessions](docs/API.md#recording-isolated-sessions): a late final from a cancelled recording never reaches the next draft.
+`@phil8-li/open-local-voice-runtime` also exports `createTranscriptReceiver` — a unified disconnect-safe receiver for both `segmentIndex` and `segmentId` event streams (with or without `recordingId`), explicit overflow errors, and preserved finals across disconnects. `@phil8-li/open-local-voice-runtime/pcm` turns browser or Electron audio of any rate into the samples that the runtime needs (with optional `mode: "area"` downmix-before-clamp). `@phil8-li/open-local-voice-runtime/display` provides border-only display formatting and `joinPunctuation`, and `@phil8-li/open-local-voice-runtime/review` adds guarded post-utterance review with undo/redo. [examples/browser-capture](examples/browser-capture/) is a complete page. For other transcript providers the package also keeps [recording-isolated sessions](docs/API.md#recording-isolated-sessions): a late final from a cancelled recording never reaches the next draft.
 
 ## Engines
 

@@ -113,3 +113,5 @@ export type TranscriptDisplaySession = {
 /** By index, collectText: false retains a bounded tail and reorder window.
  * By ID, exact replay rejection additionally retains one ID per commit. */
 export declare function createTranscriptDisplaySession(options?: TranscriptDisplaySessionOptions): TranscriptDisplaySession;
+/** Join pieces that one speaker said without a pause. Only the space between two pieces is decided. */
+export declare function joinPunctuation(parts: Iterable<string>): string;

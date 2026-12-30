@@ -1,5 +1,20 @@
 # Migration
 
+## From 0.2 to 0.3
+
+All 0.1 and 0.2 exports, wire formats, and journal format 1 remain compatible.
+
+- **Windowed partials after 4 s (`partial_full_s=4`):** Finals still decode the complete utterance, so final text and accuracy do not change. If your application prefers full-utterance live previews over reduced partial decode audio, pass `LiveOptions(partial_full_s=30)`.
+- **Unified TypeScript receiver (`createTranscriptReceiver`):** Replaces custom host glue across both `segmentIndex` and `segmentId` streams while keeping `createLongAudioSession`, `createVoiceSession`, `createHeadlessTranscriptConsumer`, and `replayVoiceStreamEvents` unchanged. Hosts adopting `createTranscriptReceiver` can delete:
+  - Their set of seen segment IDs
+  - Per-segment revision comparison logic
+  - The list of confirmed finals kept across a reconnect
+  - Custom text joining between commits
+  - Checks for missing `recordingId` fields
+  - Custom overflow counters
+- **Optional post-utterance review (`./review` and `local_voice_runtime.review`):** Opt-in display layer; callers who do not opt in see byte-for-byte identical output. Hosts adopting it can delete custom post-ASR safety validators, number/negation guards, timeout/supersede race guards, and separate display undo/redo state.
+- **PCM `area` mode and `join_punctuation` / `joinPunctuation`:** Opt-in helpers allowing hosts to delete custom pre-clamp channel downmixers and single-utterance punctuation-spacing regexes.
+
 ## From 0.1 to 0.2
 
 Nothing to convert: 0.1 stored no data. All its exports, flags and events still work.

@@ -700,7 +700,7 @@ class ExampleHygieneTests(unittest.TestCase):
         example_files = sorted(
             path for path in EXAMPLES_DIR.iterdir() if path.is_file() and path.suffix in (".py", ".mjs")
         )
-        self.assertEqual(len(example_files), 10)
+        self.assertEqual(len(example_files), 12)
 
         forbidden = (
             "/" + "google/src",

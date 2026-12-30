@@ -1160,6 +1160,7 @@ __all__ = [
     "TranscriptDisplaySession",
     "TranscriptDisplayState",
     "format_transcript_display",
+    "join_punctuation",
     "map_display_to_raw",
     "map_raw_to_display",
     "to_code_point_offset",

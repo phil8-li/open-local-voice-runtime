@@ -85,6 +85,7 @@ A range is `start_sample` and `end_sample`. `Event` is the union of the four. `C
 | `endpoint_ms` | `500` | Silence that ends an utterance. It ends earlier when speech and pause together reach `max_buffered_s` minus 2.5 s |
 | `speculate_ms` | `160` | Silence before the final decode starts, below `endpoint_ms`. `0` waits for the endpoint |
 | `first_partial_ms`, `partial_interval_ms` | `320`, `240` | Audio needed for the first partial and for each next one |
+| `partial_full_s` | `4` | Up to this length (0 to `MAX_UTTERANCE_SECONDS`), a partial decodes from the start of the utterance; longer partials decode a rolling ~1 s tail while finals still decode the full utterance. Set `30` to disable windowing |
 | `pre_roll_ms` | `200` | Audio kept before the detected start |
 | `max_utterance_s` | `20` | A longer utterance is cut at its quietest point. 1 to 30 (`MAX_UTTERANCE_SECONDS`) |
 | `max_buffered_s` | `60` | Audio that can wait for the engine. At least `max_utterance_s` + 5, at most 600 (`MAX_BUFFERED_SECONDS`) |
@@ -141,7 +142,7 @@ session.cancel()
 
 ### Audio
 
-`PcmNormalizer(rate, channels=1, sample_format="s16", *, start_sample=0)` turns PCM into 16 kHz chunks, each with `start_sample` and `pcm`:
+`PcmNormalizer(rate, channels=1, sample_format="s16", *, start_sample=0, mode="filter")` turns PCM into 16 kHz chunks, each with `start_sample` and `pcm`:
 
 ```python
 from local_voice_runtime import PcmNormalizer
@@ -153,6 +154,8 @@ print(sum(len(chunk.pcm) // 2 for chunk in chunks))          # 16000
 ```
 
 `frame_index` is the source position of the first frame. A jump ahead starts a chunk at its real position. `next_sample` is the position after the last chunk: after a device change, pass it as `start_sample` of a new normalizer. Formats: `s16`, `s24`, `s32`, `f32`. Rates: 8,000 to 192,000 Hz. Channels: at most 32.
+
+`mode="filter"` (default) applies the anti-aliasing windowed-sinc filter and stays recommended for speech recognition. `mode="area"` mixes channels *before* clamping via a box average and maps non-finite float samples to `0` (`[-2, 2, NaN]` at 16 kHz becomes `[-32768, 32767, 0]`, and stereo `(1.5, -0.5)` becomes `16384`), matching `@phil8-li/open-local-voice-runtime/pcm` bit-for-bit. Tones above 8 kHz fold back in `area` mode. Callers can delete custom channel-downmix-before-clamp code.
 
 `open_audio(path, *, repair=False)` returns an `AudioReader` for a PCM WAV, RF64 or BW64 file of any length. `read(start_sample=0, chunk_samples=1600)` yields 16 kHz chunks from any position. It also has `rate`, `channels`, `sample_format`, `samples`, `repaired` and `close()`. `repair=True` accepts a file whose recorder stopped early, and `repaired` says why. Convert compressed audio first.
 
@@ -224,21 +227,51 @@ All names are lazily exported from `local_voice_runtime` (backed by `local_voice
 | Name | What it does |
 | --- | --- |
 | `format_transcript_display(segments, *, locale="preserve", max_continuous_gap_ms=160)` | Accepts strings, `DisplaySegment`, `Commit`, or wire mappings and returns a `TranscriptDisplay` with `raw_text`, `display_text`, `spans` (`DisplaySpan`), `ambiguities` (`DisplayAmbiguity`), and `timestamp_status` (`complete`, `partial`, `missing`) |
+| `join_punctuation(parts)` | Joins pieces of **one continuous utterance** by punctuation and spacing rules without rewriting characters (`增长１０％` + `-5%` -> `增长１０％ -5%`, `12:` + `05` -> `12:05`, `3．` + `14` -> `3．14`). Callers can delete custom regex boundary glue |
 | `map_raw_to_display(display, start, end)` / `map_display_to_raw(display, start, end)` | Bidirectional offset mapping returning `DisplayMapping` (`raw`, `display`, `source_indexes`, `source_segment_ids`). Native Python code-point coordinates |
 | `to_code_point_offset(text, utf16_offset)` / `to_utf16_offset(text, code_point_offset)` | Convert between UTF-16 code-unit offsets (browser/TypeScript) and Python code-point offsets |
 | `TranscriptDisplaySession(recording_id=None, *, locale="preserve", max_continuous_gap_ms=160, max_segments=4096, collect_text=True, start_index=0)` | Streaming projector separating immutable committed chunks (`SettledDisplay`, `TranscriptDisplayState`) from open partials. `push(raw)` returns `TranscriptDisplayPushResult`; `cancel(discard_committed=False)` and `revoke(discard_committed=False)` end the session |
 
 Data types: `DisplayRange`, `DisplayTimeRange`, `DisplaySegment`, `DisplaySpan`, `DisplayAmbiguity`, `TranscriptDisplay`, `DisplayMapping`, `SettledDisplay`, `TranscriptDisplayState`, `TranscriptDisplayPushResult`. In `LiveSession` output, `forced=True` proves mid-utterance continuity while `forced=False` or a `silence`/`gap` commit marks a boundary.
 
+### Optional post-utterance review layer
+
+Optional display-only review of final commits (`local_voice_runtime.review`, lazily exported from `local_voice_runtime`, standard library only, zero model loading). **Recognized text (`Partial`, `Commit`, journals, raw events) is never altered.** Every proposed edit passes a deterministic 15-rule validator (`validate_review`) that rejects out-of-bounds/overlapping/split-grapheme spans, invisible control characters, any modification to numbers/dates/amounts/codes (including notation changes like `二十` -> `20`), negation changes (`不`, `没`, `not`, `no`, `never`, `n't`), deleting repeated words, whole-sentence additions/deletions, unapproved translations, and batch rewrites above 40% of units (skipped only for sentences under 20 code points). Spoken dictation is strictly data (`ReviewRequest.text`), so prompt-injection attempts cannot bypass the validator.
+
+```python
+from local_voice_runtime import ReviewController, ReviewTerm, glossary_reviewer, join_punctuation
+
+terms = (ReviewTerm("cooper netties", "Kubernetes", "homophone"),)
+with ReviewController(glossary_reviewer(terms)) as controller:
+    controller.commit("u1", "in cooper netties")
+    controller.wait()
+    print(controller.snapshot("u1").display_text)            # in Kubernetes
+    print(controller.undo("u1").display_text)                # in cooper netties
+print(join_punctuation(["增长１０％", "-5%"]))               # 增长１０％ -5%
+```
+
+| Name | What it does |
+| --- | --- |
+| `validate_review(text, proposals, *, terms=())` | Pure 15-rule validator returning `ReviewOutcome(text, edits, rejected)` without touching original text |
+| `glossary_reviewer(terms)` | Offline non-AI `Reviewer` (longest source first, then leftmost, ASCII case-insensitive, word boundaries, `not_after`/`not_before` guards) |
+| `load_review_terms(path)` | Loads `{"version": 1, "pairs": [...]}` into `tuple[ReviewTerm, ...]`; rejects digits, negations, duplicates, and empty sources |
+| `ReviewController(reviewer, *, terms=(), timeout_ms=3000, max_pending=16, on_change=None)` | Async per-utterance lifecycle (`listening`, `committed`, `reviewing`, `reviewed`, `unchanged`, `skipped`) with `commit`, `supersede`, `cancel`, `undo`, `redo`, `snapshot`, `wait`, text-free `stats()`, and `close()` |
+
+Types: `ReviewKind` (`"term" | "homophone" | "punctuation" | "spacing" | "casing"`), `ReviewState`, `ReviewErrorCode` (`"review-timeout" | "review-failed" | "review-malformed" | "review-rejected" | "review-busy"`), `ReviewRejection`, `ReviewEdit`, `ReviewRequest`, `ReviewTerm`, `ReviewOutcome`, `ReviewSnapshot`, `Reviewer`.
+
+**Host code you can delete:** custom post-ASR regex/LLM safety filters, number/negation guards, per-utterance generation tracking for late/stale reviewer responses, timeout/backpressure wrappers, and separate undo/redo display state.
+
 ### Command `local-voice-live`
 
 ```text
 local-voice-live doctor [--json]
-local-voice-live transcribe FILE [--format text|json|srt|vtt] [--repair]
-local-voice-live stream [--rate 16000] [--channels 1] [--sample-format s16|s24|s32|f32] [--spool] [--start-sample N]
+local-voice-live transcribe FILE [--format text|json|srt|vtt] [--repair] [--review-terms FILE]
+local-voice-live stream [--rate 16000] [--channels 1] [--sample-format s16|s24|s32|f32] [--spool] [--start-sample N] [--review-terms FILE]
 ```
 
-`transcribe` and `stream` also take `--engine`, `--model`, `--language`, `--phrase` (repeat it), `--memory-mb N` (the largest model to load; default a quarter of the memory), `--on-engine-error stop|gap`, `--journal DIR` and `--recording-id ID`. `python -m local_voice_runtime` is the same command.
+`transcribe` and `stream` also take `--engine`, `--model`, `--language`, `--phrase` (repeat it), `--memory-mb N` (the largest model to load; default a quarter of the memory), `--on-engine-error stop|gap`, `--journal DIR`, `--recording-id ID`, and `--review-terms FILE`. `python -m local_voice_runtime` is the same command.
+
+With `--review-terms FILE`, output without the flag stays byte-for-byte identical. In `transcribe`, `text`/`srt`/`vtt` show reviewed display text while `json` keeps `text` and `segments` raw and adds `review`. In `stream`, each speech commit is followed by an extra `{"type":"review","recordingId","segmentIndex","state","displayText","edits":[...],"rejected":N}` line (code-point offsets) while transcript lines, journals, and `finalText` remain raw. Legacy receivers ignore `review` lines.
 
 With `--on-engine-error gap`, an utterance that the engine cannot decode becomes a named gap and the text goes on. By default `transcribe` stops there, and `stream` stops when its buffer is full, at most a minute later.
 
@@ -462,6 +495,31 @@ console.log(session.state().segmentIndex) // 5000
 
 Earlier events are then `stale-or-duplicate`. `finalText`, `gaps` and `gapSamples` hold only what comes after the start. Give both options or none: one alone throws `RangeError`.
 
+### Unified transcript receiver
+
+`createTranscriptReceiver(options?)` (`@phil8-li/open-local-voice-runtime`) unifies disconnect/reconnect handling across both `segmentIndex` (`local-voice-live`) and `segmentId` event families behind one shared core ledger while preserving every legacy API unchanged.
+
+```ts
+import { createTranscriptReceiver } from "@phil8-li/open-local-voice-runtime"
+
+const rx = createTranscriptReceiver({ maxSegments: 4096, join: "script" })
+rx.push({ type: "transcript", segmentId: "s1", revision: 1, text: "hello", isFinal: true })
+rx.push({ type: "transcript", segmentId: "s2", revision: 1, text: "draft", isFinal: false })
+rx.disconnect("socket-drop")                  // Finals stay; open partials move to state().unconfirmed.
+rx.reconnect()                                // Accepts restarted revisions on open segments; blocks replayed finals.
+rx.push({ type: "transcript", segmentId: "s2", revision: 0, text: "world", isFinal: true })
+console.log(rx.finish().status, rx.state().finalText) // completed hello world
+```
+
+- **Both families, one receiver:** The first segment locks the key family (`segmentIndex` or `segmentId`). A later segment of the other family returns `{ status: "ignored", reason: "invalid" }`.
+- **Disconnect-safe & no partial leaks:** `disconnect(reason?)` pauses delivery, preserves already confirmed finals and their keys (blocking duplicates on replay), and moves open partial text into `state().unconfirmed` (never `finalText`). `reconnect()` (or a `resume` event) resumes and allows lower revisions for open segments after a producer restart. `finish()` returns `completed` only when nothing is open and (for indexed streams) no sample is missing; otherwise `incomplete` with `error.code === "missing-final"` and `unconfirmed` populated. `cancel()` clears all text.
+- **Optional `recordingId`:** Untagged events are accepted until the first tagged event arrives (even if `options.recordingId` is set), after which untagged events return `recording-mismatch`. A wrong tag is always `recording-mismatch`.
+- **Explicit overflow:** Exceeding `maxSegments` returns `{ status: "overflow", code: "segment-overflow", maxSegments }` and sets `state().error` (`TranscriptReceiverError`) with zero silent drops.
+
+Types: `TranscriptReceiverOptions`, `ReceivedSegment`, `TranscriptReceiverError`, `TranscriptReceiverState`, `TranscriptReceiverPushResult`, `TranscriptReceiver`.
+
+**Host code you can delete:** seen-segment ID sets, per-segment revision comparators, reconnect final caches, cross-family text joiners, missing-`recordingId` guards, and separate overflow counters.
+
 ### Convert captured audio
 
 ```ts
@@ -474,10 +532,11 @@ for (const { startSample, samples } of [...pcm.push(planes, 0), ...pcm.flush()])
 }
 ```
 
-- `createPcmNormalizer({ sampleRate, channels = 1, startSample = 0 })` (`PcmNormalizerOptions`) returns a `PcmNormalizer`. `push(input, frameIndex?)` takes interleaved `Float32Array` or `Int16Array` samples, or one `Float32Array` for each channel, and returns `PcmChunk`s. Any split of the input gives the same samples as the Python `PcmNormalizer`.
+- `createPcmNormalizer({ sampleRate, channels = 1, startSample = 0, mode = "filter" })` (`PcmNormalizerOptions`) returns a `PcmNormalizer`. `push(input, frameIndex?)` takes interleaved `Float32Array` or `Int16Array` samples, or one `Float32Array` for each channel, and returns `PcmChunk`s. Any split of the input gives the same samples as the Python `PcmNormalizer`.
+- `mode: "filter"` (default) uses the anti-aliasing windowed-sinc filter and stays the recommended choice for speech recognition. `mode: "area"` mixes channels *before* clamping via a box average and maps non-finite floats (`NaN`, `Infinity`) to `0`, matching Python `PcmNormalizer(..., mode="area")` bit-for-bit (tones above 8 kHz fold back). Callers can delete custom pre-clamp channel downmixers.
 - `frameIndex` is the source position of the first frame, `currentFrame` in a worklet. A jump ahead starts a chunk at its real position: send that `startSample`, and the runtime records the gap. A repeated range is dropped.
 - `flush()` returns the last samples when capture stops. For a device with another rate, make a new normalizer with `startSample: old.nextSample`.
-- Floats are clamped and rounded. A NaN, a missing channel, a broken frame or a position above `Number.MAX_SAFE_INTEGER` throws `RangeError`, and the stream does not move.
+- In `"filter"` mode, floats are clamped and rounded, and a NaN, missing channel, broken frame or position above `Number.MAX_SAFE_INTEGER` throws `RangeError` without moving the stream.
 - Rates are whole numbers from 8,000 to 192,000 Hz. A rate that shares no factor with 16,000, for example 47,999 Hz, needs a large filter table on first use.
 
 [examples/browser-capture](../examples/browser-capture/) shows it with an audio worklet.
@@ -575,6 +634,7 @@ live.push({ type: "transcript", recordingId: "r1", segmentIndex: 1, revision: 0,
 | Name | What it does |
 | --- | --- |
 | `formatTranscriptDisplay(segments, options?)` | Formats strings or `DisplaySegment`s (`LongAudioSegment`, `VoiceConfirmedSegment`, and `VoiceTranscriptEvent` fit directly) into a `TranscriptDisplay` (`rawText`, `displayText`, `spans`, `ambiguities`, `timestampStatus`). Only adjusts `""` vs `" "` at segment borders; never alters characters or digits |
+| `joinPunctuation(parts)` | Joins pieces of **one continuous utterance** using punctuation-spacing rules without altering any character (`joinPunctuation(["增长１０％", "-5%"]) === "增长１０％ -5%"`, `["12:", "05"]` -> `"12:05"`, `["3．", "14"]` -> `"3．14"`). Parity with Python `join_punctuation`. Callers can delete custom boundary-spacing regexes |
 | `mapRawToDisplay(display, start, end)` / `mapDisplayToRaw(display, start, end)` | Bidirectional UTF-16 offset mapping returning `DisplayMapping` (`raw`, `display`, `sourceIndexes`, `sourceSegmentIds`) |
 | `toCodePointOffset(text, utf16Offset)` / `toUtf16Offset(text, codePointOffset)` | Convert UTF-16 code units to/from Unicode code points for cross-runtime parity with Python |
 | `createTranscriptDisplaySession(options?)` | Streaming `TranscriptDisplaySession` (`push`, `state`, `cancel`, `revoke`) separating immutable settled commits (`SettledDisplay`) from provisional partials, enforcing recording isolation, revision monotonicity, zero duplicate commits, and bounded memory with `segmentIndex` + `collectText: false` |
@@ -582,3 +642,36 @@ live.push({ type: "transcript", recordingId: "r1", segmentIndex: 1, revision: 0,
 Options and types: `DisplayContinuity` (`"continuous" | "boundary" | "unknown"`), `DisplayLocale` (`"preserve" | "zh" | "en"`), `DisplayRange`, `DisplayTimeRange`, `DisplaySegment`, `TranscriptDisplayOptions`, `DisplaySpan`, `DisplayAmbiguityKind` (`"decimal-vs-sentence-period" | "id-vs-subtraction" | "leading-zero-id-or-date" | "time-gap-boundary" | "missing-continuity" | "numeric-adjacency" | "fullwidth-numeric-punctuation"`), `DisplayAmbiguity`, `TranscriptDisplay`, `DisplayMapping`, `TranscriptDisplaySessionOptions`, `SettledDisplay`, `TranscriptDisplayPushResult`, `TranscriptDisplayState`, `TranscriptDisplaySession`.
 
 See [limitations](LIMITATIONS.md#optional-display-layer) for explicit boundaries and [migration](MIGRATION.md#optional-display-layer-display) for rollback instructions.
+
+### Optional review layer
+
+Import from `@phil8-li/open-local-voice-runtime/review`. Zero runtime dependencies, offline, identical 15-rule validator to `local_voice_runtime.review`, using native JavaScript UTF-16 offsets (with helpers to convert to/from Python code-point offsets). Recognized text is never mutated.
+
+```ts
+import {
+  createReviewController,
+  glossaryReviewer,
+  validateReview,
+} from "@phil8-li/open-local-voice-runtime/review"
+
+const reviewer = glossaryReviewer([{ source: "cooper netties", target: "Kubernetes", kind: "homophone" }])
+const checked = validateReview("in cooper netties", reviewer({ text: "in cooper netties" }))
+console.log(checked.text) // in Kubernetes
+
+const controller = createReviewController(reviewer, { timeoutMs: 3000 })
+controller.commit("u1", "in cooper netties")
+await controller.wait()
+console.log(controller.snapshot("u1").displayText) // in Kubernetes
+console.log(controller.undo("u1").displayText)     // in cooper netties
+```
+
+| Name | What it does |
+| --- | --- |
+| `validateReview(text, proposals, options?)` | Pure 15-rule validator returning `ReviewOutcome` (`text`, `edits`, `rejected`) in UTF-16 offsets. Rejects number/date/amount/code changes, negation edits, repetition deletions, control characters, whole-sentence edits, unapproved translations, and >40% batch rewrites (>=20 code points) |
+| `glossaryReviewer(terms)` | Offline non-AI reviewer matching `ReviewTerm[]` (longest source first, then leftmost, ASCII case-insensitive, word boundaries, `notAfter`/`notBefore` guards) |
+| `createReviewController(reviewer, options?)` | Async per-utterance `ReviewController` (`commit`, `supersede`, `cancel`, `undo`, `redo`, `snapshot`, `wait`, text-free `stats()`, `close`) with AbortSignal timeout (default 3000 ms), stale-result dropping, and utterance isolation |
+| `toCodePointEdits(text, edits)` / `toUtf16Edits(text, edits)` | Convert `ReviewEdit[]` offsets between UTF-16 code units and Python/wire Unicode code points |
+
+Types: `ReviewKind`, `ReviewState`, `ReviewErrorCode`, `ReviewRejection`, `ReviewEdit`, `ReviewRequest`, `ReviewTerm`, `ReviewOutcome`, `ReviewSnapshot`, `Reviewer`, `ReviewControllerOptions`, `ReviewStats`, `ReviewController`.
+
+**Host code you can delete:** custom post-utterance review queues, `AbortController` timeout/supersede guards, number/negation/prompt-injection guardrails, UTF-16/code-point span converters, and display undo/redo stacks.

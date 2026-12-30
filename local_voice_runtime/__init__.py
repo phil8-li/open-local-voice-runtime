@@ -24,13 +24,19 @@ _LAZY = {
     "EnergyVad": "vad", "SileroVad": "vad", "select_vad": "vad",
     "SegmentEngine": "engines", "select_engine": "engines", "probe_engines": "engines",
     "QwenMlxEngine": "mlx_qwen",
-    "format_transcript_display": "display", "TranscriptDisplaySession": "display",
+    "format_transcript_display": "display", "join_punctuation": "display",
+    "TranscriptDisplaySession": "display",
     "map_raw_to_display": "display", "map_display_to_raw": "display",
     "to_code_point_offset": "display", "to_utf16_offset": "display",
     "DisplaySegment": "display", "TranscriptDisplay": "display", "SettledDisplay": "display",
     "DisplaySpan": "display", "DisplayAmbiguity": "display", "DisplayMapping": "display",
     "DisplayRange": "display", "DisplayTimeRange": "display",
     "TranscriptDisplayPushResult": "display", "TranscriptDisplayState": "display",
+    "ReviewController": "review", "ReviewEdit": "review", "ReviewErrorCode": "review",
+    "ReviewKind": "review", "ReviewOutcome": "review", "ReviewRejection": "review",
+    "ReviewRequest": "review", "ReviewSnapshot": "review", "ReviewState": "review",
+    "ReviewTerm": "review", "Reviewer": "review",
+    "glossary_reviewer": "review", "load_review_terms": "review", "validate_review": "review",
 }
 
 

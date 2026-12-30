@@ -144,6 +144,52 @@ npm run build && node bench_web.mjs --baseline /tmp/voice-0.1.0
 
 Node 24.24.0. The times are the middle one of the first five runs. Each run takes the median of 66 sessions for each build, both in one process and in turns, and of 60 conversions of 10 s of noise in blocks of 128 frames. The machine was too busy for a stable wall time, so nobody has a wall time yet.
 
+## v0.3.0 measurements (windowed partials, review, receiver)
+
+**Machine:** Apple M5 Pro (`arm64`), 15 cores, 48.0 GiB RAM, macOS 27.3.1 (26C91), Node `v26.8.2`, Python `3.15.2` (system, stdlib-only core) and `3.12.16` (voice environment with `mlx-audio` 0.6.9). Baseline: `e6a71fa` (v0.2.1). **Not verified on real human microphone recordings:** all speech clips below are replayed public corpus files (LibriSpeech, FLEURS, ASCEND) on a virtual 1x clock.
+
+### Continuous 20-second speech decode repetition
+
+Default `LiveOptions()` (`first_partial_ms=320`, `partial_interval_ms=240`, `max_utterance_s=20`, `frame_samples=512`) over 20.0 s (`320,000` samples) of continuous speech with an instant engine (`partial_full_s=30` matches v0.2.1 `e6a71fa`; `partial_full_s=4` is the v0.3.0 default):
+
+| Measure | Before (`e6a71fa` / `partial_full_s=30`) | After (`partial_full_s=4`) | Change |
+| --- | ---: | ---: | ---: |
+| Emitted `Partial` events | 77 | 77 | Unchanged |
+| Final decode calls | 2 | 2 | Unchanged |
+| Unique audio | 20.000 s | 20.000 s | Unchanged |
+| Total audio sent to engine | 793.696 s | 91.360 s | **8.69x less** |
+| Repeated audio sent to engine | 773.696 s | 71.360 s | **10.84x less** |
+| Repetition ratio (`sent / unique`) | 39.685x | 4.568x | **-88.5%** |
+
+### Real 20-clip Qwen3-ASR benchmark (before vs after)
+
+Frozen 20-clip manifest (7 LibriSpeech `en`, 7 FLEURS `zh`, 6 ASCEND `mixed`; 24 speech utterances; 123.896 s of speech commits; 165.625 s total stream including 1 s inter-clip low-noise gaps), run via `bench_live.py manifest.json --engine qwen-mlx --model <model> --vad auto --pace 0 --json`. Every row below had **`without_partial = 0`** (all 24 of 24 utterances emitted at least one partial).
+
+| Configuration | Final WER/CER/MER (en / zh norm / mixed) | Partial audio sent | Repeated audio sent | First partial median / p95 (ms) | End of speech to final median / p95 (ms) | Preview prefix error (mean) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.6B, baseline `e6a71fa` | 4.60% / 4.22% / 3.25% | ~1,396 s (1,622.6 s total) | 1,498.7 s | 396.8 / 657.6 (`without_partial=0`) | 500.0 / 599.3 | — |
+| 0.6B, v0.3.0 `--partial-full-s 30` | 4.60% / 4.22% / 3.25% | 1,421.1 s (1,647.5 s total) | 1,523.6 s | 376.2 / 624.8 (`without_partial=0`) | 498.5 / 541.8 | 3.23% |
+| 0.6B, v0.3.0 default (`partial_full_s=4`) | **4.60% / 4.22% / 3.25%** | **689.3 s** (915.7 s total, **2.06x less partial audio**) | **791.8 s** | **374.4 / 625.7** (`without_partial=0`) | **498.5 / 541.8** | **6.14%** |
+| 1.7B, v0.3.0 default (`partial_full_s=4`) | **2.30% / 3.80% / 1.95%** | **661.5 s** (887.9 s total) | **764.0 s** | **433.9 / 592.8** (`without_partial=0`) | **509.4 / 854.9** | **6.41%** |
+
+**Trade-off note:** Because Qwen3-ASR (`mlx-audio` 0.6.9) and `faster-whisper` 1.2.1 expose no public streaming encoder/KV resume API, windowing applies only to partials after 4 s (`partial_full_s=4`). Finals still decode the complete utterance, so final WER/CER/MER is identical by construction. On 2–20 s real utterances, partial audio drops ~2.06x (10.84x applies to continuous 20 s speech with an engine that keeps up), while live preview prefix error rises from 3.23% to 6.14% on 0.6B (`en` 3.06% -> 5.32%, `zh` 2.33% -> 4.69%, `mixed` 4.47% -> 8.62%). Pass `LiveOptions(partial_full_s=30)` if preview stability matters more than partial decode volume.
+
+### Post-utterance review layer (`bench_review.py --json`)
+
+Command: `python3 bench_review.py --json` against `fixtures/review-eval-corpus.json` and frozen glossary `fixtures/review-glossary-default.json` (108 terms, 231 pairs; day-1 guardrail check passed **231 of 231** pairs in neutral carriers).
+
+| Mode | Cases (must-fix / must-not-touch) | Recall | Precision | FP / FN | Broken edits / applied | Number / negation edits | Review time median / p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Glossary-only (`glossary_reviewer`) | 64 (38 / 26) | 100.0% (76/76) | 100.0% (76/76) | 0 / 0 | 0.0% (0/76) | 0 / 0 | 0.10 ms / 0.25 ms |
+| Custom reviewer proposals (validator gate) | 88 (30 / 58) | 100.0% (35/35) | 100.0% (35/35) | 0 / 0 | 0.0% (0/35) | 0 / 0 | 0.03 ms / 0.12 ms |
+
+On the corpus's mixed-speech cases, error rate moved from 7.10% to 0.00% (glossary, 7 cases) and 30.00% to 0.00% (custom proposals, 2 cases). On the 20 real Qwen3-ASR 0.6B corpus transcripts (general read/conversational speech containing none of the software glossary mishearings), `glossary_reviewer` applied **0 edits** (0 false positives), leaving `en` (4.60%), `zh` (4.22%), and `mixed` (3.25%) unchanged.
+
+### Unified receiver and v0.3.0 TypeScript bundles
+
+- **10,000-replay disconnect fuzz (`test_hardening.mjs`):** 5,000 index-mode + 5,000 ID-mode seeded runs (5,050 without `recordingId`, 12,147 disconnects, 58,986 commits, 726 overflow runs) completed in ~257 ms with **0 duplicate commits**, **0 silent drops**, and **0 partial leaks into `finalText`**.
+- **Published gzip-9 bundle sizes (`test_package.mjs`):** `dist/index.js` **11,444 B** (budget 11,479 B), `dist/pcm.js` **2,104 B** (budget 2,105 B), `dist/display.js` **8,984 B** (budget 9,734 B), `dist/review.js` **7,895 B** (budget 8,132 B).
+
 ## Older measurements
 
 [The quality record of 0.1.0](QUALITY_REPORT.md): another machine, synthetic voices.

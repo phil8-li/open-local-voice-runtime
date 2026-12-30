@@ -1,6 +1,6 @@
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime v0.2.1 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime v0.3.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds windowed partial text, fast finals, named gaps, an optional guarded post-utterance review layer, and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM unified disconnect-safe receiver, PCM normalizer, display layer, and review layer (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
 
 ## Primary surfaces
 
@@ -26,7 +26,7 @@
 - [Contributing guide](https://github.com/phil8-li/open-local-voice-runtime/blob/main/CONTRIBUTING.md)
 - [AGENTS.md: map, rules, features and releases](https://github.com/phil8-li/open-local-voice-runtime/blob/main/AGENTS.md)
 
-## Install (v0.2.1)
+## Install (v0.3.0)
 
 TypeScript receiver (Node 24+ ESM, pinned GitHub tarball — not on the npm registry):
 
@@ -43,10 +43,10 @@ cd open-local-voice-runtime && pip install '.[whisper]'
 
 ## Verified key facts
 
-- Version & maturity: `v0.2.1` (active 0.x release; page updated 2026-12-29; see docs/COMPATIBILITY.md for tested runtimes)
+- Version & maturity: `v0.3.0` (active 0.x release; page updated 2026-12-30; see docs/COMPATIBILITY.md for tested runtimes)
 - License: MIT (PocketSphinx `>=5.0.4,<6` is a separate Python dependency; other engines are optional extras)
 - Author: [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
-- Tests: 491 passing (417 Python + 74 Node 24 TypeScript)
+- Tests: 711 passing (554 Python + 157 Node 24 TypeScript)
 - npm package: `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
 - Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e
 - Core invariant: Late finals from cancelled recording A never affect recording B; `onReleaseDevice` runs once before `onTerminal`.
