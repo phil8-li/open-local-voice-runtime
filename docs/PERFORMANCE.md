@@ -186,14 +186,14 @@ Command: `python3 bench_review.py --json` against `fixtures/review-eval-corpus.j
 | Glossary-only (`glossary_reviewer`) | 64 (38 / 26) | 100.0% (76/76) | 100.0% (76/76) | 0 / 0 | 0.0% (0/76) | 0 / 0 | 0.21 ms / 0.66 ms |
 | Proposals stored in the corpus, no model (validator gate) | 88 (30 / 58) | 100.0% (35/35) | 100.0% (35/35) | 0 / 0 | 0.0% (0/35) | 0 / 0 | 0.07 ms / 0.27 ms |
 
-The second row replays good and bad proposals that a person wrote into the corpus. Its 100% measures the rules, not a model: what a reviewer of your own finds is not measured here. The corpus was frozen before the rules were finished. It has no case for relative dates, changed units, a sentence that is added in parts, or a comma inside a number; `fixtures/review-parity.json` tests those with 448 vectors in both languages, and they are not in this table.
+The second row replays good and bad proposals that a person wrote into the corpus. Its 100% measures the rules, not a model: what a reviewer of your own finds is not measured here. The corpus was frozen before the rules were finished. It has no case for relative dates, changed units, a sentence that is added in parts, or a comma inside a number; `fixtures/review-parity.json` tests those with 475 vectors in both languages, and they are not in this table.
 
 On the corpus's mixed-speech cases, error rate moved from 7.10% to 0.00% (glossary, 7 cases) and 30.00% to 0.00% (custom proposals, 2 cases). On the 20 real Qwen3-ASR 0.6B corpus transcripts (general read/conversational speech containing none of the software glossary mishearings), `glossary_reviewer` applied **0 edits** (0 false positives), leaving `en` (4.60%), `zh` (4.22%), and `mixed` (3.25%) unchanged.
 
 ### Unified receiver and v0.3.0 TypeScript bundles
 
 - **10,000-replay disconnect fuzz (`test_hardening.mjs`):** 5,000 index-mode + 5,000 ID-mode seeded runs (5,050 without `recordingId`, 12,147 disconnects, 58,986 commits, 726 overflow runs) completed in ~0.3 s with **0 duplicate commits**, **0 silent drops**, and **0 partial leaks into `finalText`**. A second run of 10,000 index streams with wrong ranges ended 0 times as `completed` without a final. A third run of 10,000 streams without `input` events, with samples, with bare indexes and with IDs, sends segments also during a pause: 0 ended as `completed` without one of them. A fourth run of 10,000 streams, where the `end` can come during the pause, completed only when finals cover every sample that the receiver had heard of.
-- **Published gzip-9 bundle sizes (`test_package.mjs`):** `dist/index.js` **11,460 B** (budget 11,479 B), `dist/pcm.js` **2,104 B** (budget 2,105 B), `dist/display.js` **8,985 B** (budget 9,734 B), `dist/review.js` **8,119 B** (budget 8,132 B). Most of `review.js` is lists: numbers, dates, units, currencies and negations in two languages, and character ranges that must be the same in Python.
+- **Published gzip-9 bundle sizes (`test_package.mjs`):** `dist/index.js` **11,460 B** (budget 11,479 B), `dist/pcm.js` **2,104 B** (budget 2,105 B), `dist/display.js` **8,985 B** (budget 9,734 B), `dist/review.js` **8,131 B** (budget 8,132 B). Most of `review.js` is lists: numbers, dates, units, currencies and negations in two languages, and character ranges that must be the same in Python.
 
 ## Older measurements
 

@@ -179,7 +179,7 @@ _CARDINAL = (
 )
 # The other numbers, the names of days, months and parts of a day, and money.
 _NUMBER_WORD = (
-    rf"(?:{_CARDINAL}(?:th)?|first|second|third|(?:fif|eigh|nin|twelf)th|minus|negative|half|once|twice|double|triple|"
+    rf"(?:{_CARDINAL}(?:ths?)?|first|second|thirds?|(?:fif|eigh|nin|twelf)ths?|minus|negative|half|once|twice|double|triple|"
     r"quarters?(?= (?:of|to|past) )|"
     rf"(?<!th[ia][st] )(?:point|dot)(?= (?:[{_DIGIT}]|oh|{_CARDINAL}))|"
     r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?|(?:yester|to)day|tomorrow|tonight|"
@@ -202,15 +202,15 @@ _WORDS = re.compile(
     rf"(?<![{_EDGE}])(?:{_BEFORE_DATE}(?:(?=[{_DIGIT}])|{_SOME}(?:{_NUMBER_WORD}|{_UNIT_WORD})(?![{_EDGE}]))|"
     rf"(?:{_CARDINAL}|half|once|twice){_FAR_UNIT}(?![{_EDGE}])|{_NUMBER_WORD}(?:[ \-]+(?:and +)?(?:{_NUMBER_WORD}|{_UNITS}))*(?![{_EDGE}]))"
 )
-# A numeral with the measure word after it, the dates that Chinese names without a numeral, and money. A date or a measure keeps
-# what stands behind it: 今年 + 初, 三天 + 前. It does not take the start of another one: 今天 + 中午, 去年 + 前年, 本月 + 前端.
+# A numeral (also 几十 and 十几) with the measure word after it, the dates that Chinese names without a numeral, and money. A date or
+# a measure keeps what stands behind it: 今年 + 初, 三天 + 前. It does not take the start of another one: 今天 + 中午, 去年 + 前年, 本月 + 前端.
 _ZH_WEEK = "(?:[周週]|星期|[礼禮]拜)"
 _ZH_SIDE = "[前后後](?![天日年晚端])"
 _ZH_DIGIT = f"[{_DIGIT}{_ZH_NUMBER}几幾]"
 _ZH_AFTER = f"(?:(?<={_ZH_DIGIT})|(?<={_ZH_DIGIT} ))"
 _ZH_AMOUNT = re.compile(
-    rf"[{_ZH_NUMBER}]+|(?:{_ZH_AFTER}(?:分之|盎司|品脱|{_ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加多来]{{0,4}}"
-    r"[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜钟鐘亩畝仑侖磅夜][钟鐘头頭]?)|"
+    rf"[几幾]?[{_ZH_NUMBER}]+[几幾]?|(?:{_ZH_AFTER}(?:分之|盎司|品脱|{_ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加多来]{{0,4}}"
+    r"[年月日号號时時点點分秒刻天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜钟鐘亩畝仑侖磅夜][钟鐘头頭]?)|"
     rf"大?[今明昨后後前当當去次每早晚上下中正清凌深午傍白][天日年晚早晨夜午旬]|[早晚]上|{_ZH_WEEK}[日天末]|"
     rf"[上下本这這那每]{{1,3}}[个個半]?(?:[月季年]度?|{_ZH_WEEK}[日天]?)|[年月季]度?)"
     rf"(?:{_ZH_SIDE}|[内內初底末]|(?<!天)中(?![午旬]))?|"

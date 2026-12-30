@@ -10029,6 +10029,594 @@
     ]
    ],
    "display": "大家今天早上认真地聊了聊然后发现四月十四号下午三点五个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "some-tens-to-ten-term",
+   "text": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "几十个人",
+     "after": "十个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "some-tens-to-ten-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "几十个人",
+     "after": "十个人",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "ten-to-some-tens-term",
+   "text": "大家今天早上认真地聊了聊然后发现十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "十个人",
+     "after": "几十个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "ten-to-some-tens-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "十个人",
+     "after": "几十个人",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "some-hundreds-to-hundred-term",
+   "text": "大家今天早上认真地聊了聊然后发现几百元这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "几百元",
+     "after": "百元",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几百元这件事情大家都记住了没关系"
+  },
+  {
+   "id": "some-hundreds-to-hundred-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现几百元这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "几百元",
+     "after": "百元",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几百元这件事情大家都记住了没关系"
+  },
+  {
+   "id": "some-tens-traditional-term",
+   "text": "大家今天早上认真地聊了聊然后发现幾十個人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "幾十個人",
+     "after": "十個人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现幾十個人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "some-tens-traditional-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现幾十個人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "幾十個人",
+     "after": "十個人",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现幾十個人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "quarter-hour-dropped-term",
+   "text": "大家今天早上认真地聊了聊然后发现三点一刻这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "三点一刻",
+     "after": "三点一",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现三点一刻这件事情大家都记住了没关系"
+  },
+  {
+   "id": "quarter-hour-dropped-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现三点一刻这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "三点一刻",
+     "after": "三点一",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现三点一刻这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-some-tens-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "几十个人",
+     "after": "几，十个人",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-some-tens-term",
+   "text": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "几十个人",
+     "after": "几，十个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-some-tens-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "几十个人",
+     "after": "几，十个人",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现几十个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-and-some-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现十几个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "十几个人",
+     "after": "十，几个人",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十几个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-and-some-term",
+   "text": "大家今天早上认真地聊了聊然后发现十几个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "十几个人",
+     "after": "十，几个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十几个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-and-some-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现十几个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "十几个人",
+     "after": "十，几个人",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十几个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-thirds-punctuation",
+   "text": "Here is what the others wrote about it: two thirds and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 50,
+     "before": "two thirds",
+     "after": "two, thirds",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two thirds and then we went home for tea"
+  },
+  {
+   "id": "cut-thirds-term",
+   "text": "Here is what the others wrote about it: two thirds and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 50,
+     "before": "two thirds",
+     "after": "two, thirds",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two thirds and then we went home for tea"
+  },
+  {
+   "id": "cut-thirds-homophone",
+   "text": "Here is what the others wrote about it: two thirds and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 50,
+     "before": "two thirds",
+     "after": "two, thirds",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two thirds and then we went home for tea"
+  },
+  {
+   "id": "cut-eighths-punctuation",
+   "text": "Here is what the others wrote about it: five eighths and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 52,
+     "before": "five eighths",
+     "after": "five, eighths",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five eighths and then we went home for tea"
+  },
+  {
+   "id": "cut-eighths-term",
+   "text": "Here is what the others wrote about it: five eighths and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 52,
+     "before": "five eighths",
+     "after": "five, eighths",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five eighths and then we went home for tea"
+  },
+  {
+   "id": "cut-eighths-homophone",
+   "text": "Here is what the others wrote about it: five eighths and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 52,
+     "before": "five eighths",
+     "after": "five, eighths",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five eighths and then we went home for tea"
+  },
+  {
+   "id": "cut-sixths-punctuation",
+   "text": "Here is what the others wrote about it: five sixths and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 51,
+     "before": "five sixths",
+     "after": "five, sixths",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five sixths and then we went home for tea"
+  },
+  {
+   "id": "cut-sixths-term",
+   "text": "Here is what the others wrote about it: five sixths and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 51,
+     "before": "five sixths",
+     "after": "five, sixths",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five sixths and then we went home for tea"
+  },
+  {
+   "id": "cut-sixths-homophone",
+   "text": "Here is what the others wrote about it: five sixths and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 51,
+     "before": "five sixths",
+     "after": "five, sixths",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five sixths and then we went home for tea"
+  },
+  {
+   "id": "some-alone-homophone",
+   "text": "大家今天早上认真地聊了聊然后发现几乎所有的记要这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "几乎所有的记要",
+     "after": "几乎所有的纪要",
+     "kind": "homophone"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现几乎所有的纪要这件事情大家都记住了没关系"
+  },
+  {
+   "id": "at-once-comma-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现立刻出发我们这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 22,
+     "before": "立刻出发我们",
+     "after": "立刻出发，我们",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现立刻出发，我们这件事情大家都记住了没关系"
   }
  ]
 }
