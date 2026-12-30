@@ -5,6 +5,7 @@ import test from "node:test"
 import {
   createHeadlessTranscriptConsumer,
   createLongAudioSession,
+  createTranscriptReceiver,
   joinTranscript,
   parseVoiceStreamEvent,
   replayVoiceStreamEvents,
@@ -166,4 +167,526 @@ test("a strict host compiles with the new options", () => {
   const flags = "--noEmit --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess --module nodenext --target es2022 --lib es2022"
   execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", ...flags.split(" "), "fixtures/consumer-overflow.mts"],
     { cwd: import.meta.dirname, encoding: "utf8" })
+})
+
+function lehmer(seed) {
+  let state = seed
+  return (limit) => {
+    state = (state * 48271) % 2147483647
+    return state % limit
+  }
+}
+
+test("Goal 0A: a drop never confirms partial text across 10,000 random streams", () => {
+  const pick = lehmer(20261230)
+  let partialInConfirmed = 0
+  let falseCompleted = 0
+  let receiverPreservedFinals = 0
+  let receiverFlaggedIncomplete = 0
+
+  for (let run = 0; run < 10000; run++) {
+    const segCount = 1 + pick(6)
+    const idEvents = []
+    for (let i = 0; i < segCount; i++) {
+      const hasFinal = pick(10) < 6
+      const partialCount = 1 + pick(3)
+      for (let r = 0; r < partialCount; r++) {
+        idEvents.push({ type: "transcript", segmentId: `s${i}`, revision: r, text: `PARTIAL_${run}_${i}_${r}`, isFinal: false })
+      }
+      if (hasFinal) {
+        idEvents.push({ type: "transcript", segmentId: `s${i}`, revision: 9, text: `FINAL_${run}_${i}`, isFinal: true })
+      }
+    }
+    const cut = pick(idEvents.length + 1)
+    const seen = idEvents.slice(0, cut)
+    const mode = ["stop", "abort", "revoke", "error", "nothing"][pick(5)]
+
+    // Legacy headless consumer
+    const consumer = createHeadlessTranscriptConsumer()
+    for (const ev of seen) consumer.push(ev)
+    if (mode === "stop") consumer.stop()
+    else if (mode === "abort") consumer.abort()
+    else if (mode === "revoke") consumer.revoke()
+    else if (mode === "error") consumer.push({ type: "error", code: "network" })
+    if (/PARTIAL_/.test(consumer.confirmedText())) partialInConfirmed++
+    if (mode !== "stop" && consumer.confirmedText() !== "") partialInConfirmed++
+
+    // Legacy replay without end
+    const replayed = replayVoiceStreamEvents(mode === "error" ? [...seen, { type: "error", code: "network" }] : seen)
+    if (replayed.confirmedText !== "" || /PARTIAL_/.test(replayed.confirmedText)) partialInConfirmed++
+
+    // Legacy long audio session
+    const longSession = createLongAudioSession({ recordingId: "r" })
+    longSession.push({ type: "input", recordingId: "r", endSample: segCount * 10 })
+    let finalizedPrefix = 0
+    let blocked = false
+    for (let i = 0; i < segCount; i++) {
+      longSession.push({
+        type: "transcript", recordingId: "r", segmentIndex: i, revision: 0,
+        startSample: i * 10, endSample: i * 10 + 10, text: `PARTIAL_${i}`, isFinal: false,
+      })
+      if (pick(10) < 7 && !blocked) {
+        longSession.push({
+          type: "transcript", recordingId: "r", segmentIndex: i, revision: 1,
+          startSample: i * 10, endSample: i * 10 + 10, text: `FINAL_${i}`, isFinal: true,
+        })
+        finalizedPrefix++
+      } else {
+        blocked = true
+      }
+    }
+    if (pick(2)) {
+      longSession.push({ type: "error", recordingId: "r", reason: "network", recoverable: true, retryHint: "replay" })
+    }
+    const longState = longSession.finish()
+    if (/PARTIAL_/.test(longState.finalText)) partialInConfirmed++
+    if (longState.state === "completed" && finalizedPrefix !== segCount) falseCompleted++
+
+    // Unified receiver: never confirms partials, preserves finals on disconnect/error, flags open partials on finish
+    const rx = createTranscriptReceiver()
+    const seenFinals = []
+    const openIds = new Set()
+    for (const ev of seen) {
+      rx.push(ev)
+      if (ev.isFinal) {
+        seenFinals.push(ev.text)
+        openIds.delete(ev.segmentId)
+      } else {
+        openIds.add(ev.segmentId)
+      }
+    }
+    if (mode === "error") {
+      rx.push({ type: "error", code: "network" })
+      if (seenFinals.length > 0 && rx.state().finalText === joinTranscript(seenFinals)) receiverPreservedFinals++
+    } else if (mode === "stop") {
+      const endState = rx.finish()
+      if (openIds.size > 0) {
+        if (endState.status === "completed") falseCompleted++
+        if (endState.status === "incomplete" && endState.error?.code === "missing-final") receiverFlaggedIncomplete++
+      }
+    } else if (mode === "nothing") {
+      rx.disconnect("drop")
+      if (seenFinals.length > 0 && rx.state().finalText === joinTranscript(seenFinals)) receiverPreservedFinals++
+    }
+    if (/PARTIAL_/.test(rx.state().finalText)) partialInConfirmed++
+  }
+
+  assert.equal(partialInConfirmed, 0)
+  assert.equal(falseCompleted, 0)
+  assert.ok(receiverPreservedFinals > 500, `expected preserved finals on drop, got ${receiverPreservedFinals}`)
+  assert.ok(receiverFlaggedIncomplete > 500, `expected incomplete flags on open stop, got ${receiverFlaggedIncomplete}`)
+})
+
+test("unified receiver: explicit overflow error in both ID and index modes (no silent drop)", () => {
+  // ID mode overflow is explicit and prevents completed status
+  const byId = createTranscriptReceiver({ maxSegments: 2 })
+  assert.equal(byId.push(final(0, "alpha")).status, "accepted")
+  assert.equal(byId.push(final(1, "beta")).status, "accepted")
+  assert.deepEqual(byId.push(final(2, "gamma")), { status: "overflow", code: "segment-overflow", maxSegments: 2 })
+  assert.deepEqual(byId.state().error, { code: "segment-overflow" })
+  const idEnd = byId.finish()
+  assert.equal(idEnd.status, "incomplete")
+  assert.deepEqual(idEnd.error, { code: "segment-overflow" })
+  assert.equal(idEnd.finalText, "alpha beta")
+
+  // Index mode overflow is explicit, and clears once the head advances and the refused key is accepted
+  const byIndex = createTranscriptReceiver({ maxSegments: 2 })
+  assert.equal(byIndex.push({ type: "input", endSample: 48000 }).status, "accepted")
+  const seg = (i, text) => ({
+    type: "transcript", segmentIndex: i, revision: 0, text, isFinal: true,
+    startSample: i * 16000, endSample: (i + 1) * 16000,
+  })
+  assert.deepEqual(byIndex.push(seg(2, "third")), { status: "overflow", code: "segment-overflow", maxSegments: 2 })
+  assert.deepEqual(byIndex.state().error, { code: "segment-overflow" })
+  assert.equal(byIndex.push(seg(0, "first")).status, "accepted")
+  assert.deepEqual(byIndex.state().error, { code: "segment-overflow" }) // Key 2 not accepted yet
+  assert.equal(byIndex.push(seg(2, "third")).status, "accepted")
+  assert.equal(byIndex.state().error, null) // Cleared once key 2 is accepted
+  const drain = byIndex.push(seg(1, "second"))
+  assert.equal(drain.status, "accepted")
+  assert.deepEqual(drain.commits.map((c) => c.text), ["second", "third"])
+  const idxEnd = byIndex.finish()
+  assert.equal(idxEnd.status, "completed")
+  assert.equal(idxEnd.finalText, "first second third")
+  assert.equal(idxEnd.error, null)
+})
+
+test("unified receiver: missing recordingId works seamlessly and binds on first tag", () => {
+  // Completely untagged ID stream
+  const untaggedId = createTranscriptReceiver()
+  assert.equal(untaggedId.push(final(0, "hello", { isFinal: false })).status, "accepted")
+  assert.equal(untaggedId.push(final(0, "hello world", { revision: 1 })).status, "accepted")
+  assert.equal(untaggedId.push({ type: "end" }).status, "accepted")
+  assert.equal(untaggedId.state().status, "completed")
+  assert.equal(untaggedId.state().recordingId, undefined)
+  assert.equal(untaggedId.state().finalText, "hello world")
+
+  // Completely untagged Index stream (with gap, resume, error, end)
+  const untaggedIdx = createTranscriptReceiver()
+  assert.equal(untaggedIdx.push({ type: "input", endSample: 32000 }).status, "accepted")
+  assert.equal(untaggedIdx.push({
+    type: "transcript", segmentIndex: 0, revision: 0, text: "你好", isFinal: true, startSample: 0, endSample: 16000,
+  }).status, "accepted")
+  assert.equal(untaggedIdx.push({
+    type: "gap", segmentIndex: 1, startSample: 16000, endSample: 32000, reason: "overrun",
+  }).status, "accepted")
+  assert.equal(untaggedIdx.push({ type: "end", state: "completed", endSample: 32000, segments: 2 }).status, "accepted")
+  assert.equal(untaggedIdx.state().status, "completed")
+  assert.equal(untaggedIdx.state().recordingId, undefined)
+  assert.equal(untaggedIdx.state().finalText, "你好")
+
+  // Option recordingId set: untagged accepted until first tagged arrives; wrong tag always mismatched
+  const preTagged = createTranscriptReceiver({ recordingId: "rec-a" })
+  assert.equal(preTagged.push(final(0, "before-tag")).status, "accepted")
+  assert.deepEqual(preTagged.push(final(1, "wrong", { recordingId: "rec-b" })), { status: "ignored", reason: "recording-mismatch" })
+  assert.equal(preTagged.push(final(1, "still-untagged")).status, "accepted")
+  assert.equal(preTagged.push(final(2, "now-tagged", { recordingId: "rec-a" })).status, "accepted")
+  assert.deepEqual(preTagged.push(final(3, "untagged-after-bind")), { status: "ignored", reason: "recording-mismatch" })
+  assert.equal(preTagged.finish().finalText, "before-tag still-untagged now-tagged")
+
+  // No option recordingId: first tagged binds the receiver
+  const lateBind = createTranscriptReceiver()
+  assert.equal(lateBind.push(final(0, "first")).status, "accepted")
+  assert.equal(lateBind.push(final(1, "second", { recordingId: "rec-x" })).status, "accepted")
+  assert.equal(lateBind.state().recordingId, "rec-x")
+  assert.deepEqual(lateBind.push(final(2, "no-tag")), { status: "ignored", reason: "recording-mismatch" })
+  assert.deepEqual(lateBind.push(final(2, "other-tag", { recordingId: "rec-y" })), { status: "ignored", reason: "recording-mismatch" })
+  assert.equal(lateBind.push(final(2, "third", { recordingId: "rec-x" })).status, "accepted")
+  assert.equal(lateBind.finish().finalText, "first second third")
+})
+
+test("unified receiver: family locking, disconnect/reconnect revision reset, cancel, repair, and defensive snapshots", () => {
+  // First segment decides family
+  const idLocked = createTranscriptReceiver()
+  assert.equal(idLocked.push(final(0, "one")).status, "accepted")
+  assert.deepEqual(idLocked.push({
+    type: "transcript", segmentIndex: 1, revision: 0, text: "two", isFinal: true, startSample: 0, endSample: 16000,
+  }), { status: "ignored", reason: "invalid" })
+  assert.deepEqual(idLocked.push({
+    type: "gap", segmentIndex: 1, startSample: 0, endSample: 16000, reason: "sleep",
+  }), { status: "ignored", reason: "invalid" })
+
+  const idxLocked = createTranscriptReceiver()
+  assert.equal(idxLocked.push({
+    type: "transcript", segmentIndex: 0, revision: 0, text: "one", isFinal: true, startSample: 0, endSample: 16000,
+  }).status, "accepted")
+  assert.deepEqual(idxLocked.push(final(1, "two")), { status: "ignored", reason: "invalid" })
+
+  // Disconnect moves open text to unconfirmed; reconnect allows lower revision on open segment while blocking finalized replay
+  const rx = createTranscriptReceiver()
+  rx.push(final(0, "committed"))
+  rx.push(final(1, "draft v5", { revision: 5, isFinal: false }))
+  assert.equal(rx.state().partialText, "draft v5")
+  const paused = rx.disconnect("network-drop")
+  assert.equal(paused.status, "paused")
+  assert.equal(paused.finalText, "committed")
+  assert.equal(paused.partialText, "")
+  assert.equal(paused.unconfirmed.length, 1)
+  assert.equal(paused.unconfirmed[0].text, "draft v5")
+  assert.deepEqual(paused.error, { code: "disconnected", detail: "network-drop" })
+  assert.deepEqual(rx.push(final(1, "while-paused", { revision: 6 })), { status: "ignored", reason: "paused" })
+
+  // Mutating returned snapshot cannot corrupt state
+  paused.unconfirmed[0].text = "MUTATED"
+  assert.equal(rx.state().unconfirmed[0].text, "draft v5")
+
+  // Reconnect: finalized s0 replay is ignored; open s1 accepts restarted revision 0
+  assert.equal(rx.reconnect().status, "recording")
+  assert.deepEqual(rx.push(final(0, "duplicate", { revision: 0 })), { status: "ignored", reason: "stale-or-duplicate" })
+  const restarted = rx.push(final(1, "restarted v0", { revision: 0, isFinal: false }))
+  assert.equal(restarted.status, "accepted")
+  assert.equal(rx.state().partialText, "restarted v0")
+  assert.deepEqual(rx.push(final(1, "stale v0", { revision: 0, isFinal: false })), { status: "ignored", reason: "stale-or-duplicate" })
+  assert.equal(rx.push(final(1, "resolved", { revision: 1, isFinal: true })).status, "accepted")
+  assert.equal(rx.finish().status, "completed")
+  assert.equal(rx.state().finalText, "committed resolved")
+  assert.deepEqual(rx.state().unconfirmed, [])
+
+  // Cancel clears all text
+  const cancelled = createTranscriptReceiver()
+  cancelled.push(final(0, "secret"))
+  cancelled.push(final(1, "draft", { isFinal: false }))
+  const cState = cancelled.cancel()
+  assert.equal(cState.status, "cancelled")
+  assert.equal(cState.finalText, "")
+  assert.equal(cState.partialText, "")
+  assert.deepEqual(cState.unconfirmed, [])
+  assert.deepEqual(cancelled.push(final(2, "after")), { status: "ignored", reason: "terminal" })
+
+  // Lone surrogates and -0 normalized
+  const half = "\ud800"
+  const clean = createTranscriptReceiver({ recordingId: `r${half}` })
+  const res = clean.push({
+    type: "transcript", recordingId: `r${half}`, segmentIndex: -0, revision: -0,
+    text: `hi${half}`, isFinal: true, startSample: -0, endSample: 16000, language: `en${half}`,
+  })
+  assert.equal(res.status, "accepted")
+  assert.equal(res.commits[0].text, "hi\ufffd")
+  assert.equal(res.commits[0].language, "en\ufffd")
+  assert.ok(Object.is(res.commits[0].key, 0))
+  assert.ok(Object.is(res.commits[0].revision, 0))
+  assert.ok(Object.is(res.commits[0].startSample, 0))
+  assert.doesNotMatch(JSON.stringify(clean.state()), /\\ud/)
+
+  // Invalid options throw
+  assert.throws(() => createTranscriptReceiver({ maxSegments: 0 }), RangeError)
+  assert.throws(() => createTranscriptReceiver({ join: "auto" }), RangeError)
+  assert.throws(() => createTranscriptReceiver({ collectText: "yes" }), TypeError)
+  assert.throws(() => createTranscriptReceiver({ startIndex: 2, startSample: 1 }), RangeError)
+  assert.throws(() => createTranscriptReceiver({ recordingId: "" }), RangeError)
+
+  // collectText: false, join: "space", non-recoverable error, overtaken end, and index-only stream
+  const noCollect = createTranscriptReceiver({ collectText: false, join: "space" })
+  const ncRes = noCollect.push(final(0, "你好"))
+  assert.equal(ncRes.status, "accepted")
+  assert.equal(ncRes.commits[0].text, "你好")
+  assert.equal(noCollect.finish().finalText, "")
+
+  const spaced = createTranscriptReceiver({ join: "space" })
+  spaced.push(final(0, "你好"))
+  spaced.push(final(1, "世界"))
+  assert.equal(spaced.finish().finalText, "你好 世界")
+
+  const failed = createTranscriptReceiver()
+  failed.push(final(0, "kept"))
+  failed.push(final(1, "open", { isFinal: false }))
+  failed.push({ type: "error", code: "aborted" })
+  assert.equal(failed.state().status, "failed")
+  assert.deepEqual(failed.state().error, { code: "producer-error", detail: "aborted" })
+  assert.equal(failed.state().finalText, "kept")
+  assert.equal(failed.state().unconfirmed.length, 1)
+  assert.equal(failed.state().retryFrom, null)
+
+  // Overtaken end waits for missing finals in index mode
+  const overtaken = createTranscriptReceiver()
+  overtaken.push({ type: "input", endSample: 32000 })
+  overtaken.push({ type: "end", state: "completed", endSample: 32000, segments: 2 })
+  assert.equal(overtaken.state().status, "recording")
+  overtaken.push({ type: "transcript", segmentIndex: 1, revision: 0, text: "two", isFinal: true, startSample: 16000, endSample: 32000 })
+  assert.equal(overtaken.state().status, "recording")
+  overtaken.push({ type: "transcript", segmentIndex: 0, revision: 0, text: "one", isFinal: true, startSample: 0, endSample: 16000 })
+  assert.equal(overtaken.state().status, "completed")
+  assert.equal(overtaken.state().finalText, "one two")
+
+  // Index-only stream (no startSample/endSample) and JSON wire string input
+  const indexOnly = createTranscriptReceiver()
+  assert.equal(indexOnly.push(JSON.stringify({ type: "transcript", segmentIndex: 1, revision: 0, text: "b", isFinal: true })).status, "accepted")
+  assert.equal(indexOnly.state().finalText, "")
+  assert.equal(indexOnly.state().unconfirmed.length, 1)
+  const drainBoth = indexOnly.push({ type: "transcript", segmentIndex: 0, revision: 0, text: "a", isFinal: true })
+  assert.deepEqual(drainBoth.commits.map((c) => c.text), ["a", "b"])
+  assert.equal(indexOnly.finish().status, "completed")
+  assert.equal(indexOnly.state().finalText, "a b")
+
+  // Range mismatch pauses and lets producer replay the corrected segment
+  const mismatch = createTranscriptReceiver()
+  mismatch.push({ type: "input", endSample: 32000 })
+  mismatch.push({ type: "transcript", segmentIndex: 1, revision: 0, text: "bad-start", isFinal: true, startSample: 20000, endSample: 32000 })
+  mismatch.push({ type: "transcript", segmentIndex: 0, revision: 0, text: "ok", isFinal: true, startSample: 0, endSample: 16000 })
+  assert.equal(mismatch.state().status, "paused")
+  assert.deepEqual(mismatch.state().error, { code: "producer-error", detail: "range-mismatch" })
+  assert.deepEqual(mismatch.state().retryFrom, { segmentIndex: 1, sample: 16000 })
+  mismatch.reconnect()
+  mismatch.push({ type: "transcript", segmentIndex: 1, revision: 0, text: "fixed", isFinal: true, startSample: 16000, endSample: 32000 })
+  assert.equal(mismatch.finish().status, "completed")
+  assert.equal(mismatch.state().finalText, "ok fixed")
+})
+
+test("unified receiver: 10,000 random disconnect/reconnect replays with 0 duplicates and 0 silent drops", () => {
+  const pick = lehmer(20261231)
+  const phrases = [
+    "hello", "world", "very very very", "你好", "世界", "test 42", "open source", "再来一次", "check", "done",
+  ]
+  let totalCommits = 0
+  let completedRuns = 0
+  let incompleteOrPausedRuns = 0
+  let overflowRuns = 0
+  let totalDisconnects = 0
+
+  for (let run = 0; run < 10000; run++) {
+    const byIndex = run % 2 === 0
+    const useTag = pick(2) === 1
+    const tag = useTag ? { recordingId: `rec-${run % 17}` } : {}
+    const smallCap = run % 10 === 0
+    const segCount = 1 + pick(12)
+    const maxSegments = smallCap ? 1 + pick(3) : 64
+    const rx = createTranscriptReceiver({
+      ...(useTag && pick(2) ? { recordingId: tag.recordingId } : {}),
+      maxSegments,
+    })
+
+    // Build ground-truth segments
+    const truth = []
+    for (let i = 0; i < segCount; i++) {
+      const isGap = byIndex && pick(6) === 0
+      const text = isGap ? "" : phrases[pick(phrases.length)]
+      const partials = isGap ? [] : Array.from({ length: 1 + pick(3) }, (_, r) => `PARTIAL_${i}_${r}`)
+      truth.push({
+        key: byIndex ? i : `s${i}`,
+        isGap,
+        text,
+        partials,
+        startSample: i * 16000,
+        endSample: (i + 1) * 16000,
+      })
+    }
+
+    const committedKeys = new Set()
+    const committedTexts = []
+    const shownUnconfirmed = new Map() // key -> last accepted text when not committed
+    let sawOverflow = false
+    const overflowedKeys = new Set()
+    let disconnects = pick(5) // 0 to 4 disconnects
+
+    const makeEvent = (seg, rev, isFinal, text) => {
+      if (seg.isGap) {
+        return { type: "gap", ...tag, segmentIndex: seg.key, startSample: seg.startSample, endSample: seg.endSample, reason: "overrun" }
+      }
+      if (byIndex) {
+        return {
+          type: "transcript", ...tag, segmentIndex: seg.key, revision: rev, text, isFinal,
+          startSample: seg.startSample, endSample: seg.endSample,
+        }
+      }
+      return { type: "transcript", ...tag, segmentId: seg.key, revision: rev, text, isFinal }
+    }
+
+    const applyAndCheck = (ev) => {
+      const res = rx.push(ev)
+      if (res.status === "accepted") {
+        if (ev.type === "transcript" || ev.type === "gap") {
+          const key = byIndex ? ev.segmentIndex : ev.segmentId
+          overflowedKeys.delete(key)
+          if (!committedKeys.has(key)) {
+            shownUnconfirmed.set(key, ev.type === "gap" ? "" : ev.text)
+          }
+        }
+        for (const commit of res.commits) {
+          assert.equal(committedKeys.has(commit.key), false, `duplicate commit for key ${commit.key} on run ${run}`)
+          committedKeys.add(commit.key)
+          shownUnconfirmed.delete(commit.key)
+          if (commit.kind !== "gap") committedTexts.push(commit.text)
+          totalCommits++
+        }
+      } else if (res.status === "overflow") {
+        assert.equal(res.code, "segment-overflow")
+        assert.equal(res.maxSegments, maxSegments)
+        assert.equal(rx.state().error?.code, "segment-overflow")
+        sawOverflow = true
+        const key = byIndex ? ev.segmentIndex : ev.segmentId
+        overflowedKeys.add(key)
+      }
+      const st = rx.state()
+      assert.equal(st.finalText, joinTranscript(committedTexts), `finalText mismatch on run ${run}`)
+      assert.doesNotMatch(st.finalText, /PARTIAL_/, `partial leaked into finalText on run ${run}`)
+    }
+
+    // Deliver events with reordering, duplicates, drops, and disconnects
+    const dropFinalIndex = pick(5) === 0 ? pick(segCount) : -1
+    const order = truth.map((_, i) => i)
+    // Reorder within a small window
+    for (let i = 0; i < order.length; i++) {
+      const swapWith = Math.min(order.length - 1, i + pick(3))
+      const tmp = order[i]
+      order[i] = order[swapWith]
+      order[swapWith] = tmp
+    }
+
+    if (byIndex) applyAndCheck({ type: "input", ...tag, endSample: segCount * 16000 })
+
+    const sentSoFar = []
+    for (const idx of order) {
+      const seg = truth[idx]
+      for (let r = 0; r < seg.partials.length; r++) {
+        const pEv = makeEvent(seg, r, false, seg.partials[r])
+        sentSoFar.push(pEv)
+        applyAndCheck(pEv)
+        if (pick(4) === 0) applyAndCheck(pEv) // random duplicate
+      }
+      if (idx !== dropFinalIndex) {
+        const fEv = makeEvent(seg, seg.partials.length + 1, true, seg.text)
+        sentSoFar.push(fEv)
+        applyAndCheck(fEv)
+        if (pick(3) === 0) applyAndCheck(fEv) // random duplicate final
+      }
+
+      if (disconnects > 0 && pick(3) === 0) {
+        disconnects--
+        totalDisconnects++
+        if (pick(2) === 0) {
+          rx.disconnect("drop")
+        } else {
+          applyAndCheck(byIndex
+            ? { type: "error", ...tag, reason: "network", retryHint: "replay", recoverable: true }
+            : { type: "error", ...tag, code: "network" })
+        }
+        assert.equal(rx.state().status, "paused")
+        // Verify transcript pushed while paused is ignored
+        const pausedRes = rx.push(makeEvent(seg, 99, true, "SHOULD_IGNORE"))
+        assert.deepEqual(pausedRes, { status: "ignored", reason: "paused" })
+
+        // Reconnect or send resume event
+        if (pick(2) === 0) rx.reconnect()
+        else applyAndCheck({ type: "resume", ...tag })
+        assert.equal(rx.state().status, "recording")
+
+        // Replay from retryFrom or from the start, sometimes with restarted revision 0
+        const restartRev = pick(2) === 0
+        const retryIndex = rx.state().retryFrom?.segmentIndex ?? 0
+        const fromStart = pick(2) === 0
+        if (fromStart) {
+          for (const prev of sentSoFar) {
+            const replayed = prev.type === "transcript"
+              ? (restartRev ? { ...prev, revision: prev.isFinal ? 1 : 0 } : (pick(3) === 0 ? { ...prev, revision: prev.revision + 1 } : prev))
+              : prev
+            applyAndCheck(replayed)
+          }
+        } else if (byIndex) {
+          for (let j = retryIndex; j < segCount; j++) {
+            const s = truth[j]
+            if (j === dropFinalIndex) continue
+            if (j <= idx) applyAndCheck(makeEvent(s, restartRev ? 0 : 10, true, s.text))
+          }
+        }
+      }
+    }
+
+    // If no final was intentionally dropped and no small-cap permanent ID overflow, finish recovery for remaining index items
+    const doRecovery = dropFinalIndex === -1 && !(smallCap && !byIndex) && pick(2) === 0
+    if (doRecovery && byIndex) {
+      for (const seg of truth) {
+        if (!committedKeys.has(seg.key)) {
+          applyAndCheck(makeEvent(seg, 20, true, seg.text))
+        }
+      }
+    }
+
+    const finalState = pick(10) === 0 ? rx.disconnect("end-drop") : rx.finish()
+    if (sawOverflow) overflowRuns++
+
+    if (finalState.status === "completed") {
+      completedRuns++
+      assert.equal(committedKeys.size, segCount, `completed with missing keys on run ${run}`)
+      const expectedAll = byIndex
+        ? joinTranscript(truth.filter((s) => !s.isGap).map((s) => s.text))
+        : joinTranscript(order.map((i) => truth[i].text))
+      assert.equal(finalState.finalText, expectedAll, `completed text mismatch on run ${run}`)
+      assert.deepEqual(finalState.unconfirmed, [])
+      if (!byIndex) assert.equal(sawOverflow, false, `ID stream completed despite overflow on run ${run}`)
+      else assert.equal(overflowedKeys.size, 0, `Index stream completed with unresolved overflow on run ${run}`)
+    } else {
+      incompleteOrPausedRuns++
+      assert.ok(finalState.status === "incomplete" || finalState.status === "paused", `unexpected status ${finalState.status}`)
+      const unconfirmedByKey = new Map(finalState.unconfirmed.map((u) => [u.key, u]))
+      for (const [key] of shownUnconfirmed) {
+        assert.ok(unconfirmedByKey.has(key), `silently dropped unconfirmed segment ${key} on run ${run}`)
+      }
+    }
+  }
+
+  assert.ok(totalCommits > 20000, `expected >20000 commits, got ${totalCommits}`)
+  assert.ok(completedRuns > 1000, `expected >1000 completed runs, got ${completedRuns}`)
+  assert.ok(incompleteOrPausedRuns > 1000, `expected >1000 incomplete/paused runs, got ${incompleteOrPausedRuns}`)
+  assert.ok(overflowRuns > 200, `expected >200 overflow runs, got ${overflowRuns}`)
+  assert.ok(totalDisconnects > 5000, `expected >5000 disconnects, got ${totalDisconnects}`)
 })
