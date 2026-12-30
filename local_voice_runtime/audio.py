@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover - tested in environments without numpy
 _SUMPROD = getattr(math, "sumprod", None)
 
 SampleFormat = Literal["s16", "s24", "s32", "f32"]
+NormalizerMode = Literal["filter", "area"]
 
 TARGET_RATE = SAMPLE_RATE
 MIN_SAMPLE_RATE = 8000
@@ -290,6 +291,75 @@ def _decode_to_mono_np(
     return (2 * frames.sum(axis=1, dtype=np.int64) + channels) // (2 * channels)
 
 
+def _decode_to_mono_area_py(
+    data: bytes | memoryview, channels: int, sample_format: SampleFormat
+) -> list[float]:
+    if sample_format == "s16":
+        arr = array("h")
+        arr.frombytes(data)
+        if not _IS_LITTLE_ENDIAN:
+            arr.byteswap()
+        levels = [float(v) for v in arr]
+    elif sample_format == "s24":
+        raw = bytes(data) if isinstance(data, memoryview) else data
+        from_bytes = int.from_bytes
+        levels = [
+            from_bytes(raw[i : i + 3], "little", signed=True) / 256.0
+            for i in range(0, len(raw), 3)
+        ]
+    elif sample_format == "s32":
+        levels = [x / 65536.0 for (x,) in struct.iter_unpack("<i", data)]
+    else:  # f32
+        isfinite = math.isfinite
+        levels = [
+            x * 32768.0 if isfinite(x) else 0.0
+            for (x,) in struct.iter_unpack("<f", data)
+        ]
+
+    if channels == 1:
+        return levels
+    out: list[float] = []
+    append = out.append
+    for i in range(0, len(levels), channels):
+        total = 0.0
+        for c in range(channels):
+            total += levels[i + c]
+        append(total / channels)
+    return out
+
+
+def _decode_to_mono_area_np(
+    data: bytes | memoryview, channels: int, sample_format: SampleFormat
+):
+    np = _np
+    assert np is not None
+    if sample_format == "s16":
+        levels = np.frombuffer(data, dtype="<i2").astype(np.float64)
+    elif sample_format == "s24":
+        raw = np.frombuffer(data, dtype=np.uint8).reshape(-1, 3)
+        v = (
+            raw[:, 0].astype(np.int32)
+            | (raw[:, 1].astype(np.int32) << 8)
+            | (raw[:, 2].astype(np.int8).astype(np.int32) << 16)
+        )
+        levels = v.astype(np.float64) / 256.0
+    elif sample_format == "s32":
+        levels = np.frombuffer(data, dtype="<i4").astype(np.float64) / 65536.0
+    else:  # f32
+        f = np.frombuffer(data, dtype="<f4").astype(np.float64)
+        finite = np.isfinite(f)
+        levels = np.zeros_like(f)
+        levels[finite] = f[finite] * 32768.0
+
+    if channels == 1:
+        return levels
+    frames = levels.reshape(-1, channels)
+    total = np.zeros(len(frames), dtype=np.float64)
+    for c in range(channels):
+        total += frames[:, c]
+    return total / channels
+
+
 def _as_bytes_view(data: bytes | bytearray | memoryview) -> memoryview:
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise InvalidAudioError("Expected bytes-like PCM data")
@@ -313,22 +383,33 @@ class PcmNormalizer:
         sample_format: SampleFormat = "s16",
         *,
         start_sample: int = 0,
+        mode: NormalizerMode = "filter",
     ) -> None:
         self.rate = _validate_int(rate, "rate", MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
         self.channels = _validate_int(channels, "channels", 1, MAX_CHANNELS)
         if sample_format not in _SAMPLE_WIDTHS:
             raise InvalidAudioError(f"Unsupported sample_format {sample_format!r}")
+        if mode not in ("filter", "area"):
+            raise InvalidAudioError(f"Unsupported mode {mode!r}")
         self.sample_format: SampleFormat = sample_format
+        self.mode: NormalizerMode = mode
         self._origin_sample = _validate_int(start_sample, "start_sample", 0)
         self._frame_bytes = self.channels * _SAMPLE_WIDTHS[sample_format]
         self._byte_carry = b""
         self._frame_origin: int | None = None
         self._rel_frame = 0
+        self._area_phases: dict[int, tuple[int, ...]] = {}
 
-        if self.rate == TARGET_RATE:
+        if self.mode == "area":
+            divisor = math.gcd(self.rate, TARGET_RATE)
+            self._up = TARGET_RATE // divisor
+            self._down = self.rate // divisor
+            self._half = (self._down - 1 + self._up - 1) // self._up
+            self._spec: _FirSpec | None = None
+        elif self.rate == TARGET_RATE:
             self._up = self._down = 1
             self._half = 0
-            self._spec: _FirSpec | None = None
+            self._spec = None
         else:
             spec = _fir_spec(self.rate)
             self._up = spec.up
@@ -352,8 +433,15 @@ class PcmNormalizer:
     ) -> None:
         self._out_k = start_k
         self._buf_offset = buf_offset
-        if self._half == 0:
-            self._buf_py: list[int] = []
+        if self.mode == "area":
+            if _np is not None:
+                self._buf_np = _np.empty(0, dtype=_np.float64)
+                self._buf_py: list[Any] = []
+            else:
+                self._buf_py = []
+                self._buf_np = None
+        elif self._half == 0:
+            self._buf_py = []
             self._buf_np = None
         else:
             zeros = (self._half - 1) if leading_zeros is None else leading_zeros
@@ -496,10 +584,94 @@ class PcmNormalizer:
             self._buf_offset += drop
         return out.tobytes()
 
+    def _area_phase_taps(self, phase: int) -> tuple[int, ...]:
+        cached = self._area_phases.get(phase)
+        if cached is not None:
+            return cached
+        up = self._up
+        down = self._down
+        taps = tuple(
+            max(0, min((i + 1) * up, phase + down) - max(i * up, phase))
+            for i in range(self._half + 1)
+        )
+        if up > 1024 and len(self._area_phases) >= 2048:
+            self._area_phases.clear()
+        self._area_phases[phase] = taps
+        return taps
+
+    def _emit_area_py(self, max_k: int) -> bytes:
+        k = self._out_k
+        if k >= max_k:
+            return b""
+        up = self._up
+        down = self._down
+        half_down = down / 2.0
+        taps_len = self._half + 1
+        buf_offset = self._buf_offset
+        buf = self._buf_py
+        phase_taps = self._area_phase_taps
+        floor = math.floor
+        out: list[int] = []
+        append = out.append
+        for cur_k in range(k, max_k):
+            index, phase = divmod(cur_k * down, up)
+            taps = phase_taps(phase)
+            pos = index - buf_offset
+            total = half_down
+            for i in range(taps_len):
+                total += buf[pos + i] * taps[i]
+            val = floor(total / down)
+            append(-32768 if val < -32768 else 32767 if val > 32767 else val)
+        self._out_k = max_k
+        next_index = (max_k * down) // up
+        drop = next_index - buf_offset
+        if drop > 0:
+            del buf[:drop]
+            self._buf_offset += drop
+        return _pack_s16_le(out)
+
+    def _emit_area_np(self, max_k: int) -> bytes:
+        k = self._out_k
+        if k >= max_k:
+            return b""
+        np = _np
+        assert np is not None
+        up = self._up
+        down = self._down
+        taps_len = self._half + 1
+        buf = self._buf_np
+        assert buf is not None
+        buf_offset = self._buf_offset
+        n_out = max_k - k
+        out = np.empty(n_out, dtype="<i2")
+        block_out = max(256, min(4096, _NP_MAX_BLOCK_FLOATS // taps_len))
+        for b0 in range(0, n_out, block_out):
+            b1 = min(n_out, b0 + block_out)
+            ks = np.arange(k + b0, k + b1, dtype=np.int64)
+            kd = ks * down
+            indices = (kd // up) - buf_offset
+            phase_ids = kd % up
+            uniq, inv = np.unique(phase_ids, return_inverse=True)
+            uniq_taps = np.asarray(
+                [self._area_phase_taps(int(p)) for p in uniq], dtype=np.float64
+            )
+            taps = uniq_taps[inv]
+            acc = np.full(b1 - b0, down / 2.0, dtype=np.float64)
+            for i in range(taps_len):
+                acc += buf[indices + i] * taps[:, i]
+            out[b0:b1] = np.clip(np.floor(acc / down), -32768, 32767)
+        self._out_k = max_k
+        next_index = (max_k * down) // up
+        drop = next_index - buf_offset
+        if drop > 0:
+            self._buf_np = buf[drop:].copy()
+            self._buf_offset += drop
+        return out.tobytes()
+
     def _max_ready_k(self) -> int:
         buf_len = len(self._buf_np) if self._buf_np is not None else len(self._buf_py)
         max_padded_exclusive = self._buf_offset + buf_len
-        taps_len = 2 * self._half
+        taps_len = (self._half + 1) if self.mode == "area" else (2 * self._half)
         if max_padded_exclusive < taps_len:
             return self._out_k
         max_index = max_padded_exclusive - taps_len
@@ -514,7 +686,10 @@ class PcmNormalizer:
             return None
 
         start_out = self.next_sample
-        if self.rate == TARGET_RATE:
+        if self.rate == TARGET_RATE and (
+            self.mode == "filter"
+            or (self.channels == 1 and self.sample_format == "s16")
+        ):
             if self.channels == 1 and self.sample_format == "s16":
                 pcm = bytes(raw) if isinstance(raw, memoryview) else raw
             elif _np is not None:
@@ -526,6 +701,7 @@ class PcmNormalizer:
             self._out_k += num_frames
             return AudioChunk(start_out, pcm)
 
+        is_area = self.mode == "area"
         if num_frames > _PUSH_BLOCK_FRAMES:
             step_bytes = _PUSH_BLOCK_FRAMES * self._frame_bytes
             out_parts = bytearray()
@@ -533,33 +709,59 @@ class PcmNormalizer:
             for pos in range(0, len(view), step_bytes):
                 part = view[pos : pos + step_bytes]
                 if _np is not None and self._buf_np is not None:
-                    mono_np = _decode_to_mono_np(
-                        part, self.channels, self.sample_format
-                    ).astype(_np.float64)
-                    self._buf_np = _np.concatenate((self._buf_np, mono_np))
-                    part_pcm = self._emit_ready_np(self._max_ready_k())
+                    if is_area:
+                        mono_np = _decode_to_mono_area_np(
+                            part, self.channels, self.sample_format
+                        )
+                        self._buf_np = _np.concatenate((self._buf_np, mono_np))
+                        part_pcm = self._emit_area_np(self._max_ready_k())
+                    else:
+                        mono_np = _decode_to_mono_np(
+                            part, self.channels, self.sample_format
+                        ).astype(_np.float64)
+                        self._buf_np = _np.concatenate((self._buf_np, mono_np))
+                        part_pcm = self._emit_ready_np(self._max_ready_k())
                 else:
-                    mono_py = _decode_to_mono_py(
-                        part, self.channels, self.sample_format
-                    )
-                    self._buf_py.extend(mono_py)
-                    part_pcm = self._emit_ready_py(self._max_ready_k())
+                    if is_area:
+                        mono_py: list[Any] = _decode_to_mono_area_py(
+                            part, self.channels, self.sample_format
+                        )
+                        self._buf_py.extend(mono_py)
+                        part_pcm = self._emit_area_py(self._max_ready_k())
+                    else:
+                        mono_py = _decode_to_mono_py(
+                            part, self.channels, self.sample_format
+                        )
+                        self._buf_py.extend(mono_py)
+                        part_pcm = self._emit_ready_py(self._max_ready_k())
                 if part_pcm:
                     out_parts.extend(part_pcm)
             return AudioChunk(start_out, bytes(out_parts)) if out_parts else None
 
         if _np is not None and self._buf_np is not None:
-            mono_np = _decode_to_mono_np(raw, self.channels, self.sample_format).astype(
-                _np.float64
-            )
-            self._buf_np = _np.concatenate((self._buf_np, mono_np))
-            max_k = self._max_ready_k()
-            pcm = self._emit_ready_np(max_k)
+            if is_area:
+                mono_np = _decode_to_mono_area_np(
+                    raw, self.channels, self.sample_format
+                )
+                self._buf_np = _np.concatenate((self._buf_np, mono_np))
+                pcm = self._emit_area_np(self._max_ready_k())
+            else:
+                mono_np = _decode_to_mono_np(
+                    raw, self.channels, self.sample_format
+                ).astype(_np.float64)
+                self._buf_np = _np.concatenate((self._buf_np, mono_np))
+                pcm = self._emit_ready_np(self._max_ready_k())
         else:
-            mono_py = _decode_to_mono_py(raw, self.channels, self.sample_format)
-            self._buf_py.extend(mono_py)
-            max_k = self._max_ready_k()
-            pcm = self._emit_ready_py(max_k)
+            if is_area:
+                self._buf_py.extend(
+                    _decode_to_mono_area_py(raw, self.channels, self.sample_format)
+                )
+                pcm = self._emit_area_py(self._max_ready_k())
+            else:
+                self._buf_py.extend(
+                    _decode_to_mono_py(raw, self.channels, self.sample_format)
+                )
+                pcm = self._emit_ready_py(self._max_ready_k())
 
         return AudioChunk(start_out, pcm) if pcm else None
 
@@ -637,7 +839,15 @@ class PcmNormalizer:
         start_out = self.next_sample
         pcm = b""
         if self._out_k < total_out:
-            if _np is not None and self._buf_np is not None:
+            if self.mode == "area":
+                if _np is not None and self._buf_np is not None:
+                    pad = _np.full(self._half, float(self._buf_np[-1]), dtype=_np.float64)
+                    self._buf_np = _np.concatenate((self._buf_np, pad))
+                    pcm = self._emit_area_np(total_out)
+                else:
+                    self._buf_py.extend([self._buf_py[-1]] * self._half)
+                    pcm = self._emit_area_py(total_out)
+            elif _np is not None and self._buf_np is not None:
                 self._buf_np = _np.concatenate(
                     (self._buf_np, _np.zeros(self._half, dtype=_np.float64))
                 )

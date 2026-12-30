@@ -280,6 +280,8 @@ _COUNTERS = frozenset(
     "个個件页頁张張本条條次章节節名位人只隻台臺辆輛篇层層楼樓岁歲元块塊角度天周週年月日号號时時点點分秒期册份组組家项項倍种種步"
 )
 _WIDE_CLOSING = frozenset("。．，、；：！？）】》」』〉〕％")
+_WIDE_NO_PCT = _WIDE_CLOSING - {"％"}
+_SIGNED_DIGIT = re.compile("[+-＋]?[0-9]")
 _CLOSING = _WIDE_CLOSING | frozenset(".,!?;:)]}”’…")
 _WIDE_OPENING = frozenset("（【《「『〈〔")
 _OPENING = _WIDE_OPENING | frozenset("([{“‘")
@@ -1096,6 +1098,54 @@ class TranscriptDisplaySession:
         self._raw = self._display = self._settled = 0
         return None
 
+
+
+def join_punctuation(parts: Iterable[str]) -> str:
+    """Join parts of one continuous stretch of speech, deciding only the space at each border."""
+    if isinstance(parts, (str, Mapping)):
+        raise TypeError("Expected a list of parts")
+    pieces: list[str] = []
+    tail = ""
+    for raw in parts:
+        if not isinstance(raw, str):
+            raise TypeError("Expected transcript text")
+        part = _well_formed(raw)
+        if not part:
+            continue
+        if not tail:
+            pieces.append(part)
+            tail = part[-2:]
+            continue
+        prev, first = tail[-1], part[0]
+        left, right = tail.translate(_FOLD), part[:2].translate(_FOLD)
+        starts_num = bool(_SIGNED_DIGIT.match(right))
+        join = (
+            prev in _SPACE
+            or first in _SPACE
+            or (len(left) == 2 and left[0] in _DIGITS and left[1] in ".:" and right[0] in _DIGITS)
+            or (
+                left[-1] in _DIGITS
+                and (
+                    (len(right) == 2 and right[0] in ".:" and right[1] in _DIGITS)
+                    or right[0] in "%‰"
+                )
+            )
+            or (
+                not (starts_num and left[-1] == "%")
+                and (
+                    (first in _CLOSING and part[1:2].translate(_FOLD) not in _ALNUM)
+                    or prev in _OPENING
+                    or prev in _WIDE_NO_PCT
+                    or first in _WIDE_OPENING
+                    or (is_cjk(prev) and is_cjk(first) and not starts_num)
+                )
+            )
+        )
+        if not join:
+            pieces.append(" ")
+        pieces.append(part)
+        tail = (tail + part)[-2:]
+    return "".join(pieces)
 
 __all__ = [
     "DisplayAmbiguity",

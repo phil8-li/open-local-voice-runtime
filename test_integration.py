@@ -320,5 +320,108 @@ def start_text(process, pcm):
     return [json.loads(line) for line in out.splitlines()]
 
 
+
+@unittest.skipIf(NODE is None, "node is required")
+class ParityTests(unittest.TestCase):
+    def test_pcm_area_mode_python_and_typescript_match_bit_for_bit(self):
+        import struct
+        from unittest.mock import patch
+        import local_voice_runtime.audio as audio_mod
+
+        rng = random.Random(20261230)
+        cases = [
+            {"rate": 44100, "ch": 2, "f": [1.5, -0.5] * 441},
+            {"rate": 48000, "ch": 2, "f": [1.5, -0.5] * 480},
+            {"rate": 16000, "ch": 1, "f": [-2.0, 2.0, None, "inf", "-inf"]},
+        ]
+        rates = (8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000, 192000)
+        for idx in range(120):
+            rate = rates[idx % len(rates)]
+            ch = (1, 2, 3, 6)[idx % 4]
+            frames = rng.randint(1, 97)
+            vals = [
+                None if rng.random() < 0.02 else round(rng.uniform(-1.8, 1.8), 5)
+                for _ in range(frames * ch)
+            ]
+            cases.append({"rate": rate, "ch": ch, "f": vals})
+
+        script = """
+import { readFileSync } from "node:fs"
+import { createPcmNormalizer } from "./dist/pcm.js"
+const cases = JSON.parse(readFileSync(0, "utf8"))
+const out = cases.map(({ rate, ch, f }) => {
+  const floats = Float32Array.from(f, (v) => v === null ? NaN : v === "inf" ? Infinity : v === "-inf" ? -Infinity : v)
+  const pcm = createPcmNormalizer({ sampleRate: rate, channels: ch, mode: "area" })
+  const chunks = [...pcm.push(floats), ...pcm.flush()]
+  return chunks.flatMap((c) => [...c.samples])
+})
+console.log(JSON.stringify(out))
+"""
+        done = subprocess.run(
+            [NODE, "--input-type=module", "-e", script],
+            cwd=REPO,
+            input=json.dumps(cases),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        ts_results = json.loads(done.stdout)
+        backends = [False, True] if audio_mod._np is not None else [False]
+        for use_np in backends:
+            with patch.object(audio_mod, "_np", audio_mod._np if use_np else None):
+                for idx, (case, ts_out) in enumerate(zip(cases, ts_results)):
+                    floats = [
+                        math.nan if v is None else math.inf if v == "inf" else -math.inf if v == "-inf" else v
+                        for v in case["f"]
+                    ]
+                    raw = struct.pack(f"<{len(floats)}f", *floats)
+                    norm = PcmNormalizer(case["rate"], case["ch"], "f32", mode="area")
+                    pcm = b"".join(c.pcm for c in norm.push(raw) + norm.flush())
+                    py_out = list(struct.unpack(f"<{len(pcm) // 2}h", pcm))
+                    self.assertEqual(py_out, ts_out, f"case {idx} use_np={use_np} rate={case['rate']} ch={case['ch']}")
+
+    def test_join_punctuation_python_and_typescript_match_exactly(self):
+        from local_voice_runtime.display import join_punctuation
+
+        rng = random.Random(20261230)
+        tokens = (
+            "增长１０％", "-5%", "+5%", "－５％", "＋５％", "5%", "12:", "05", ":05", "3．", "14", ".14",
+            "1,", "200", "use", ".NET", "你好", "，", "。", "左右", "hello", "3个", "３个", "(", ")",
+            "（", "）", "“", "”", "‘", "’", "%", "％", "‰", "$100", "￥50", " ", "  ", "", "𠀀", "10", "20",
+        )
+        cases = [
+            ["增长１０％", "-5%"],
+            ["12:", "05"],
+            ["3．", "14"],
+            ["增长１０％", "hello"],
+            ["增长１０％", "左右"],
+            ["增长１０％", ")"],
+            ["你好，", "3个"],
+            ["Step 3.", "14 items"],
+            ["use", ".NET"],
+            ["1,", "200"],
+        ] + [[rng.choice(tokens) for _ in range(rng.randint(0, 7))] for _ in range(500)]
+
+        script = """
+import { readFileSync } from "node:fs"
+import { joinPunctuation } from "./dist/display.js"
+const cases = JSON.parse(readFileSync(0, "utf8"))
+console.log(JSON.stringify(cases.map((parts) => joinPunctuation(parts))))
+"""
+        done = subprocess.run(
+            [NODE, "--input-type=module", "-e", script],
+            cwd=REPO,
+            input=json.dumps(cases, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        ts_results = json.loads(done.stdout)
+        for parts, ts_out in zip(cases, ts_results):
+            self.assertEqual(join_punctuation(parts), ts_out, repr(parts))
+
+
 if __name__ == "__main__":
     unittest.main()

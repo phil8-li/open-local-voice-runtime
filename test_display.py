@@ -18,7 +18,7 @@ from local_voice_runtime import display as module
 from local_voice_runtime.contracts import Commit, End, Partial, Problem, WireEncoder, join_transcript
 from local_voice_runtime.display import (
     MAX_TAIL_SEGMENTS, DisplayRange, DisplaySegment, DisplayTimeRange, SettledDisplay, TranscriptDisplay,
-    TranscriptDisplaySession, format_transcript_display, map_display_to_raw, map_raw_to_display, to_code_point_offset,
+    TranscriptDisplaySession, format_transcript_display, join_punctuation, map_display_to_raw, map_raw_to_display, to_code_point_offset,
     to_utf16_offset,
 )
 
@@ -766,6 +766,80 @@ def format_like_join(texts: list[str]) -> TranscriptDisplay:
         spans.append(replace(span, display=DisplayRange(at, at + len(text))))
         at += len(text)
     return TranscriptDisplay(good.raw_text, "一共 1234 🚀 3 。 14", tuple(spans), (), good.timestamp_status)
+
+
+
+class JoinPunctuationTests(unittest.TestCase):
+    def test_required_and_boundary_cases(self):
+        cases = (
+            (["增长１０％", "-5%"], "增长１０％ -5%"),
+            (["12:", "05"], "12:05"),
+            (["3．", "14"], "3．14"),
+            (["12", ":05"], "12:05"),
+            (["12", ":", "05"], "12:05"),
+            (["１２：", "０５"], "１２：０５"),
+            (["3.", "14"], "3.14"),
+            (["3", ".14"], "3.14"),
+            (["3", "．", "14"], "3．14"),
+            (["Step 3.", "14 items"], "Step 3.14 items"),
+            (["10", "20"], "10 20"),
+            (["１０", "２０"], "１０ ２０"),
+            (["1,", "200"], "1, 200"),
+            (["use", ".NET"], "use .NET"),
+            (["costs", ".5"], "costs .5"),
+            (["10", "%"], "10%"),
+            (["１０", "％"], "１０％"),
+            (["10", "‰"], "10‰"),
+            (["10%", "-5%"], "10% -5%"),
+            (["10%", "+5%"], "10% +5%"),
+            (["10%", "5%"], "10% 5%"),
+            (["增长１０％", "－５％"], "增长１０％ －５％"),
+            (["增长１０％", "＋５％"], "增长１０％ ＋５％"),
+            (["增长１０％", "5%"], "增长１０％ 5%"),
+            (["增长１０％", "左右"], "增长１０％左右"),
+            (["增长１０％", "hello"], "增长１０％ hello"),
+            (["增长１０％", ")"], "增长１０％)"),
+            (["增长１０％", "，"], "增长１０％，"),
+            (["hello", "(", "world", ")"], "hello (world)"),
+            (["hello", "（", "世界", "）"], "hello（世界）"),
+            (["“", "ok", "”"], "“ok”"),
+            (["‘", "a", "’"], "‘a’"),
+            (["[", "1", "]"], "[1]"),
+            (["你好，", "3个"], "你好，3个"),
+            (["你好", "，", "世界"], "你好，世界"),
+            (["你好", "世界"], "你好世界"),
+            (["你好", "𠀀"], "你好𠀀"),
+            (["𠀀", "好"], "𠀀好"),
+            (["你好", "３个"], "你好 ３个"),
+            (["hello", ",", "world"], "hello, world"),
+            (["hello", "!", "next"], "hello! next"),
+            (["costs", "$100", "."], "costs $100."),
+            (["(", "$12.", "50", ")"], "($12.50)"),
+            (["总计：", "￥100"], "总计：￥100"),
+            (["temp", "-5", "C"], "temp -5 C"),
+            (["10", "-5"], "10 -5"),
+            (["hello  ", "  world"], "hello    world"),
+            (["", "12:", "", "05", ""], "12:05"),
+            ([], ""),
+            (["a\ud800", "b"], "a\ufffd b"),
+        )
+        for parts, expected in cases:
+            with self.subTest(parts=parts):
+                self.assertEqual(join_punctuation(parts), expected)
+        for bad in ("abc", [123], {"a": "b"}):
+            with self.assertRaises(TypeError):
+                join_punctuation(bad)  # type: ignore[arg-type]
+
+    def test_5000_random_splits_never_mutate_characters(self):
+        rng = random.Random(SEED)
+        tokens = (
+            "增长１０％", "-5%", "12:", "05", "3．", "14", "你好", "，", "(", ")", "（", "）",
+            "“", "”", "$10", " ", "", "𠀀", "ok", ".",
+        )
+        for _ in range(5000):
+            parts = [rng.choice(tokens) for _ in range(rng.randint(1, 6))]
+            joined = join_punctuation(parts)
+            self.assertEqual("".join(joined.split()), "".join("".join(parts).split()))
 
 
 if __name__ == "__main__":
