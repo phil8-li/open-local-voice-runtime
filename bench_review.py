@@ -137,7 +137,7 @@ def run(transcripts: Path | None = None) -> dict[str, object]:
 
     result: dict[str, object] = {
         "commit": _commit(), "python": platform.python_version(), "machine": f"{platform.system()} {platform.machine()}",
-        "corpus_sha256": hashlib.sha256(CORPUS.read_bytes()).hexdigest(), "glossary_sha256": hashlib.sha256(GLOSSARY.read_bytes()).hexdigest(),
+        "corpus_sha256": hashlib.sha256(CORPUS.read_bytes().replace(b"\r\n", b"\n")).hexdigest(), "glossary_sha256": hashlib.sha256(GLOSSARY.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
         "guardrail_check": check_guardrails(terms),
         "glossary": evaluate(corpus["glossary_cases"], lambda case: reviewer(ReviewRequest(str(case["text"]))),
                              lambda case: (str(case["expected_glossary_text"]), edits_of(case["expected_edits"]))),  # type: ignore[arg-type]

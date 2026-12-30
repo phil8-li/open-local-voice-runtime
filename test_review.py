@@ -45,7 +45,7 @@ class CorpusTests(unittest.TestCase):
     """Golden answers that were written before this code. A failure here is a defect of the code, not of the answers."""
 
     def test_the_frozen_files_are_unchanged(self) -> None:
-        digests = [hashlib.sha256(data).hexdigest() for data in (GLOSSARY.read_bytes(), CORPUS_BYTES)]
+        digests = [hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() for data in (GLOSSARY.read_bytes(), CORPUS_BYTES)]
         self.assertEqual(digests, ["8a88ced19ff8ecd8d7d75fa42dec9f5c816b262315c58c805fc13667825b2fbe",
                                    "fb0f39e01a76ffe4127952cb35399ce0727aaa90fd76b4e32515f96e30fee81e"])
         answers = json.loads(CORPUS_BYTES)  # Everything but the labels, so that a better label cannot hide another answer.

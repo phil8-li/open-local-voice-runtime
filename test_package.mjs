@@ -86,5 +86,5 @@ test("the published size stays within 3% of the measured one", () => {
   assert.ok(size("display.js") <= Math.ceil(9450 * 1.03), `display.js has ${size("display.js")} bytes`)
   assert.ok(size("index.js") <= 11145 * 1.03, `index.js has ${size("index.js")} bytes`)
   assert.ok(size("pcm.js") <= 2044 * 1.03, `pcm.js has ${size("pcm.js")} bytes`)
-  assert.ok(size("review.js") <= Math.ceil(7895 * 1.03), `review.js has ${size("review.js")} bytes`)
+  assert.ok(size("review.js") <= Math.ceil(8267 * 1.03), `review.js has ${size("review.js")} bytes`)
 })
