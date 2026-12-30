@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
+from dataclasses import replace
 from functools import partial
 import hashlib
 import importlib.util
@@ -170,6 +171,8 @@ def _continue_transcribe_command(args: argparse.Namespace) -> str:
         parts.append("--repair")
     if args.format != "text":
         parts.extend(["--format", args.format])
+    if args.review_terms is not None:
+        parts.extend(["--review-terms", args.review_terms])
     if args.on_engine_error != "stop":
         parts.extend(["--on-engine-error", args.on_engine_error])
     return " ".join(shlex.quote(p) for p in parts)
@@ -199,9 +202,33 @@ def _continue_stream_command(args: argparse.Namespace) -> str:
         parts.extend(["--recording-id", args.recording_id])
     if args.spool:
         parts.append("--spool")
+    if args.review_terms is not None:
+        parts.extend(["--review-terms", args.review_terms])
     if args.on_engine_error != "stop":
         parts.extend(["--on-engine-error", args.on_engine_error])
     return " ".join(shlex.quote(p) for p in parts)
+
+
+def _load_review(args: argparse.Namespace) -> Callable[[Commit], dict[str, object]] | None:
+    """What --review-terms shows for one commit, or None without it. The commit keeps the recognized text."""
+    if args.review_terms is None:
+        return None
+    from . import review
+
+    reviewer = review.glossary_reviewer(review.load_review_terms(args.review_terms))
+    keys = ("start", "end", "before", "after", "kind")
+
+    def show(commit: Commit) -> dict[str, object]:
+        state, _, outcome = review._judge(review.ReviewRequest(commit.text), reviewer, reviewer.pairs)
+        return {
+            "segmentIndex": commit.index,
+            "state": state,
+            "displayText": outcome.text,
+            "edits": [{key: getattr(edit, key) for key in keys} for edit in outcome.edits],
+            "rejected": len(outcome.rejected),
+        }
+
+    return show
 
 
 class _Interrupt:
@@ -366,6 +393,11 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO, inter
     from . import engines
 
     try:
+        review = _load_review(args)
+    except ValueError:
+        err.write("invalid-options: review terms\n")
+        return EXIT_BAD_INPUT
+    try:
         factory = engines.select_engine(
             args.engine,
             model=args.model,
@@ -419,6 +451,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO, inter
                     gaps=gaps,
                     text=full_text,
                     problem=None,
+                    review=review,
                 )
             if end_state != "completed":
                 err.write(
@@ -478,6 +511,7 @@ def _cmd_transcribe(args: argparse.Namespace, *, out: TextIO, err: TextIO, inter
             gaps=report.gaps,
             text=full_text,
             problem=report.problem,
+            review=review,
         )
 
     if report.state == "completed":
@@ -516,7 +550,13 @@ def _write_transcribe_output(
     gaps: int,
     text: str,
     problem: Problem | None,
+    review: Callable[[Commit], dict[str, object]] | None = None,
 ) -> None:
+    reviews = [] if review is None else [review(commit) for commit in commits if commit.kind == "speech"]
+    if reviews and fmt != "json":  # Copies for the reader. The journal has the recognized text.
+        shown = {item["segmentIndex"]: str(item["displayText"]) for item in reviews}
+        commits = [replace(commit, text=shown.get(commit.index, commit.text)) for commit in commits]
+        text = join_transcript(commit.text for commit in commits if commit.kind == "speech" and commit.text)
     if fmt == "text":
         _write_text(out, text + ("\n" if text else ""))
     elif fmt == "srt":
@@ -535,6 +575,8 @@ def _write_transcribe_output(
         }
         if problem is not None:
             payload["problem"] = to_wire(problem, recording_id)
+        if review is not None:
+            payload["review"] = reviews
         _write_text(out, json.dumps(payload, ensure_ascii=False) + "\n")
 
 
@@ -556,6 +598,11 @@ def _cmd_stream(
         return EXIT_BAD_INPUT
     if args.spool and args.journal is None:
         err.write("invalid-options: --spool stores its audio in the folder of --journal, so it needs that option\n")
+        return EXIT_BAD_INPUT
+    try:
+        review = _load_review(args)
+    except ValueError:
+        err.write("invalid-options: review terms\n")
         return EXIT_BAD_INPUT
 
     try:
@@ -589,6 +636,12 @@ def _cmd_stream(
             _write_text(out, json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
             out.flush()
 
+    def _lines(event: Event) -> list[dict[str, object]]:
+        lines = encoder.encode(event)
+        if review is not None and isinstance(event, Commit) and event.kind == "speech":
+            lines.append({"type": "review", "recordingId": recording_id, **review(event)})
+        return lines
+
     try:
         if args.journal is not None:
             store = Journal.open(args.journal, recording_id)
@@ -601,14 +654,14 @@ def _cmd_stream(
                 )
                 return EXIT_BAD_INPUT
             for stored_commit in store.commits():
-                _write_lines(encoder.encode(stored_commit))
+                _write_lines(_lines(stored_commit))
             if args.spool:
                 spool = Spool(args.journal, recording_id)
         stop_requested, started = threading.Event(), threading.Event()
 
         def _on_event(event: Event) -> None:
             with emit_lock:
-                _write_lines(encoder.encode(event))
+                _write_lines(_lines(event))
             if not isinstance(event, Problem):
                 return
             if args.on_engine_error == "gap" and event.recoverable and event.code in SKIPPABLE:
@@ -744,6 +797,12 @@ def _add_engine_flags(parser: argparse.ArgumentParser) -> None:
         choices=("stop", "gap"),
         default="stop",
         help="Stop when the engine fails on an utterance, or record it as a named gap and go on",
+    )
+    parser.add_argument(
+        "--review-terms",
+        metavar="FILE",
+        default=None,
+        help="Also show the text with the fixes of this JSON glossary; the recognized text stays",
     )
 
 

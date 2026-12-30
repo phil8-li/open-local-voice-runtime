@@ -1,0 +1,1742 @@
+{
+ "version": 1,
+ "frozen": "2026-12-30",
+ "status": "Frozen before any evaluation sentence was written. Do not edit: a change invalidates every review score.",
+ "matching": {
+  "order": "longest source first, then leftmost; matches never overlap",
+  "latin": "ASCII letters match in any case; a source that starts or ends with an ASCII letter needs no ASCII letter, digit or underscore next to it; when the match starts with a capital letter and the target with a small one, the first letter of the target becomes a capital; a match that equals its target is no edit",
+  "cjk": "substring",
+  "notAfter": "no edit when the text before the source ends with one of these",
+  "notBefore": "no edit when the text after the source starts with one of these"
+ },
+ "canonicalTerms": [
+  {
+   "term": "pull request",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "pull requests",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Postgres",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "PostgreSQL",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Kubernetes",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "TypeScript",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "JavaScript",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "GitHub",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "GitLab",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Docker",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Dockerfile",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Python",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Redis",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "GraphQL",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "React",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "CI/CD",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "API",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "APIs",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Markdown",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "JSON",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "YAML",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Node.js",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "npm",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "OAuth",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "SQL",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "SQLite",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "MongoDB",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "HTML",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "CSS",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "URL",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "HTTP",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "WebSocket",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "webhook",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "webhooks",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "nginx",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Terraform",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "Linux",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "VS Code",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "ESLint",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "regex",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "cron job",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "README file",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "changelog",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "merge conflict",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "code review",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "release notes",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "unit test",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "unit tests",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "staging environment",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "rollback plan",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "feature flag",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "latency",
+   "domain": "engineering",
+   "language": "en"
+  },
+  {
+   "term": "daily stand-up",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "action items",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "roadmap",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "backlog",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "deadline",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "meeting minutes",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "quarterly review",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "stakeholders",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "whiteboard",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "spreadsheet",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "time zone",
+   "domain": "office",
+   "language": "en"
+  },
+  {
+   "term": "会议纪要",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "纪要",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "再确认一下",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "再讨论一下",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "再检查一遍",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "待办事项",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "截止日期",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "周报",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "日程表",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "里程碑",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "复盘",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "附件",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "议程",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "会议室",
+   "domain": "office",
+   "language": "zh"
+  },
+  {
+   "term": "发布说明",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "配置文件",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "接口文档",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "单元测试",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "代码审查",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "合并请求",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "拉取请求",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "需求文档",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "版本号",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "数据库",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "服务器",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "部署",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "回滚",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "缓存",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "主分支",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "中间件",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "测试用例",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "依赖",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "权限",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "重构",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "迭代",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "前端",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "后端",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "日志",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "灰度发布",
+   "domain": "engineering",
+   "language": "zh"
+  },
+  {
+   "term": "API 文档",
+   "domain": "engineering",
+   "language": "mixed"
+  },
+  {
+   "term": "提交 PR",
+   "domain": "engineering",
+   "language": "mixed"
+  },
+  {
+   "term": "合并到 main 分支",
+   "domain": "engineering",
+   "language": "mixed"
+  },
+  {
+   "term": "Docker 镜像",
+   "domain": "engineering",
+   "language": "mixed"
+  },
+  {
+   "term": "Redis 缓存",
+   "domain": "engineering",
+   "language": "mixed"
+  },
+  {
+   "term": "CI/CD 流水线",
+   "domain": "engineering",
+   "language": "mixed"
+  }
+ ],
+ "pairs": [
+  {
+   "source": "pool request",
+   "target": "pull request",
+   "kind": "homophone"
+  },
+  {
+   "source": "poll request",
+   "target": "pull request",
+   "kind": "homophone"
+  },
+  {
+   "source": "pool requests",
+   "target": "pull requests",
+   "kind": "homophone"
+  },
+  {
+   "source": "poll requests",
+   "target": "pull requests",
+   "kind": "homophone"
+  },
+  {
+   "source": "post gress",
+   "target": "Postgres",
+   "kind": "term"
+  },
+  {
+   "source": "post gres",
+   "target": "Postgres",
+   "kind": "term"
+  },
+  {
+   "source": "postgress",
+   "target": "Postgres",
+   "kind": "term"
+  },
+  {
+   "source": "post grass",
+   "target": "Postgres",
+   "kind": "homophone"
+  },
+  {
+   "source": "postgres",
+   "target": "Postgres",
+   "kind": "casing"
+  },
+  {
+   "source": "postgres sequel",
+   "target": "PostgreSQL",
+   "kind": "term"
+  },
+  {
+   "source": "post gres q l",
+   "target": "PostgreSQL",
+   "kind": "term"
+  },
+  {
+   "source": "postgresql",
+   "target": "PostgreSQL",
+   "kind": "casing"
+  },
+  {
+   "source": "cooper netties",
+   "target": "Kubernetes",
+   "kind": "homophone"
+  },
+  {
+   "source": "cube ernetes",
+   "target": "Kubernetes",
+   "kind": "term"
+  },
+  {
+   "source": "kuber netes",
+   "target": "Kubernetes",
+   "kind": "term"
+  },
+  {
+   "source": "kubernetties",
+   "target": "Kubernetes",
+   "kind": "term"
+  },
+  {
+   "source": "kubernetes",
+   "target": "Kubernetes",
+   "kind": "casing"
+  },
+  {
+   "source": "type script",
+   "target": "TypeScript",
+   "kind": "spacing"
+  },
+  {
+   "source": "types script",
+   "target": "TypeScript",
+   "kind": "term"
+  },
+  {
+   "source": "typescript",
+   "target": "TypeScript",
+   "kind": "casing"
+  },
+  {
+   "source": "java script",
+   "target": "JavaScript",
+   "kind": "spacing"
+  },
+  {
+   "source": "javascript",
+   "target": "JavaScript",
+   "kind": "casing"
+  },
+  {
+   "source": "git hub",
+   "target": "GitHub",
+   "kind": "spacing"
+  },
+  {
+   "source": "get hub",
+   "target": "GitHub",
+   "kind": "homophone"
+  },
+  {
+   "source": "github",
+   "target": "GitHub",
+   "kind": "casing"
+  },
+  {
+   "source": "git lab",
+   "target": "GitLab",
+   "kind": "spacing"
+  },
+  {
+   "source": "gitlab",
+   "target": "GitLab",
+   "kind": "casing"
+  },
+  {
+   "source": "dock her",
+   "target": "Docker",
+   "kind": "homophone"
+  },
+  {
+   "source": "docker",
+   "target": "Docker",
+   "kind": "casing"
+  },
+  {
+   "source": "docker file",
+   "target": "Dockerfile",
+   "kind": "spacing"
+  },
+  {
+   "source": "dockerfile",
+   "target": "Dockerfile",
+   "kind": "casing"
+  },
+  {
+   "source": "pie thon",
+   "target": "Python",
+   "kind": "homophone"
+  },
+  {
+   "source": "pithon",
+   "target": "Python",
+   "kind": "homophone"
+  },
+  {
+   "source": "python script",
+   "target": "Python script",
+   "kind": "casing"
+  },
+  {
+   "source": "reddis",
+   "target": "Redis",
+   "kind": "term"
+  },
+  {
+   "source": "redis",
+   "target": "Redis",
+   "kind": "casing"
+  },
+  {
+   "source": "graph q l",
+   "target": "GraphQL",
+   "kind": "spacing"
+  },
+  {
+   "source": "graph ql",
+   "target": "GraphQL",
+   "kind": "spacing"
+  },
+  {
+   "source": "graph cue el",
+   "target": "GraphQL",
+   "kind": "homophone"
+  },
+  {
+   "source": "graphql",
+   "target": "GraphQL",
+   "kind": "casing"
+  },
+  {
+   "source": "react component",
+   "target": "React component",
+   "kind": "casing"
+  },
+  {
+   "source": "react components",
+   "target": "React components",
+   "kind": "casing"
+  },
+  {
+   "source": "react hook",
+   "target": "React hook",
+   "kind": "casing"
+  },
+  {
+   "source": "react hooks",
+   "target": "React hooks",
+   "kind": "casing"
+  },
+  {
+   "source": "c i c d",
+   "target": "CI/CD",
+   "kind": "spacing"
+  },
+  {
+   "source": "ci cd",
+   "target": "CI/CD",
+   "kind": "spacing"
+  },
+  {
+   "source": "cicd",
+   "target": "CI/CD",
+   "kind": "term"
+  },
+  {
+   "source": "see i see d",
+   "target": "CI/CD",
+   "kind": "homophone"
+  },
+  {
+   "source": "a p i",
+   "target": "API",
+   "kind": "spacing"
+  },
+  {
+   "source": "api",
+   "target": "API",
+   "kind": "casing"
+  },
+  {
+   "source": "a p i s",
+   "target": "APIs",
+   "kind": "spacing"
+  },
+  {
+   "source": "apis",
+   "target": "APIs",
+   "kind": "casing"
+  },
+  {
+   "source": "mark down file",
+   "target": "Markdown file",
+   "kind": "spacing"
+  },
+  {
+   "source": "mark down files",
+   "target": "Markdown files",
+   "kind": "spacing"
+  },
+  {
+   "source": "markdown",
+   "target": "Markdown",
+   "kind": "casing"
+  },
+  {
+   "source": "jason file",
+   "target": "JSON file",
+   "kind": "homophone"
+  },
+  {
+   "source": "jason payload",
+   "target": "JSON payload",
+   "kind": "homophone"
+  },
+  {
+   "source": "jason schema",
+   "target": "JSON schema",
+   "kind": "homophone"
+  },
+  {
+   "source": "jay son",
+   "target": "JSON",
+   "kind": "homophone"
+  },
+  {
+   "source": "json",
+   "target": "JSON",
+   "kind": "casing"
+  },
+  {
+   "source": "yamel",
+   "target": "YAML",
+   "kind": "term"
+  },
+  {
+   "source": "yammel",
+   "target": "YAML",
+   "kind": "term"
+  },
+  {
+   "source": "yaml",
+   "target": "YAML",
+   "kind": "casing"
+  },
+  {
+   "source": "node js",
+   "target": "Node.js",
+   "kind": "spacing"
+  },
+  {
+   "source": "note js",
+   "target": "Node.js",
+   "kind": "homophone"
+  },
+  {
+   "source": "n p m",
+   "target": "npm",
+   "kind": "spacing"
+  },
+  {
+   "source": "oh auth",
+   "target": "OAuth",
+   "kind": "homophone"
+  },
+  {
+   "source": "o auth",
+   "target": "OAuth",
+   "kind": "spacing"
+  },
+  {
+   "source": "oauth",
+   "target": "OAuth",
+   "kind": "casing"
+  },
+  {
+   "source": "s q l",
+   "target": "SQL",
+   "kind": "spacing"
+  },
+  {
+   "source": "sql",
+   "target": "SQL",
+   "kind": "casing"
+  },
+  {
+   "source": "sequel light",
+   "target": "SQLite",
+   "kind": "homophone"
+  },
+  {
+   "source": "sql lite",
+   "target": "SQLite",
+   "kind": "term"
+  },
+  {
+   "source": "sqlite",
+   "target": "SQLite",
+   "kind": "casing"
+  },
+  {
+   "source": "mongo db",
+   "target": "MongoDB",
+   "kind": "spacing"
+  },
+  {
+   "source": "mongo dee bee",
+   "target": "MongoDB",
+   "kind": "homophone"
+  },
+  {
+   "source": "mongodb",
+   "target": "MongoDB",
+   "kind": "casing"
+  },
+  {
+   "source": "h t m l",
+   "target": "HTML",
+   "kind": "spacing"
+  },
+  {
+   "source": "html",
+   "target": "HTML",
+   "kind": "casing"
+  },
+  {
+   "source": "c s s",
+   "target": "CSS",
+   "kind": "spacing"
+  },
+  {
+   "source": "css",
+   "target": "CSS",
+   "kind": "casing"
+  },
+  {
+   "source": "u r l",
+   "target": "URL",
+   "kind": "spacing"
+  },
+  {
+   "source": "url",
+   "target": "URL",
+   "kind": "casing"
+  },
+  {
+   "source": "h t t p",
+   "target": "HTTP",
+   "kind": "spacing"
+  },
+  {
+   "source": "http request",
+   "target": "HTTP request",
+   "kind": "casing"
+  },
+  {
+   "source": "web socket",
+   "target": "WebSocket",
+   "kind": "spacing"
+  },
+  {
+   "source": "websocket",
+   "target": "WebSocket",
+   "kind": "casing"
+  },
+  {
+   "source": "web hook",
+   "target": "webhook",
+   "kind": "spacing"
+  },
+  {
+   "source": "web hooks",
+   "target": "webhooks",
+   "kind": "spacing"
+  },
+  {
+   "source": "engine ex",
+   "target": "nginx",
+   "kind": "homophone"
+  },
+  {
+   "source": "terra form",
+   "target": "Terraform",
+   "kind": "spacing"
+  },
+  {
+   "source": "terraform",
+   "target": "Terraform",
+   "kind": "casing"
+  },
+  {
+   "source": "lin ux",
+   "target": "Linux",
+   "kind": "spacing"
+  },
+  {
+   "source": "linux",
+   "target": "Linux",
+   "kind": "casing"
+  },
+  {
+   "source": "v s code",
+   "target": "VS Code",
+   "kind": "spacing"
+  },
+  {
+   "source": "vs code",
+   "target": "VS Code",
+   "kind": "casing"
+  },
+  {
+   "source": "vscode",
+   "target": "VS Code",
+   "kind": "term"
+  },
+  {
+   "source": "e s lint",
+   "target": "ESLint",
+   "kind": "spacing"
+  },
+  {
+   "source": "eslint",
+   "target": "ESLint",
+   "kind": "casing"
+  },
+  {
+   "source": "reg ex",
+   "target": "regex",
+   "kind": "spacing"
+  },
+  {
+   "source": "rejex",
+   "target": "regex",
+   "kind": "homophone"
+  },
+  {
+   "source": "chron job",
+   "target": "cron job",
+   "kind": "homophone"
+  },
+  {
+   "source": "crown job",
+   "target": "cron job",
+   "kind": "homophone"
+  },
+  {
+   "source": "read me file",
+   "target": "README file",
+   "kind": "spacing"
+  },
+  {
+   "source": "readme file",
+   "target": "README file",
+   "kind": "casing"
+  },
+  {
+   "source": "change log",
+   "target": "changelog",
+   "kind": "spacing"
+  },
+  {
+   "source": "merge conflick",
+   "target": "merge conflict",
+   "kind": "homophone"
+  },
+  {
+   "source": "merged conflict",
+   "target": "merge conflict",
+   "kind": "term"
+  },
+  {
+   "source": "code revue",
+   "target": "code review",
+   "kind": "homophone"
+  },
+  {
+   "source": "coat review",
+   "target": "code review",
+   "kind": "homophone"
+  },
+  {
+   "source": "cold review",
+   "target": "code review",
+   "kind": "homophone"
+  },
+  {
+   "source": "release nodes",
+   "target": "release notes",
+   "kind": "homophone"
+  },
+  {
+   "source": "relief notes",
+   "target": "release notes",
+   "kind": "homophone"
+  },
+  {
+   "source": "unit tess",
+   "target": "unit test",
+   "kind": "homophone"
+  },
+  {
+   "source": "you knit test",
+   "target": "unit test",
+   "kind": "homophone"
+  },
+  {
+   "source": "unit tess's",
+   "target": "unit tests",
+   "kind": "homophone"
+  },
+  {
+   "source": "you knit tests",
+   "target": "unit tests",
+   "kind": "homophone"
+  },
+  {
+   "source": "staging in vironment",
+   "target": "staging environment",
+   "kind": "homophone"
+  },
+  {
+   "source": "roll back plan",
+   "target": "rollback plan",
+   "kind": "spacing"
+  },
+  {
+   "source": "role back plan",
+   "target": "rollback plan",
+   "kind": "homophone"
+  },
+  {
+   "source": "feature flack",
+   "target": "feature flag",
+   "kind": "homophone"
+  },
+  {
+   "source": "feature flagg",
+   "target": "feature flag",
+   "kind": "homophone"
+  },
+  {
+   "source": "late and see",
+   "target": "latency",
+   "kind": "homophone"
+  },
+  {
+   "source": "latent see",
+   "target": "latency",
+   "kind": "homophone"
+  },
+  {
+   "source": "daily stand up",
+   "target": "daily stand-up",
+   "kind": "spacing"
+  },
+  {
+   "source": "daily standup",
+   "target": "daily stand-up",
+   "kind": "spacing"
+  },
+  {
+   "source": "action eye tems",
+   "target": "action items",
+   "kind": "homophone"
+  },
+  {
+   "source": "action i tems",
+   "target": "action items",
+   "kind": "spacing"
+  },
+  {
+   "source": "road map",
+   "target": "roadmap",
+   "kind": "spacing"
+  },
+  {
+   "source": "rode map",
+   "target": "roadmap",
+   "kind": "homophone"
+  },
+  {
+   "source": "back log",
+   "target": "backlog",
+   "kind": "spacing"
+  },
+  {
+   "source": "dead line",
+   "target": "deadline",
+   "kind": "spacing"
+  },
+  {
+   "source": "meeting minute's",
+   "target": "meeting minutes",
+   "kind": "homophone"
+  },
+  {
+   "source": "meeting minuets",
+   "target": "meeting minutes",
+   "kind": "homophone"
+  },
+  {
+   "source": "quarter lee review",
+   "target": "quarterly review",
+   "kind": "homophone"
+  },
+  {
+   "source": "quarterly revue",
+   "target": "quarterly review",
+   "kind": "homophone"
+  },
+  {
+   "source": "steak holders",
+   "target": "stakeholders",
+   "kind": "homophone"
+  },
+  {
+   "source": "stake holders",
+   "target": "stakeholders",
+   "kind": "spacing"
+  },
+  {
+   "source": "white board",
+   "target": "whiteboard",
+   "kind": "spacing"
+  },
+  {
+   "source": "spread sheet",
+   "target": "spreadsheet",
+   "kind": "spacing"
+  },
+  {
+   "source": "spread cheat",
+   "target": "spreadsheet",
+   "kind": "homophone"
+  },
+  {
+   "source": "time zohn",
+   "target": "time zone",
+   "kind": "homophone"
+  },
+  {
+   "source": "thyme zone",
+   "target": "time zone",
+   "kind": "homophone"
+  },
+  {
+   "source": "会议记要",
+   "target": "会议纪要",
+   "kind": "homophone"
+  },
+  {
+   "source": "会议机要",
+   "target": "会议纪要",
+   "kind": "homophone"
+  },
+  {
+   "source": "会议纪药",
+   "target": "会议纪要",
+   "kind": "homophone"
+  },
+  {
+   "source": "记要",
+   "target": "纪要",
+   "kind": "homophone",
+   "notBefore": [
+    "点",
+    "求",
+    "领"
+   ]
+  },
+  {
+   "source": "在确认一下",
+   "target": "再确认一下",
+   "kind": "homophone",
+   "notAfter": [
+    "正",
+    "现",
+    "还"
+   ]
+  },
+  {
+   "source": "在讨论一下",
+   "target": "再讨论一下",
+   "kind": "homophone",
+   "notAfter": [
+    "正",
+    "现",
+    "还"
+   ]
+  },
+  {
+   "source": "在检查一遍",
+   "target": "再检查一遍",
+   "kind": "homophone",
+   "notAfter": [
+    "正",
+    "现",
+    "还"
+   ]
+  },
+  {
+   "source": "代办事项",
+   "target": "待办事项",
+   "kind": "homophone"
+  },
+  {
+   "source": "带办事项",
+   "target": "待办事项",
+   "kind": "homophone"
+  },
+  {
+   "source": "截至日期",
+   "target": "截止日期",
+   "kind": "homophone"
+  },
+  {
+   "source": "截止日起",
+   "target": "截止日期",
+   "kind": "homophone"
+  },
+  {
+   "source": "周抱",
+   "target": "周报",
+   "kind": "homophone"
+  },
+  {
+   "source": "洲报",
+   "target": "周报",
+   "kind": "homophone"
+  },
+  {
+   "source": "日成表",
+   "target": "日程表",
+   "kind": "homophone"
+  },
+  {
+   "source": "日程标",
+   "target": "日程表",
+   "kind": "homophone"
+  },
+  {
+   "source": "里程杯",
+   "target": "里程碑",
+   "kind": "homophone"
+  },
+  {
+   "source": "里程背",
+   "target": "里程碑",
+   "kind": "homophone"
+  },
+  {
+   "source": "覆盘",
+   "target": "复盘",
+   "kind": "homophone"
+  },
+  {
+   "source": "付盘",
+   "target": "复盘",
+   "kind": "homophone"
+  },
+  {
+   "source": "付件",
+   "target": "附件",
+   "kind": "homophone"
+  },
+  {
+   "source": "附见",
+   "target": "附件",
+   "kind": "homophone"
+  },
+  {
+   "source": "议成",
+   "target": "议程",
+   "kind": "homophone"
+  },
+  {
+   "source": "意程",
+   "target": "议程",
+   "kind": "homophone"
+  },
+  {
+   "source": "会意室",
+   "target": "会议室",
+   "kind": "homophone"
+  },
+  {
+   "source": "会议试",
+   "target": "会议室",
+   "kind": "homophone"
+  },
+  {
+   "source": "发布说名",
+   "target": "发布说明",
+   "kind": "homophone"
+  },
+  {
+   "source": "发部说明",
+   "target": "发布说明",
+   "kind": "homophone"
+  },
+  {
+   "source": "配制文件",
+   "target": "配置文件",
+   "kind": "homophone"
+  },
+  {
+   "source": "配置文建",
+   "target": "配置文件",
+   "kind": "homophone"
+  },
+  {
+   "source": "配置闻件",
+   "target": "配置文件",
+   "kind": "homophone"
+  },
+  {
+   "source": "借口文档",
+   "target": "接口文档",
+   "kind": "homophone"
+  },
+  {
+   "source": "接口文挡",
+   "target": "接口文档",
+   "kind": "homophone"
+  },
+  {
+   "source": "接口文当",
+   "target": "接口文档",
+   "kind": "homophone"
+  },
+  {
+   "source": "单圆测试",
+   "target": "单元测试",
+   "kind": "homophone"
+  },
+  {
+   "source": "单员测试",
+   "target": "单元测试",
+   "kind": "homophone"
+  },
+  {
+   "source": "担元测试",
+   "target": "单元测试",
+   "kind": "homophone"
+  },
+  {
+   "source": "代码审察",
+   "target": "代码审查",
+   "kind": "homophone"
+  },
+  {
+   "source": "代码省查",
+   "target": "代码审查",
+   "kind": "homophone"
+  },
+  {
+   "source": "代码声查",
+   "target": "代码审查",
+   "kind": "homophone"
+  },
+  {
+   "source": "合并请球",
+   "target": "合并请求",
+   "kind": "homophone"
+  },
+  {
+   "source": "合并清求",
+   "target": "合并请求",
+   "kind": "homophone"
+  },
+  {
+   "source": "拉去请求",
+   "target": "拉取请求",
+   "kind": "homophone"
+  },
+  {
+   "source": "拉取清求",
+   "target": "拉取请求",
+   "kind": "homophone"
+  },
+  {
+   "source": "须求文档",
+   "target": "需求文档",
+   "kind": "homophone"
+  },
+  {
+   "source": "需求文挡",
+   "target": "需求文档",
+   "kind": "homophone"
+  },
+  {
+   "source": "板本号",
+   "target": "版本号",
+   "kind": "homophone"
+  },
+  {
+   "source": "版本浩",
+   "target": "版本号",
+   "kind": "homophone"
+  },
+  {
+   "source": "数据酷",
+   "target": "数据库",
+   "kind": "homophone",
+   "notBefore": [
+    "炫"
+   ]
+  },
+  {
+   "source": "数剧库",
+   "target": "数据库",
+   "kind": "homophone"
+  },
+  {
+   "source": "服务气",
+   "target": "服务器",
+   "kind": "homophone",
+   "notBefore": [
+    "氛"
+   ]
+  },
+  {
+   "source": "伏务器",
+   "target": "服务器",
+   "kind": "homophone"
+  },
+  {
+   "source": "布署",
+   "target": "部署",
+   "kind": "homophone"
+  },
+  {
+   "source": "部暑",
+   "target": "部署",
+   "kind": "homophone"
+  },
+  {
+   "source": "回棍",
+   "target": "回滚",
+   "kind": "homophone"
+  },
+  {
+   "source": "会滚",
+   "target": "回滚",
+   "kind": "homophone",
+   "notBefore": [
+    "动",
+    "滚",
+    "来"
+   ]
+  },
+  {
+   "source": "缓村",
+   "target": "缓存",
+   "kind": "homophone"
+  },
+  {
+   "source": "环存",
+   "target": "缓存",
+   "kind": "homophone"
+  },
+  {
+   "source": "主分枝",
+   "target": "主分支",
+   "kind": "homophone"
+  },
+  {
+   "source": "主分之",
+   "target": "主分支",
+   "kind": "homophone"
+  },
+  {
+   "source": "中间建",
+   "target": "中间件",
+   "kind": "homophone"
+  },
+  {
+   "source": "测试用力",
+   "target": "测试用例",
+   "kind": "homophone"
+  },
+  {
+   "source": "测试用利",
+   "target": "测试用例",
+   "kind": "homophone"
+  },
+  {
+   "source": "依懒",
+   "target": "依赖",
+   "kind": "homophone"
+  },
+  {
+   "source": "权线",
+   "target": "权限",
+   "kind": "homophone"
+  },
+  {
+   "source": "权现",
+   "target": "权限",
+   "kind": "homophone"
+  },
+  {
+   "source": "重沟",
+   "target": "重构",
+   "kind": "homophone"
+  },
+  {
+   "source": "虫构",
+   "target": "重构",
+   "kind": "homophone"
+  },
+  {
+   "source": "跌代",
+   "target": "迭代",
+   "kind": "homophone"
+  },
+  {
+   "source": "叠代",
+   "target": "迭代",
+   "kind": "homophone"
+  },
+  {
+   "source": "钱端",
+   "target": "前端",
+   "kind": "homophone"
+  },
+  {
+   "source": "厚端",
+   "target": "后端",
+   "kind": "homophone"
+  },
+  {
+   "source": "候端",
+   "target": "后端",
+   "kind": "homophone"
+  },
+  {
+   "source": "日智",
+   "target": "日志",
+   "kind": "homophone"
+  },
+  {
+   "source": "灰度发部",
+   "target": "灰度发布",
+   "kind": "homophone"
+  },
+  {
+   "source": "回度发布",
+   "target": "灰度发布",
+   "kind": "homophone"
+  },
+  {
+   "source": "api 文挡",
+   "target": "API 文档",
+   "kind": "homophone"
+  },
+  {
+   "source": "a p i 文档",
+   "target": "API 文档",
+   "kind": "spacing"
+  },
+  {
+   "source": "提交 p r",
+   "target": "提交 PR",
+   "kind": "spacing"
+  },
+  {
+   "source": "提交 pr",
+   "target": "提交 PR",
+   "kind": "casing"
+  },
+  {
+   "source": "合并到 man 分支",
+   "target": "合并到 main 分支",
+   "kind": "homophone"
+  },
+  {
+   "source": "合并到 mane 分支",
+   "target": "合并到 main 分支",
+   "kind": "homophone"
+  },
+  {
+   "source": "docker 镜像",
+   "target": "Docker 镜像",
+   "kind": "casing"
+  },
+  {
+   "source": "docker 镜象",
+   "target": "Docker 镜像",
+   "kind": "homophone"
+  },
+  {
+   "source": "docker 净像",
+   "target": "Docker 镜像",
+   "kind": "homophone"
+  },
+  {
+   "source": "redis 环存",
+   "target": "Redis 缓存",
+   "kind": "homophone"
+  },
+  {
+   "source": "redis 缓村",
+   "target": "Redis 缓存",
+   "kind": "homophone"
+  },
+  {
+   "source": "c i c d 流水线",
+   "target": "CI/CD 流水线",
+   "kind": "spacing"
+  },
+  {
+   "source": "cicd 流水线",
+   "target": "CI/CD 流水线",
+   "kind": "term"
+  }
+ ]
+}
