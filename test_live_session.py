@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 
-from local_voice import InvalidAudioError
+from local_voice import DecodeSession, InvalidAudioError, replay_voice_stream_events
 from local_voice_runtime import (
     Commit, End, EngineError, EngineHost, EngineInfo, Journal, LiveOptions, LiveSession, Partial, Problem,
     Recognition, RecognitionRequest, Spool, StoredRecording, TimedWord, WireEncoder, commit_from_wire, join_transcript,
@@ -893,6 +893,161 @@ class EndTests(SessionCase):
             self.assertEqual(session.cancel().state, "cancelled")
         host.close()
         until(lambda: threading.active_count() == before)
+
+
+class DropTests(SessionCase):
+    """A preview that no final confirmed is never a result, whatever ends the recording."""
+
+    class Engine:
+        info = EngineInfo("previews")
+
+        def __init__(self, finals="heard"):
+            self.finals = finals
+
+        def run(self, request):
+            if request.final and self.finals is None:
+                raise RuntimeError
+            return Recognition(self.finals if request.final else "preview only")
+
+        def close(self):
+            pass
+
+    def preview(self, engine=None, **options):
+        store = MemoryStore()
+        session, events = self.session(engine or self.Engine, options=LiveOptions(), store=store, **options)
+        session.feed(tone(9000))
+        until(lambda: session.stats()["partials"])
+        return session, events, store
+
+    def assert_nothing_confirmed(self, report, events, store):
+        self.assertTrue(any(isinstance(e, Partial) and "preview only" in e.stable + e.pending for e in events))
+        self.assertEqual((report.text, report.commits, report.confirmed_sample), ("", 0, 0))
+        self.assertEqual([e for e in events if isinstance(e, Commit)], [])
+        self.assertEqual(store.records, [])
+        self.assertNotEqual(report.state, "completed")
+
+    def test_cancel_confirms_no_preview(self):
+        session, events, store = self.preview()
+        report = session.cancel()
+        self.assert_nothing_confirmed(report, events, store)
+        self.assertEqual((report.state, session.stats()["commits"]), ("cancelled", 0))
+
+    def test_an_exception_in_the_host_confirms_no_preview(self):
+        session, events, store = self.preview()
+        with self.assertRaises(ConnectionError):
+            with session:
+                raise ConnectionError
+        self.assert_nothing_confirmed(session.finish(), events, store)
+
+    def test_a_final_that_fails_does_not_fall_back_to_the_preview(self):
+        session, events, store = self.preview(partial(self.Engine, None))
+        report = session.finish()
+        self.assert_nothing_confirmed(report, events, store)
+        self.assertEqual((report.state, report.problem.code), ("recoverable", "engine-failed"))
+        session.resume(skip_utterance=True)
+        report = session.finish()
+        self.assertEqual((report.state, report.text, report.gaps), ("completed", "", 1))
+        self.assertEqual([(c.kind, c.reason, c.text) for c in store.records], [("gap", "engine-failed", "")])
+
+    def test_only_a_finish_confirms_and_it_uses_the_final(self):
+        session, events, store = self.preview()
+        report = session.finish()
+        self.assertEqual((report.state, report.text), ("completed", "heard"))
+        self.assertEqual([c.text for c in store.records if c.kind == "speech"], ["heard"])
+
+    def test_a_dropped_decode_session_has_no_text(self):
+        class Recognizer:
+            def start_utt(self): pass
+            def end_utt(self): pass
+            def process_raw(self, data, no_search, full_utt): pass
+            def hyp(self): return "preview only"
+
+        for how in ("cancel", "abort", "revoke", "with", "error"):
+            events = []
+            session = DecodeSession(Recognizer(), on_event=events.append)
+            session.feed(b"ab")
+            session.drain()
+            self.assertEqual([e["isFinal"] for e in events if e["type"] == "transcript"], [False])
+            if how == "with":
+                with session:
+                    session.cancel()
+            elif how == "error":
+                with self.assertRaises(ConnectionError), session:
+                    raise ConnectionError
+            else:
+                getattr(session, how)()
+            with self.subTest(how=how):
+                self.assertNotEqual(session.outcome.status, "completed")
+                self.assertEqual(session.outcome.text, "")
+                self.assertFalse(any(e.get("isFinal") or e["type"] == "end" for e in events))
+
+    def test_a_replay_without_an_end_confirms_nothing(self):
+        def transcript(revision, final):
+            return {"type": "transcript", "segmentId": "a", "revision": revision, "text": "preview only", "isFinal": final}
+
+        for ending in ([], [{"type": "error", "code": "unknown"}]):
+            result = replay_voice_stream_events([{"type": "ready"}, transcript(1, False), *ending])
+            self.assertEqual((result["confirmedText"], result["confirmedSegments"]), ("", []))
+        result = replay_voice_stream_events([{"type": "ready"}, transcript(1, False), {"type": "end"}])
+        self.assertEqual((result["confirmedText"], result["confirmedSegments"]), ("", []))
+
+
+class SentAudioTests(SessionCase):
+    class Host(EngineHost):
+        """Notes what the session asks for. A withdrawn request counts too: the engine can have started it."""
+
+        def __init__(self, *args, refuse=0, **options):
+            super().__init__(*args, **options)
+            self.asked, self.refuse = [], refuse
+
+        def submit(self, request, *, owner, done):
+            if request.final and self.refuse:
+                self.refuse -= 1
+                raise EngineError("engine-stalled", "queue-full")
+            self.asked.append(request)
+            return super().submit(request, owner=owner, done=done)
+
+        def samples(self, final):
+            return sum(len(request.pcm) // 2 for request in self.asked if request.final == final)
+
+    def test_stats_count_the_audio_of_partials_and_of_finals(self):
+        host = self.Host(Markers, warmup=False, refuse=3)
+        self.addCleanup(host.close)
+        session, _ = self.session(host, options=LiveOptions())
+        before = session.stats()
+        self.assertEqual((before["partial_samples"], before["final_samples"]), (0, 0))
+        for n in range(20):
+            session.feed(tone(1600, (0, n + 2)))
+            until(lambda: session.stats()["partials"] * 3 >= n - 6)
+        session.feed(silence(9000))
+        self.assertEqual(session.finish().state, "completed")
+        stats = session.stats()
+        self.assertGreater(stats["partial_samples"], 32_000)
+        self.assertGreaterEqual(stats["final_samples"], 32_000)
+        self.assertEqual((stats["partial_samples"], stats["final_samples"]), (host.samples(False), host.samples(True)))
+
+    def test_a_window_holds_the_audio_of_its_position_and_the_final_holds_everything(self):
+        host = self.Host(Markers, warmup=False)
+        self.addCleanup(host.close)
+        session, events = self.session(host, options=LiveOptions(max_buffered_s=25))
+        track = b""
+        for n in range(100):  # 10 s, with one word for each 100 ms.
+            track += tone(1600, (0, n + 2))
+            session.feed(track[-3200:], timeout=None)
+            until(lambda: session.stats()["partials"] * 3 >= n - 6)
+        report = session.finish()
+        words = [str(n + 2) for n in range(100)]
+        self.assertEqual((report.state, report.text.split()), ("completed", words))
+        windows = [r for r in host.asked if not r.final and r.start_sample]
+        self.assertGreater(len(windows), 10)
+        for request in host.asked:
+            at = 2 * request.start_sample
+            self.assertEqual(request.pcm, track[at : at + len(request.pcm)])
+        for event in events:  # Every word of the preview, once and in order.
+            if isinstance(event, Partial):
+                shown = (event.stable + event.pending).split()
+                self.assertEqual(shown, words[: len(shown)])
+        self.assertFalse(any(e.revised for e in events if isinstance(e, Commit)))
 
 
 class SharingTests(SessionCase):
