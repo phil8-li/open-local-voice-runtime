@@ -1203,17 +1203,17 @@ export function createTranscriptReceiver(options = {}) {
         }
         if (ev.type === "end") {
             const endState = "state" in ev ? ev.state : "completed";
-            if (endState === "completed" && status !== "recording")
-                return ignore("paused");
             bind();
             if ("endSample" in ev) {
                 input = Math.max(input, ev.endSample);
                 hasSamples = true;
+            }
+            if (endState === "completed" && status !== "recording")
+                return ignore("paused");
+            if ("endSample" in ev)
                 applyEnd(ev);
-            }
-            else {
+            else
                 finish();
-            }
             return ok();
         }
         const paused = status !== "recording", refuse = (reason) => ignore(paused ? "paused" : reason);

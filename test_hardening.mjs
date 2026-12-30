@@ -496,6 +496,84 @@ test("unified receiver: 10,000 random streams without input events never end as 
   assert.ok(refused > 1000 && completed > 1000 && incomplete > 1000, `${[refused, completed, incomplete]}`)
 })
 
+test("unified receiver: an end that arrives during a pause still says how long the recording is", () => {
+  const drop = { type: "error", reason: "network", retryHint: "replay", recoverable: true }
+  const end = { type: "end", state: "completed", endSample: 200, segments: 2 }
+  for (const pause of [(rx) => rx.disconnect(), (rx) => rx.push(drop)]) {
+    for (const resume of [() => {}, (rx) => rx.reconnect(), (rx) => rx.push({ type: "resume" })]) {
+      const receiver = createTranscriptReceiver()
+      receiver.push(ranged(0, 0, 100, "a"))
+      pause(receiver)
+      assert.deepEqual(receiver.push(end), { status: "ignored", reason: "paused" })
+      assert.equal(receiver.state().status, "paused")
+      resume(receiver)
+      const { status, finalText, unconfirmed, error } = receiver.finish()
+      assert.deepEqual([status, finalText, unconfirmed, error], ["incomplete", "a", [], { code: "missing-final" }])
+    }
+  }
+  // Nothing is missing, or the replay brings it: completed, with the end again and without it.
+  for (const again of [true, false]) {
+    for (const late of [[], [ranged(1, 100, 200, "b")]]) {
+      const receiver = createTranscriptReceiver()
+      receiver.push(ranged(0, 0, 100, "a"))
+      receiver.disconnect()
+      receiver.push({ ...end, endSample: 100 + late.length * 100, segments: 1 + late.length })
+      assert.deepEqual(receiver.reconnect().retryFrom, { segmentIndex: 1, sample: 100 })
+      for (const event of late) assert.equal(receiver.push(event).status, "accepted")
+      if (again) receiver.push({ ...end, endSample: 100 + late.length * 100, segments: 1 + late.length })
+      else receiver.finish()
+      assert.deepEqual([receiver.state().status, receiver.state().finalText], ["completed", late.length ? "a b" : "a"])
+    }
+  }
+  // It is an event of its recording as any other: its tag binds, a wrong tag is refused and counts nothing.
+  const tagged = createTranscriptReceiver({ recordingId: "rec-a" })
+  tagged.push(ranged(0, 0, 100, "a"))
+  tagged.disconnect()
+  assert.deepEqual(tagged.push({ ...end, recordingId: "rec-b" }), { status: "ignored", reason: "recording-mismatch" })
+  assert.deepEqual(tagged.push({ ...end, endSample: 100, segments: 1, recordingId: "rec-a" }), { status: "ignored", reason: "paused" })
+  tagged.reconnect()
+  assert.deepEqual(tagged.push(ranged(1, 100, 200, "b")), { status: "ignored", reason: "recording-mismatch" })
+  assert.equal(tagged.finish().status, "completed")
+})
+
+test("unified receiver: 10,000 random streams whose end can come during a pause complete only with every sample", () => {
+  const pick = lehmer(20261234)
+  let early = 0, completed = 0, incomplete = 0
+  for (let run = 0; run < 10000; run++) {
+    const count = 1 + pick(8), size = 100
+    const receiver = createTranscriptReceiver({ maxSegments: 32 })
+    const got = new Set()
+    let known = 0 // Samples that the receiver has heard of.
+    const push = (event) => {
+      const result = receiver.push(event)
+      known = Math.max(known, event.endSample)
+      if (result.status === "accepted") for (const { key } of result.commits) got.add(key)
+      return result
+    }
+    const segment = (i) => ranged(i, i * size, (i + 1) * size, `w${i}`)
+    const end = { type: "end", state: "completed", endSample: count * size, segments: count }
+    const lost = pick(3) ? pick(count + 1) : count // From here on the segments are on their way when the connection drops.
+    for (let i = 0; i < lost; i++) push(segment(i))
+    if (pick(2)) receiver.disconnect("drop")
+    else receiver.push({ type: "error", reason: "network", retryHint: "replay", recoverable: true })
+    for (let i = lost; i < count; i++) if (pick(2)) push(segment(i))
+    if (pick(4)) {
+      assert.deepEqual(push(end), { status: "ignored", reason: "paused" })
+      early++
+    }
+    if (pick(3)) {
+      receiver.reconnect()
+      if (pick(2)) for (let i = pick(lost + 1); i < count; i++) if (pick(8)) push(segment(i))
+    }
+    const { status, finalText } = receiver.finish()
+    assert.equal(finalText, [...got].sort((a, b) => a - b).map((i) => `w${i}`).join(" "), `run ${run}`)
+    assert.equal(status, got.size * size === known ? "completed" : "incomplete", `run ${run}`)
+    if (status === "completed") completed++
+    else incomplete++
+  }
+  assert.ok(early > 5000 && completed > 1000 && incomplete > 1000, `${[early, completed, incomplete]}`)
+})
+
 test("unified receiver: missing recordingId works seamlessly and binds on first tag", () => {
   // Completely untagged ID stream
   const untaggedId = createTranscriptReceiver()

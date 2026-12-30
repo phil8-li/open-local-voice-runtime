@@ -84,7 +84,8 @@ test("random edits get the same decision in both languages", () => {
   const pieces = ["not", "no", "never", "don't", "dont", "won’t", "two", "twenty-five", "Monday", "3", "15%", "$20", "v2.1", "1,000", "二十", "第三", "点",
     "月", "分之", "不", "没有", "明天", "road", "map", "Tea", "I", "a", "会议", "记要", "ありがとう", "ｎｏ", "５", ",", ".", "。", "，", "：", "?", "\r\n", "-", "/", " ", " ", " ", " ",
     "🚀", "👩‍👧", "🇺🇸", "👋🏽", "𠮷", "é", "e\u0301", "ß", "İ", "Σ", "ж", "한국", "①", "n", "t", "'", "km", "percent", "\u200b", "\u00a0", "£", "½", "\ufe0f",
-    "今年", "初", "前", "后", "中", "午", "底", "上", "每", "几", "个", "磅", "元", "之前", "last", "few", "weeks", "end", "of", "before", "ʼ", "dare", "MMXX", "ＡＢ"]
+    "今年", "初", "前", "后", "中", "午", "底", "上", "每", "几", "个", "磅", "元", "之前", "last", "few", "weeks", "end", "of", "before", "ʼ", "dare", "MMXX", "ＡＢ",
+    "point", "dot", "this", "and", "past", "to", "half", "million", "April", "14", "- ", "−", "三点", "五块", "百分之", "盎司", "other", "day", "$ "]
   const kinds = ["term", "homophone", "punctuation", "spacing", "casing"]
   const cases = Array.from({ length: 8000 }, () => {
     const chars = [...Array.from({ length: next(28) }, () => pieces[next(pieces.length)]).join("")]
@@ -338,7 +339,7 @@ test("a very long text stays fast", () => {
   const edits = Array.from({ length: 256 }, (_, i) => ({ start: 28 * i + 15, end: 28 * i + 23, before: "road map", after: "roadmap", kind: "spacing" }))
   const started = performance.now()
   assert.equal(validateReview(text, edits).edits.length, 256)
-  for (const unit of ["a", "1,", "one-", "n", "一", "$", "上", "每上", "next ", "end of the ", "三个", "年"]) {
+  for (const unit of ["a", "1,", "one-", "n", "一", "$", "上", "每上", "next ", "- ", "3 and the ", "point ", "end of the ", "三个", "年"]) {
     const long = unit.repeat(20000)
     validateReview(long, [{ start: 5, end: 6, before: long[5], after: "x", kind: "term" }])
   }

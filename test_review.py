@@ -188,7 +188,7 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(len(outcome.edits), 256)
         self.assertLess(time.perf_counter() - started, 2)
         for text in ("a" * 40_000, "1," * 20_000, "one-" * 10_000, "n" * 40_000, "一" * 40_000, "$" * 40_000, "上" * 40_000, "每上" * 20_000,
-                     "next " * 10_000, "end of the " * 5_000, "三个" * 20_000, "年" * 40_000):
+                     "next " * 10_000, "- " * 20_000, "3 and the " * 4_000, "point " * 8_000, "end of the " * 5_000, "三个" * 20_000, "年" * 40_000):
             started = time.perf_counter()
             validate_review(text, [edit(5, 6, text[5], "x", "term")])
             self.assertLess(time.perf_counter() - started, 2)

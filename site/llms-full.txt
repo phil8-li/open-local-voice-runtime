@@ -30,7 +30,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 | Metric | Verified value |
 | --- | --- |
-| Automated tests | 724 total (560 Python `unittest` + 164 Node 24 TypeScript) |
+| Automated tests | 726 total (560 Python `unittest` + 166 Node 24 TypeScript) |
 | Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
 | Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
 | Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
@@ -188,7 +188,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (724 tests)
+## Run full repository verification (726 tests)
 
 ```sh
 npm ci
@@ -199,7 +199,7 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 164 passing Node 24 tests, 0 failures.
+- `npm test`: 166 passing Node 24 tests, 0 failures.
 - `python3 -m unittest -v`: 560 Python tests, 0 failures. Tests of an engine that is not installed are skipped.
 - `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 

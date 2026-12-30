@@ -85,7 +85,7 @@ type Utterance = {
   error: Failure | null
   undone: boolean
   deadline: number
-  timer: ReturnType<typeof setTimeout> | undefined
+  timer?: ReturnType<typeof setTimeout>
   abort: AbortController
 }
 type Pairs = ReadonlySet<string>
@@ -94,8 +94,15 @@ type Pairs = ReadonlySet<string>
  * apostrophe do not count, as in "dont" and "Don't".
  */
 type Token = [number, number, string]
-/** Negations first, then numbers, dates and codes. `near` adds each word after a number. Without `moved` no place is counted. */
-type Guard = (text: string, moved: boolean, near: boolean) => Token[][]
+/** Start, end, the pattern, and the text that counts when it is not the one between them. */
+type Span = [number, number, RegExp, string?]
+/**
+ * What the change breaks. Compared are the numbers, then codes as ABC-XYZ, volume II or MMXX, then with `near` each word after a number,
+ * then the negations. Numbers, dates and their words side by side are one: 百分之三点五, 百分之 3.5, "April 14", "3 and a half". So a comma
+ * inside, or one that goes, makes another number. A space joins only two of another kind: "3 5 7" is a list, 三点 五个人 a pause.
+ * Without `moved` no place is counted.
+ */
+type Loss = (before: string, after: string, moved: boolean, near: boolean) => ReviewRejection | null
 /**
  * How often one to eight units come again at once: "very very very" repeats twice. A spelled word, as "h t t p", repeats nothing,
  * so each of its letters gets a sign of its own. "I I think" does repeat.
@@ -110,18 +117,18 @@ type Rule = { source: string; target: string; kind: ReviewKind; notAfter: string
 
 const one = (source: string) => new RegExp(source, "u")
 const all = (source: string) => new RegExp(source, "gu")
-const chars: Chars = (list) => list.replace(/(\w+) ?/g, "\\u{$1}")
+const chars: Chars = (list) => list.replace(/ ?(\w+)/g, "\\u{$1}")
 const HAN = chars("3005-3007 3021-3029 3041-3096 309d-309f 30a1-30fa 30fc-30ff 3105-312f 3400-9fff f900-faff 20000-3ffff")
 const LETTERS = "0-9A-Za-z" + chars("aa b2 b3 b5 b9 ba bc-be c0-d6 d8-f6 f8-1fff 20d0-218f 2460-24ff 2c00-2dff a640-d7ff fe20-fe2f ff10-ff19 ff21-ff3a ff41-ff5a ff66-ffdc 10000-1cfff 1d400-1efff")
 const DIGIT = "\\p{Nd}" + chars("11de0-11de9 b2 b3 b9 bc-be 2070-2089 2150-218b 2460-24ff 2776-2793 3220-32cb 3358-33fe")
 const ZH_NUMBER = "零〇一二两兩三四五六七八九十百千万萬亿億半廿卅俩仨壹贰貳叁參肆伍陆陸柒捌玖拾佰仟\\u3021-\\u3029"
 const EDGE = "0-9a-z_\\u00c0-\\u024f\\u0300-\\u036f"
 const MONEY = "$€£¢¥₩₹₽\\uffe0\\uffe1\\uffe5%‰°№"
-const UNIT_WORD = "(?:(?:kilo|centi|milli)?(?:(?:me|li)t(?:er|re)|gram)s?|feet|foot|inch(?:es)?|(?:mile|yard|ounce|ton|gallon|pint|degree|second|minute|hour|day|night|week|month|quarter|year|decade)s?|centur(?:y|ies))"
-const UNITS = `(?:percent|[ap]m|mph|lbs?|oz|[ckmgt]?(?:[mgbsw]|wh|hz?)|${UNIT_WORD})`
-const CARDINAL = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:twen|thir|four?|fif|six|seven|eigh|nine)t(?:een|y|ie(?:s|th))|(?:hundred|thousand|million|billion|trillion)s?|dozens?)"
-const NUMBER_WORD = `(?:${CARDINAL}(?:th)?|first|second|third|(?:fif|eigh|nin|twelf)th|minus|half|once|twice|double|triple|quarters?(?= of )|(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?|(?:yester|to)day|tomorrow|tonight|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:r?uary|ch|il|ust|(?:em|o)ber)?|morning|(?:after)?noon|evening|(?:mid)?night|midday|weekend|(?:dai|hour|week|month|year)ly|ago|later|before|after|(?:dollar|cent|euro|pound|rupee|ruble|peso|franc)s?|yen|yuan|(?:us|hk|tw|nt|sg|au|ca)d|eur|gbp|jpy|cny|rmb|krw|inr|chf)`
-const FAR_UNIT = `(?: [a-z]+){1,2} ${UNIT_WORD}`
+const UNIT_WORD = "((kilo|centi|milli)?((me|li)t(er|re)|gram)s?|feet|foot|inch(es)?|(mile|yard|ounce|ton|gallon|pint|degree|second|minute|hour|day|night|week|month|quarter|year|decade)s?|centur(y|ies))"
+const UNITS = `([${MONEY}]|percent|[ap]m|mph|lbs?|oz|[ckmgt]?([mgbsw]|wh|hz?)|${UNIT_WORD})`
+const COUNT = "(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(twen|thir|four?|fif|six|seven|eigh|nine)t(een|y|ie(s|th))|(hundred|thousand|million|billion|trillion)s?|dozens?)"
+const NUMBER = `(${COUNT}(th)?|first|second|third|(fif|eigh|nin|twelf)th|minus|negative|half|once|twice|double|triple|quarters?(?= (of|to|past) )|(?<!th[ia][st] )(point|dot)(?= ([${DIGIT}]|oh|${COUNT}))|(mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?|sun)(day)?|(yester|to)day|tomorrow|tonight|(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(r?uary|ch|il|ust|(em|o)ber)?|morning|(after)?noon|evening|(mid)?night|midday|weekend|(dai|hour|week|month|year)ly|ago|later|before|after|(dollar|cent|euro|pound|rupee|ruble|peso|franc)s?|yen|yuan|(us|hk|tw|nt|sg|au|ca)d|eur|gbp|jpy|cny|rmb|krw|inr|chf)`
+const FAR_UNIT = `( [a-z]+){1,2} ${UNIT_WORD}`
 
 const UNIT = all(`[${HAN}]|[${LETTERS}]+`)
 const HAS_HAN = one(`[${HAN}]`)
@@ -141,21 +148,18 @@ const FREE: Free = {
   homophone: null,
   casing: /(?!)/g,
   spacing: all(`[\\s\\-/._·]+`),
-  punctuation: all(`[\\s\\-/._·'"\`,;:!?()\\[\\]{}~${chars("2010-201f 2022 2026 3001 3002 3008-3011 3014-301c ff01 ff02 ff07-ff09 ff0c-ff0f ff1a ff1b ff1f ff3b ff3d ff5b ff5d-ff65")}]+`),
+  punctuation: all(`[\\s\\-/._·'"\`,;:!?()\\[\\]{}~‐-‟•…、。〈-】〔-〜！＂＇-），-／：；？［］｛｝-･]+`),
 }
-const RUN = all(`(?:[${DIGIT}${MONEY}a-z_+\\-\\u2212\\u2013#~±×=<>≤≥≈^@&*/\\\\√]|[.'’](?=[${DIGIT}a-z])|(?<=[${DIGIT}])[,:](?=[${DIGIT}]))+(?:(?: ?${UNITS}|${FAR_UNIT})(?![${EDGE}]))?`)
+const RUN = all(`([${MONEY}+\\-−–#~±×=<>≤≥≈] +(?=[${DIGIT}]))?([${DIGIT}a-z_${MONEY}+\\-−–#~±×=<>≤≥≈^@&*/\\\\√]|[.'’](?=[${DIGIT}a-z])|(?<=[${DIGIT}])[,:](?=[${DIGIT}]))+(( ?${UNITS}|${FAR_UNIT})(?![${EDGE}]))?`)
 const AMOUNT = one(`[${DIGIT}${MONEY}]`)
-const DATE = `(?:${NUMBER_WORD}|${UNIT_WORD})(?![${EDGE}])`
-const WORDS = all(`(?<![${EDGE}])(?:(?:last|next|this|past|previous|coming|every|each|per|an?|early|late|start|end)[ \\-]+(?:(?:of|at|in|the|last|next|this) +){0,3}(?:(?=[${DIGIT}])|(?:(?:few|several|couple(?: of)?|business|working) +)?${DATE})|(?:${CARDINAL}|half|once|twice)${FAR_UNIT}(?![${EDGE}])|${NUMBER_WORD}(?:[ \\-]+(?:and +)?(?:${NUMBER_WORD}|${UNITS}))*(?![${EDGE}]))`)
-const ZH_WEEK = "(?:[周週]|星期|[礼禮]拜)"
+const WORDS = all(`(?<![${EDGE}])((last|next|this|past|previous|coming|every|each|per|an?|early|late|start|end)[ \\-]+((of|at|in|the|last|next|this) +){0,3}((?=[${DIGIT}])|((few|several|couple( of)?|business|working|other) +)?(${NUMBER}|${UNIT_WORD})(?![${EDGE}]))|(${COUNT}|half|once|twice)${FAR_UNIT}(?![${EDGE}])|${NUMBER}([ \\-]+(and +)?(${NUMBER}|${UNITS}))*(?![${EDGE}]))`)
+const ZH_WEEK = "([周週]|星期|[礼禮]拜)"
 const ZH_SIDE = "[前后後](?![天日年晚端])"
 const ZH_AFTER = `[${DIGIT}${ZH_NUMBER}几幾]`
-const ZH_AMOUNT = all(`[${ZH_NUMBER}]+|(?:(?<=${ZH_AFTER})(?:分之|${ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加]{0,4}[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜钟鐘亩畝仑侖磅夜][钟鐘头頭]?)|大?[今明昨后後前当當去次每早晚上下中正清凌深午傍白][天日年晚早晨夜午旬]|[早晚]上|${ZH_WEEK}[日天末]|[上下本这這那每]{1,3}[个個半]?(?:[月季年]度?|${ZH_WEEK}[日天]?)|[年月季]度?)(?:${ZH_SIDE}|[内內初底末]|(?<!天)中(?![午旬]))?|(?<=${ZH_AFTER})(?:[个個]| ?(?:[ckm][gm]|${UNIT_WORD})(?![${EDGE}]))|[第负負前后後上下](?= ?${ZH_AFTER})|[过過]去|[之以][前后後内內外上下]|[^ ]?[币幣镑鎊]|[港台臺日韩韓美欧歐加澳]元|[卢盧][比布]|法郎`)
-const NEAR = all(`(?:(?<=[${DIGIT}${ZH_NUMBER}])(?<!(?<![${DIGIT}${ZH_NUMBER}])一)[ ,，、.\\-]{0,2}(?![${ZH_NUMBER}年月日号號时時点點分秒天周週元块塊])|(?<![${EDGE}])${CARDINAL}(?:[ \\-]+(?:and +)?${CARDINAL})*[ ,.\\-]+)([${HAN}]{1,3}|[${LETTERS}]+)`)
-const CODE = /(?<![A-Za-z])(?:[A-Z]{2,}(?:-[A-Z]{2,})+|(?:MM)?[IVX]{2,})(?![A-Za-z])/g
-const NEGATION = all(`[不没沒未别別無无非莫勿否毋甭]|(?<![${EDGE}])(?:(?:no(?:t|r|ne|pe|body|thing|where)?|never|neither|cannot|without)(?![${EDGE}])|((?:[a-z]*n['’‘\`´ʼ′]|(?:do(?:es)?|did|is|are|was|were|ca|wo|(?:c|w|sh)ould|ha[ds]|have|must|need|ai|sha|might|dare|ought)n ?)t(?![${EDGE}])))`)
+const ZH_AMOUNT = all(`[${ZH_NUMBER}]+|((?<=${ZH_AFTER} ?)(分之|盎司|品脱|${ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加多来]{0,4}[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜钟鐘亩畝仑侖磅夜][钟鐘头頭]?)|大?[今明昨后後前当當去次每早晚上下中正清凌深午傍白][天日年晚早晨夜午旬]|[早晚]上|${ZH_WEEK}[日天末]|[上下本这這那每]{1,3}[个個半]?([月季年]度?|${ZH_WEEK}[日天]?)|[年月季]度?)(${ZH_SIDE}|[内內初底末]|(?<!天)中(?![午旬]))?|(?<=${ZH_AFTER} ?)([多来]?[个個]| ?([ckm][gm]|${UNIT_WORD})(?![${EDGE}]))|[第负負前后後上下](?= ?${ZH_AFTER})|[过過]去|[之以][前后後内內外上下]|[^ ]?[币幣镑鎊]|[港台臺日韩韓美欧歐加澳]元|[卢盧][比布]|法郎`)
+const NEAR = all(`((?<=[${DIGIT}${ZH_NUMBER}])(?<!(?<![${DIGIT}${ZH_NUMBER}])一)[ ,，、.\\-]{0,2}(?![${ZH_NUMBER}年月日号號时時点點分秒天周週元块塊])|(?<![${EDGE}])${COUNT}([ \\-]+(and +)?${COUNT})*[ ,.\\-]+)(?<w>[${HAN}]{1,3}|[${LETTERS}]+)`)
+const NEGATION = all(`[不没沒未别別無无非莫勿否毋甭]|(?<![${EDGE}])((no(t|r|ne|pe|body|thing|where)?|never|neither|cannot|without)(?![${EDGE}])|(?<w>([a-z]*n['’‘\`´ʼ′]|(do(es)?|did|is|are|was|were|ca|wo|(c|w|sh)ould|ha[ds]|have|must|need|ai|sha|might|dare|ought)n ?)t(?![${EDGE}])))`)
 const LOOKALIKE = /[a-z][\u0370-\u03bb\u03bd-\u058f]|[\u0370-\u03bb\u03bd-\u058f][a-z]|[\u{1d400}-\u{1d7cb}]/gu
-const APOSTROPHE = /(?<=[a-z])['’ʼ′](?=[a-z])/g
 const STOP = all(`(?<![${EDGE}])\\.|\\.(?![${EDGE}])|[!?;。｡…\\u203c\\u2047-\\u2049\\n\\r\\u0085\\u2028\\u2029]`)
 
 const lower = (text: string) => text.replace(/[A-Z]+/g, (run) => run.toLowerCase())
@@ -165,25 +169,25 @@ const codePoints = (text: string) => [...text].length
 
 const repeats: Repeats = (text) => (units(text).join(" ") + " ").toLowerCase()
   .replace(/(?<![^ ])(?:[a-z] )+/g, (run, at) => /^(a |i )\1*$/.test(run) ? run : run.replace(/\w/g, (_, i) => `\0${at + i}`))
-  .match(/(?<![^ ])((?:[^ ]+ ){1,8}?)(?=\1)/g)?.length ?? 0
+  .match(/(?<![^ ])(([^ ]+ ){1,8}?)(?=\1)/g)?.length ?? 0
 
-const guarded: Guard = (text, moved, near) => {
-  const folded = fold(text), count = (part: string) => moved ? units(part).length : 0
-  const tokens = (pattern: RegExp, source = folded) => [...source.matchAll(pattern)].map(({ 0: all, 1: word, index }): Token => {
-    const end = index + all.length, start = end - (word ?? all).length
-    return [count(text.slice(0, start)), count(text.slice(end)), word?.replace(/['’‘`´ʼ′ ]/g, "") ?? text.slice(start, end)]
-  })
-  return [tokens(NEGATION), tokens(RUN).filter(([, , run]) => AMOUNT.test(fold(run))), tokens(WORDS), tokens(ZH_AMOUNT), tokens(CODE, text), near ? tokens(NEAR) : []]
-}
-
-function loss(before: string, after: string, moved: boolean, near: boolean): ReviewRejection | null {
-  const lists = guarded(after, moved, near)
-  const [negations, ...numbers] = guarded(before, moved, near).map((tokens, i) => {
-    const others = lists[i]!
-    return tokens.length !== others.length || tokens.some(([left, right, word], k) =>
-      word !== others[k]![2] || (left !== others[k]![0] && right !== others[k]![1]))
-  })
-  return numbers.includes(true) ? "number" : negations ? "negation" : null
+const loss: Loss = (before, after, moved, near) => {
+  const [old, now] = [before, after].map((text) => {
+    const folded = fold(text), joined: Span[] = [], count = (part: string) => moved ? units(part).length : 0
+    const spans = (pattern: RegExp, source = folded) => [...source.matchAll(pattern)].map(({ 0: all, groups, index }): Span =>
+      [index + all.length - (groups?.w ?? all).length, index + all.length, pattern, groups?.w?.replace(/['’‘`´ʼ′ ]/g, "")])
+    for (const span of [...spans(RUN), ...spans(WORDS), ...spans(ZH_AMOUNT)].sort(([a], [b]) => a - b)) {
+      const [start, end, kind] = span, last = joined.at(-1), gap = folded.slice(last?.[1], start)
+      if (kind === RUN && !AMOUNT.test(folded.slice(start, end))) continue
+      if (!last || !/^(( +(and|to|past|of|an?|the))+ +)?$/.test(gap) && (kind === last[2] || /[^ ]/.test(gap))) joined.push(span)
+      else if (end > last[1]) [, last[1], last[2]] = span
+    }
+    return [joined, spans(/(?<![A-Za-z])([A-Z]{2,}(-[A-Z]{2,})+|(MM)?[IVX]{2,})(?![A-Za-z])/g, text), near ? spans(NEAR) : [], spans(NEGATION)]
+      .map((list) => list.map(([start, end, , word]): Token => [count(text.slice(0, start)), count(text.slice(end)), word ?? text.slice(start, end)]))
+  }) as [Token[][], Token[][]]
+  const broken = old.findIndex((tokens, i) => tokens.length !== now[i]!.length || tokens.some(([left, right, word], k) =>
+    word !== now[i]![k]![2] || left !== now[i]![k]![0] && right !== now[i]![k]![1]))
+  return broken < 0 ? null : broken < 3 ? "number" : "negation"
 }
 
 /** 1: Chinese or Japanese. 2: another script. 3: both. */
@@ -195,7 +199,7 @@ const isListed = ({ before, after }: ReviewEdit, pairs: Pairs) => pairs.has(pair
 const excess: Excess = (text, edits, pairs) => {
   let changed = 0, added = 0, removed = 0
   for (const edit of edits) {
-    const before = units(edit.before).length, after = units(edit.after).length
+    const [before, after] = [edit.before, edit.after].map((part) => units(part).length) as [number, number]
     changed += Math.max(before, after, 1)
     if (FREE[edit.kind] || isListed(edit, pairs)) continue
     added += Math.max(0, after - before)
@@ -209,18 +213,16 @@ const hasMore = (pattern: RegExp, text: string, other: string) => marks(text, pa
 function refuse(text: string, edit: ReviewEdit, pairs: Pairs): ReviewRejection | null {
   const { start, end, before, after, kind } = edit
   const listed = isListed(edit, pairs), free = FREE[kind]
-  if (HIDDEN.test(after)) return "control-character"
-  if (script(before) * script(after) === 2 && !listed) return "translation"
-  const [old, now] = [before, after].map((value) => text.slice(0, start).slice(-200) + value + text.slice(end, end + 200)) as
+  const [old, now] = [before, after].map((value) => text.slice(0, start).slice(-200) + value + text.slice(end).slice(0, 200)) as
     [string, string]
-  const reason = loss(old, now, true, !listed)
-  if (reason) return reason
-  if (hasMore(LOOKALIKE, now, old)) return "control-character"
-  if (repeats(after) < repeats(before)) return "repetition"
   const plain = (value: string) => free ? value.replace(free, "").toLowerCase() : units(value).length > 0
-  if (plain(before) !== plain(after) || !plain(before) && !free || (kind === "punctuation" && hasMore(APOSTROPHE, old, now))) return "kind"
-  if (kind !== "punctuation" && String(marks(old, STOP)) !== String(marks(now, STOP))) return "sentence"
-  return excess("", [edit], pairs) && excess(text, [edit], pairs)
+  return HIDDEN.test(after) ? "control-character"
+    : script(before) * script(after) === 2 && !listed ? "translation"
+    : loss(old, now, true, !listed) ?? (hasMore(LOOKALIKE, now, old) ? "control-character"
+    : repeats(after) < repeats(before) ? "repetition"
+    : plain(before) !== plain(after) || !plain(before) && !free || kind === "punctuation" && hasMore(/(?<=[a-z])['’ʼ′](?=[a-z])/g, old, now) ? "kind"
+    : kind !== "punctuation" && String(marks(old, STOP)) !== String(marks(now, STOP)) ? "sentence"
+    : excess("", [edit], pairs) && excess(text, [edit], pairs))
 }
 
 function splits(text: string, at: number): boolean {
@@ -229,19 +231,18 @@ function splits(text: string, at: number): boolean {
 }
 
 /** Own data properties only, so that no code of the answer runs. */
-type Field = (raw: object, key: string) => unknown
-const field: Field = (raw, key) => Object.getOwnPropertyDescriptor(raw, key)?.value
+type Field = (raw: unknown, key: string | number) => unknown
+const field: Field = (raw, key) => Object.getOwnPropertyDescriptor(raw ?? 0, key)?.value
 
 function place(text: string, raw: unknown): ReviewEdit | ReviewRejection {
-  if (!raw || typeof raw !== "object") return "malformed"
   const [start, end, before, after, kind] = ["start", "end", "before", "after", "kind"].map((key) => field(raw, key)) as
     [number, number, string, string, ReviewKind]
-  if (![start, end].every(Number.isSafeInteger) || start > end || !isKind(kind) ||
-      [before, after].some((value) => typeof value !== "string" || value.length > 512 || codePoints(value) > 256)) return "malformed"
-  if (start < 0 || end > text.length) return "out-of-bounds"
-  if (splits(text, start) || splits(text, end) || splits(after, 0)) return "split-character"
-  if (text.slice(start, end) !== before) return "before-mismatch"
-  return before === after ? "no-change" : { start, end, before, after, kind }
+  return ![start, end].every(Number.isInteger) || start > end || !isKind(kind) ||
+      [before, after].some((value) => typeof value !== "string" || value.length > 512 || codePoints(value) > 256) ? "malformed"
+    : start < 0 || end > text.length ? "out-of-bounds"
+    : splits(text, start) || splits(text, end) || splits(after, 0) ? "split-character"
+    : text.slice(start, end) !== before ? "before-mismatch"
+    : before === after ? "no-change" : { start, end, before, after, kind }
 }
 
 const isKind = (kind: unknown): kind is ReviewKind => typeof kind === "string" && Object.hasOwn(FREE, kind)
@@ -249,29 +250,25 @@ const isKind = (kind: unknown): kind is ReviewKind => typeof kind === "string" &
 function judge(text: string, proposals: unknown, pairs: Pairs): ReviewOutcome {
   let items: (ReviewEdit | ReviewRejection)[] | null | undefined
   try {
-    items = Array.isArray(proposals) && proposals.length <= 256 ? Array.from({ length: proposals.length }, (_, i) => place(text, field(proposals, String(i)))) : null
+    items = Array.isArray(proposals) && proposals.length <= 256 ? Array.from(Array(proposals.length), (_, i) => place(text, field(proposals, i))) : null
   } catch {}
   if (!items) return { text, edits: [], rejected: [["malformed", -1]] }
-  let reasons = items.map((a, i) => typeof a === "string" ? a : items.some((b, k) => k !== i && typeof b !== "string" &&
-    ((a.start === b.start && a.end === b.end) || (a.start < b.end && b.start < a.end))) ? "overlap" : refuse(text, a, pairs))
-  let edits = items.filter((item, i): item is ReviewEdit => !reasons[i]).sort((a, b) => a.start - b.start || a.end - b.end)
-  let shown = edits.reduceRight((shown, { start, end, after }) => shown.slice(0, start) + after + shown.slice(end), text)
-  const reason = !edits.length ? null : loss(text, shown, false, false) ?? (repeats(shown) < repeats(text) ? "repetition"
+  const reasons = items.map((a, i) => typeof a === "string" ? a : items.some((b, k) => k !== i && typeof b !== "string" &&
+    (a.start === b.start && a.end === b.end || a.start < b.end && b.start < a.end)) ? "overlap" : refuse(text, a, pairs))
+  const edits = items.filter((item, i): item is ReviewEdit => !reasons[i]).sort((a, b) => a.start - b.start || a.end - b.end)
+  const shown = edits.reduceRight((shown, { start, end, after }) => shown.slice(0, start) + after + shown.slice(end), text)
+  const reason = loss(text, shown, false, false) ?? (repeats(shown) < repeats(text) ? "repetition"
     : hasMore(LOOKALIKE, shown, text) ? "control-character" : excess(text, edits, pairs))
-  if (reason) {
-    reasons = reasons.map((known) => known ?? reason)
-    edits = []
-    shown = text
-  }
-  return { text: shown, edits, rejected: reasons.map((known, i) => [known, i] as [ReviewRejection, number]).filter(([known]) => known) }
+  return { text: reason ? text : shown, edits: reason ? [] : edits,
+    rejected: reasons.map((known, i) => [known ?? reason, i] as [ReviewRejection, number]).filter(([known]) => known) }
 }
 
 function readTerms(terms: readonly ReviewTerm[]): Rule[] {
   return Array.from(terms, (raw: unknown, index) => {
     const { source, target, kind = "term", notAfter = [], notBefore = [] } = (raw ?? {}) as ReviewTerm
-    if (typeof source !== "string" || typeof target !== "string" || !isKind(kind) ||
-        ![notAfter, notBefore].every(Array.isArray) || ![...notAfter, ...notBefore].every((item) => item && typeof item === "string")) {
-      throw new TypeError(`Term ${index} is malformed`)
+    if (!isKind(kind) || ![notAfter, notBefore].every(Array.isArray) ||
+        [source, target, ...notAfter, ...notBefore].some((item, i) => typeof item !== "string" || i > 1 && !item)) {
+      throw new TypeError(`Term ${index} can never be used: malformed`)
     }
     return { source, target, kind, notAfter: notAfter.map(lower), notBefore: notBefore.map(lower) }
   })
@@ -294,27 +291,25 @@ const glossaries = new WeakMap<Reviewer, readonly Rule[]>()
  */
 export function glossaryReviewer(terms: readonly ReviewTerm[]): (request: ReviewRequest) => ReviewEdit[]
 export function glossaryReviewer(terms: readonly ReviewTerm[]): (request: ReviewRequest) => ReviewEdit[] {
-  const known = readTerms(terms)
-  const rules = new Map<string, Rule>()
+  const known = readTerms(terms), rules = new Map<string, Rule>()
   known.forEach((term, index) => {
-    const { source, target, kind } = term
-    const folded = lower(source)
+    const { source, target, kind } = term, folded = lower(source)
     const edit = place(source, { start: 0, end: source.length, before: source, after: target, kind })
-    const [negations, runs] = guarded(`${source}\n${target}`, false, false) as [Token[], Token[]]
+    const both = `${source}\n${target}`
     const reason = !folded ? "empty" : rules.has(folded) ? "duplicate" : typeof edit === "string" ? edit
-      : runs.length ? "number" : negations.length ? "negation" : refuse(source, edit, pairsOf([term]))
+      : marks(both, AMOUNT)[0] ? "number" : marks(both, NEGATION)[0] ? "negation" : refuse(source, edit, pairsOf([term]))
     if (reason) throw new TypeError(`Term ${index} can never be used: ${reason}`)
     rules.set(folded, term)
   })
   const sorted = [...rules].sort(([a], [b]) => codePoints(b) - codePoints(a))
   const reviewer = ({ text }: ReviewRequest) => {
     const folded = lower(text), taken = new Uint8Array(text.length), edits: ReviewEdit[] = []
-    const isInWord = (at: number) => /^\w\w$/.test(text.slice(at - 1, at + 1))
+    const isIn = (at: number) => /^\w\w$/.test(text.slice(at - 1, at + 1))
     for (const [source, { target, kind, notAfter, notBefore }] of sorted) {
       for (let at = -1; (at = folded.indexOf(source, at + 1)) >= 0;) {
         const end = at + source.length
-        if (taken.subarray(at, end).includes(1) || isInWord(at) || isInWord(end) ||
-            notAfter.some((guard) => folded.endsWith(guard, at)) || notBefore.some((guard) => folded.startsWith(guard, end))) continue
+        if (taken.subarray(at, end).includes(1) || isIn(at) || isIn(end) ||
+            notAfter.some((item) => folded.endsWith(item, at)) || notBefore.some((item) => folded.startsWith(item, end))) continue
         taken.fill(1, at, end)
         const before = text.slice(at, end)
         const after = kind !== "casing" && /^[A-Z]/.test(before) && /^[a-z][^A-Z]*$/.test(target) ? target[0]!.toUpperCase() + target.slice(1) : target
@@ -346,45 +341,38 @@ export function toUtf16Edits(text: string, edits: readonly ReviewEdit[]): Review
 
 export function createReviewController(reviewer: Reviewer, options: ReviewControllerOptions = {}): ReviewController {
   const { timeoutMs = 3000, maxPending = 16, onChange } = options
-  for (const [name, value] of Object.entries({ timeoutMs, maxPending })) {
-    if (!Number.isInteger(value) || value < 1 || value >= 2 ** 31) throw new RangeError(`${name} must be a positive integer`)
+  if ([timeoutMs, maxPending].some((value) => !Number.isInteger(value) || value < 1 || value >= 2 ** 31)) {
+    throw new RangeError("Expected positive integers")
   }
   const known = options.terms ? readTerms(options.terms) : glossaries.get(reviewer) ?? []
   const pairs = pairsOf(known)
   const terms = Object.freeze([...new Set(known.map(({ target }) => target))])
-  const utterances = new Map<string, Utterance>()
-  const open = new Set<Utterance>()
-  const outbox: ReviewSnapshot[] = []
-  const waiters = new Set<() => void>()
+  const utterances = new Map<string, Utterance>(), open = new Set<Utterance>(), waiters = new Set<() => void>(), told: ReviewSnapshot[] = []
   const counts: ReviewStats = { committed: 0, reviewed: 0, unchanged: 0, skipped: 0, timeouts: 0, failed: 0, malformed: 0, rejected: 0, busy: 0,
     late: 0, appliedEdits: 0, rejectedEdits: 0, callbackErrors: 0, pending: 0 }
-  let speaking = false, closed = false
+  let telling = false, closed = false
 
   const view = ({ id, state, request: { text }, outcome, error, undone }: Utterance): ReviewSnapshot => ({
     utteranceId: id, state, rawText: text, displayText: undone ? text : outcome.text, edits: outcome.edits.map((edit) => ({ ...edit })),
     error: error && `review-${error}`, canUndo: outcome.edits.length > 0 && !undone, canRedo: undone })
-  const create = (id: string, state: ReviewState, request: ReviewRequest): Utterance => ({ id, state, request, error: null, undone: false,
-    outcome: { text: request.text, edits: [], rejected: [] }, deadline: performance.now() + timeoutMs, timer: undefined, abort: new AbortController() })
+  const create = (id: string, state: ReviewState, request: ReviewRequest): Utterance => ({ id, state, request, undone: false, error: null,
+    outcome: { text: request.text, edits: [], rejected: [] }, deadline: performance.now() + timeoutMs, abort: new AbortController() })
   const snapshot = (id: string) => view(utterances.get(id) ?? create(id, "listening", { text: "" }))
 
   function tell(utterance: Utterance): void {
     if (!onChange) return
-    outbox.push(view(utterance))
-    if (speaking) return
-    speaking = true
-    for (let next; (next = outbox.shift());) {
-      try { onChange(next) } catch { counts.callbackErrors++ }
-    }
-    speaking = false
+    told.push(view(utterance))
+    if (telling) return
+    telling = true
+    while (told.length) try { onChange(told.shift()!) } catch { counts.callbackErrors++ }
+    telling = false
   }
 
   function settle(utterance: Utterance, error: Failure | null, outcome?: ReviewOutcome): void {
-    const state = error || !outcome ? "skipped" : outcome.edits.length ? "reviewed" : "unchanged"
     clearTimeout(utterance.timer)
     open.delete(utterance)
-    utterance.state = state
     utterance.error = error
-    counts[state]++
+    counts[utterance.state = error || !outcome ? "skipped" : outcome.edits.length ? "reviewed" : "unchanged"]++
     if (error) counts[error === "timeout" ? "timeouts" : error]++
     if (outcome) {
       utterance.outcome = outcome
@@ -404,8 +392,7 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
     if (!isNow("reviewing")) return
     let outcome: ReviewOutcome | undefined
     try {
-      const answer = await reviewer(request, utterance.abort.signal)
-      outcome = judge(request.text, answer, pairs)
+      outcome = judge(request.text, await reviewer(request, utterance.abort.signal), pairs)
     } catch {}
     if (!isNow("reviewing")) counts.late++
     else if (performance.now() > utterance.deadline) {
@@ -416,15 +403,15 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
   }
 
   function begin(id: string, request: ReviewRequest): ReviewSnapshot {
-    if (typeof id !== "string" || !id || typeof request.text !== "string") throw new TypeError("Expected an utterance ID and a text")
-    if (closed) throw new Error("This controller is closed")
+    if (typeof id !== "string" || !id || typeof request.text !== "string") throw new TypeError("Expected a text")
+    if (closed) throw new Error("The controller is closed")
     const old = utterances.get(id)
     clearTimeout(old?.timer)
     open.delete(old!)
     old?.abort.abort()
     const utterance = create(id, "committed", Object.freeze(request))
     utterances.set(id, utterance)
-    if (utterances.size > 4096) utterances.delete([...utterances.values()].find((known) => known !== utterance && !open.has(known))?.id ?? "")
+    if (utterances.size > 4096) utterances.delete([...utterances.values()].find((item) => item !== utterance && !open.has(item))?.id!)
     counts.committed++
     if (open.size >= maxPending) {
       settle(utterance, "busy")
@@ -456,7 +443,7 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
       if (![before, after].every((value) => value == null || typeof value === "string")) throw new TypeError("Expected a text")
       const old = utterances.get(id)
       if (!old) return begin(id, { text, before, after, terms })
-      if (old.request.text !== text) throw new TypeError("Use supersede() for another text")
+      if (old.request.text !== text) throw new TypeError("Expected the same text")
       return view(old)
     },
     supersede(id, text) {
@@ -473,8 +460,8 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
         resolve(!open.size)
       }
       const timer = timeoutMs === undefined ? timeoutMs : setTimeout(done, timeoutMs)
-      if (open.size) waiters.add(done)
-      else done()
+      waiters.add(done)
+      if (!open.size) done()
     }),
     stats: () => ({ ...counts, pending: open.size }),
     close() {

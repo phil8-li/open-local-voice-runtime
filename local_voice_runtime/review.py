@@ -172,14 +172,16 @@ _UNIT_WORD = (
     r"(?:(?:kilo|centi|milli)?(?:(?:me|li)t(?:er|re)|gram)s?|feet|foot|inch(?:es)?|"
     r"(?:mile|yard|ounce|ton|gallon|pint|degree|second|minute|hour|day|night|week|month|quarter|year|decade)s?|centur(?:y|ies))"
 )
-_UNITS = rf"(?:percent|[ap]m|mph|lbs?|oz|[ckmgt]?(?:[mgbsw]|wh|hz?)|{_UNIT_WORD})"
+_UNITS = rf"(?:[{_MONEY}]|percent|[ap]m|mph|lbs?|oz|[ckmgt]?(?:[mgbsw]|wh|hz?)|{_UNIT_WORD})"
 _CARDINAL = (
     r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"(?:twen|thir|four?|fif|six|seven|eigh|nine)t(?:een|y|ie(?:s|th))|(?:hundred|thousand|million|billion|trillion)s?|dozens?)"
 )
 # The other numbers, the names of days, months and parts of a day, and money.
 _NUMBER_WORD = (
-    rf"(?:{_CARDINAL}(?:th)?|first|second|third|(?:fif|eigh|nin|twelf)th|minus|half|once|twice|double|triple|quarters?(?= of )|"
+    rf"(?:{_CARDINAL}(?:th)?|first|second|third|(?:fif|eigh|nin|twelf)th|minus|negative|half|once|twice|double|triple|"
+    r"quarters?(?= (?:of|to|past) )|"
+    rf"(?<!th[ia][st] )(?:point|dot)(?= (?:[{_DIGIT}]|oh|{_CARDINAL}))|"
     r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?|(?:yester|to)day|tomorrow|tonight|"
     r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:r?uary|ch|il|ust|(?:em|o)ber)?|"
     r"morning|(?:after)?noon|evening|(?:mid)?night|midday|weekend|(?:dai|hour|week|month|year)ly|ago|later|before|after|"
@@ -187,10 +189,11 @@ _NUMBER_WORD = (
 )
 # "end of the week" and "early next month" too. The other side of each pair, as "beginning", then needs no place in the list.
 _BEFORE_DATE = r"(?:last|next|this|past|previous|coming|every|each|per|an?|early|late|start|end)[ \-]+(?:(?:of|at|in|the|last|next|this) +){0,3}"
-_SOME = r"(?:(?:few|several|couple(?: of)?|business|working) +)?"
+_SOME = r"(?:(?:few|several|couple(?: of)?|business|working|other) +)?"
 _FAR_UNIT = rf"(?: [a-z]+){{1,2}} {_UNIT_WORD}"
-# Each run with a digit or a sign for money, with what belongs to it: v2.1, PR-104, 1,500, 2026-04-14, $19.99, 5 km, 5 square feet.
+# Each run with a digit or a sign for money, with what belongs to it: v2.1, PR-104, 1,500, 2026-04-14, $19.99, - 5, 5 km, 5 square feet.
 _RUN = re.compile(
+    rf"(?:[{_MONEY}+\-\u2212\u2013#~±×=<>≤≥≈] +(?=[{_DIGIT}]))?"
     rf"(?:[{_DIGIT}{_MONEY}a-z_+\-\u2212\u2013#~±×=<>≤≥≈^@&*/\\√]|[.'’](?=[{_DIGIT}a-z])|(?<=[{_DIGIT}])[,:](?=[{_DIGIT}]))+"
     rf"(?:(?: ?{_UNITS}|{_FAR_UNIT})(?![{_EDGE}]))?"
 )
@@ -203,14 +206,15 @@ _WORDS = re.compile(
 # what stands behind it: 今年 + 初, 三天 + 前. It does not take the start of another one: 今天 + 中午, 去年 + 前年, 本月 + 前端.
 _ZH_WEEK = "(?:[周週]|星期|[礼禮]拜)"
 _ZH_SIDE = "[前后後](?![天日年晚端])"
-_ZH_AFTER = f"[{_DIGIT}{_ZH_NUMBER}几幾]"
+_ZH_DIGIT = f"[{_DIGIT}{_ZH_NUMBER}几幾]"
+_ZH_AFTER = f"(?:(?<={_ZH_DIGIT})|(?<={_ZH_DIGIT} ))"
 _ZH_AMOUNT = re.compile(
-    rf"[{_ZH_NUMBER}]+|(?:(?<={_ZH_AFTER})(?:分之|{_ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加]{{0,4}}"
+    rf"[{_ZH_NUMBER}]+|(?:{_ZH_AFTER}(?:分之|盎司|品脱|{_ZH_SIDE}|[个個公英海毫厘平立方千小星礼禮工作加多来]{{0,4}}"
     r"[年月日号號时時点點分秒天周週元块塊角毛円岁歲度倍折米里克斤吨噸升方尺寸期拜钟鐘亩畝仑侖磅夜][钟鐘头頭]?)|"
     rf"大?[今明昨后後前当當去次每早晚上下中正清凌深午傍白][天日年晚早晨夜午旬]|[早晚]上|{_ZH_WEEK}[日天末]|"
     rf"[上下本这這那每]{{1,3}}[个個半]?(?:[月季年]度?|{_ZH_WEEK}[日天]?)|[年月季]度?)"
     rf"(?:{_ZH_SIDE}|[内內初底末]|(?<!天)中(?![午旬]))?|"
-    rf"(?<={_ZH_AFTER})(?:[个個]| ?(?:[ckm][gm]|{_UNIT_WORD})(?![{_EDGE}]))|[第负負前后後上下](?= ?{_ZH_AFTER})|"
+    rf"{_ZH_AFTER}(?:[多来]?[个個]| ?(?:[ckm][gm]|{_UNIT_WORD})(?![{_EDGE}]))|[第负負前后後上下](?= ?{_ZH_DIGIT})|"
     r"[过過]去|[之以][前后後内內外上下]|[^ ]?[币幣镑鎊]|[港台臺日韩韓美欧歐加澳]元|[卢盧][比布]|法郎"
 )
 # The word after a number is a unit for all that these rules know, whatever its case and the comma before it. A single 一 is not
@@ -219,6 +223,8 @@ _NEAR = re.compile(
     rf"(?:(?<=[{_DIGIT}{_ZH_NUMBER}])(?<!(?<![{_DIGIT}{_ZH_NUMBER}])一)[ ,，、.\-]{{0,2}}(?![{_ZH_NUMBER}年月日号號时時点點分秒天周週元块塊])|"
     rf"(?<![{_EDGE}]){_CARDINAL}(?:[ \-]+(?:and +)?{_CARDINAL})*[ ,.\-]+)([{_HAN}]{{1,3}}|[{_LETTERS}]+)"
 )
+# What can stand between two numbers of one amount or time: 3 and a half, half past five, the 14th of April.
+_LINK = re.compile("(?: +(?:and|to|past|of|an?|the))+ +")
 # Read in the text itself: ABC-XYZ, volume II, MMXX. Other Roman numerals look like common short names, for example CD and MIDI.
 _CODE = re.compile("(?<![A-Za-z])(?:[A-Z]{2,}(?:-[A-Z]{2,})+|(?:MM)?[IVX]{2,})(?![A-Za-z])")
 _NEGATION = re.compile(
@@ -269,11 +275,25 @@ def _protected(text: str, near: bool = False) -> tuple[list[list[_Token]], list[
         return [(*match.span(), text[match.start():match.end()]) for match in pattern.finditer(folded)]
 
     runs = [token for token in tokens(_RUN) if _AMOUNT.search(folded, token[0], token[1])]
+    # A number, a date and their words side by side are one: 百分之三点五, 百分之 3.5, "April 14", "3 million", "3 and a half". So a comma
+    # inside, or one that goes, makes another number. A space joins only two of another kind: "3 5 7" is a list, 三点 五个人 a pause.
+    joined: list[_Token] = []
+    first = last = kind = -1
+    parts = [(*token[:2], this) for this, found in enumerate((runs, tokens(_WORDS), tokens(_ZH_AMOUNT))) for token in found]
+    for start, end, this in sorted(parts, key=lambda part: part[0]):
+        gap = folded[last:start]
+        if joined and (not gap or not gap.strip(" ") and this != kind or _LINK.fullmatch(gap)):
+            del joined[-1]
+        else:
+            first = start
+        if end > last:
+            last, kind = end, this
+        joined.append((first, last, text[first:last]))
     # "dont", "don t" and "don't" are one word, but "can't" is another.
     negations = [(*m.span(), re.sub("[^a-z]", "", m[1]) if m[1] else text[m.start():m.end()]) for m in _NEGATION.finditer(folded)]
     codes = [(*match.span(), match[0]) for match in _CODE.finditer(text)]
     words = [(*m.span(1), m[1].replace("ʼ", "")) for m in _NEAR.finditer(folded)] if near else []  # An apostrophe that counts as a letter.
-    return [runs, tokens(_WORDS), tokens(_ZH_AMOUNT), codes, words], negations
+    return [runs, joined, codes, words], negations
 
 
 def _places(text: str) -> Callable[[int, int], tuple[int, int]]:

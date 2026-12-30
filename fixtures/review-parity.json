@@ -6484,6 +6484,3551 @@
    ],
    "rejected": [],
    "display": "we moved Kubernetes and Postgres and PyTorch and nginx to the new rack while the others read the notes"
+  },
+  {
+   "id": "cut-percent-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现增长了百分之三点五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 24,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现增长了百分之三点五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-term",
+   "text": "大家今天早上认真地聊了聊然后发现增长了百分之三点五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 25,
+     "before": "增长了百分之三点五",
+     "after": "增长了百分之三点，五",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现增长了百分之三点五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现增长了百分之三点，五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 24,
+     "end": 25,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现增长了百分之三点，五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现增长了百分之三点，五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 26,
+     "before": "增长了百分之三点，五",
+     "after": "增长了百分之三点五",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现增长了百分之三点，五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-stop-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现百分之三点五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 21,
+     "before": "",
+     "after": "。",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之三点五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-stop-term",
+   "text": "大家今天早上认真地聊了聊然后发现百分之三点五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 22,
+     "before": "百分之三点五",
+     "after": "百分之三点。五",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之三点五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-stop-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现百分之三点。五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 22,
+     "before": "。",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之三点。五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-stop-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现百分之三点。五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "百分之三点。五",
+     "after": "百分之三点五",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之三点。五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-amount-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现费用是三点五元这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 21,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现费用是三点五元这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-amount-term",
+   "text": "大家今天早上认真地聊了聊然后发现费用是三点五元这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "费用是三点五元",
+     "after": "费用是三点，五元",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现费用是三点五元这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-amount-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现费用是三点，五元这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 22,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现费用是三点，五元这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-amount-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现费用是三点，五元这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 24,
+     "before": "费用是三点，五元",
+     "after": "费用是三点五元",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现费用是三点，五元这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现下午三点，五个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 20,
+     "end": 21,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午三点，五个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-term",
+   "text": "大家今天早上认真地聊了聊然后发现下午三点，五个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 24,
+     "before": "下午三点，五个人",
+     "after": "下午三点五个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午三点，五个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现下午三点五个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 20,
+     "end": 20,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午三点五个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现下午三点五个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "下午三点五个人",
+     "after": "下午三点，五个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午三点五个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-digits-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现下午3点，5个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 20,
+     "end": 21,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午3点，5个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-digits-term",
+   "text": "大家今天早上认真地聊了聊然后发现下午3点，5个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 24,
+     "before": "下午3点，5个人",
+     "after": "下午3点5个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午3点，5个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-digits-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现下午3点5个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 20,
+     "end": 20,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午3点5个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-digits-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现下午3点5个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "下午3点5个人",
+     "after": "下午3点，5个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午3点5个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-spaces-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现下午 3 点，5 个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 22,
+     "end": 23,
+     "before": "，",
+     "after": " ",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午 3 点，5 个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-spaces-term",
+   "text": "大家今天早上认真地聊了聊然后发现下午 3 点，5 个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 27,
+     "before": "下午 3 点，5 个人",
+     "after": "下午 3 点 5 个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午 3 点，5 个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-spaces-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现下午 3 点 5 个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 22,
+     "end": 23,
+     "before": " ",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午 3 点 5 个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-spaces-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现下午 3 点 5 个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 27,
+     "before": "下午 3 点 5 个人",
+     "after": "下午 3 点，5 个人",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午 3 点 5 个人这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-yuan-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现五块五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五块五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-yuan-term",
+   "text": "大家今天早上认真地聊了聊然后发现五块五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "五块五",
+     "after": "五块，五",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五块五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-yuan-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现五块，五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五块，五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-yuan-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现五块，五这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "五块，五",
+     "after": "五块五",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五块，五这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现四月十四号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月十四号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-term",
+   "text": "大家今天早上认真地聊了聊然后发现四月十四号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 21,
+     "before": "四月十四号",
+     "after": "四月，十四号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月十四号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现四月，十四号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月，十四号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现四月，十四号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 22,
+     "before": "四月，十四号",
+     "after": "四月十四号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月，十四号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-digits-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现4月14号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4月14号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-digits-term",
+   "text": "大家今天早上认真地聊了聊然后发现4月14号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 21,
+     "before": "4月14号",
+     "after": "4月，14号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4月14号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-digits-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现4月，14号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4月，14号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-digits-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现4月，14号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 22,
+     "before": "4月，14号",
+     "after": "4月14号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4月，14号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-spaces-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现四月 14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": " ",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月 14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-spaces-term",
+   "text": "大家今天早上认真地聊了聊然后发现四月 14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "四月 14 号",
+     "after": "四月，14 号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月 14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-spaces-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现四月，14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": " ",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月，14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-spaces-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现四月，14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "四月，14 号",
+     "after": "四月 14 号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月，14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-all-spaces-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现4 月 14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 20,
+     "before": " ",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4 月 14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-all-spaces-term",
+   "text": "大家今天早上认真地聊了聊然后发现4 月 14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 24,
+     "before": "4 月 14 号",
+     "after": "4 月，14 号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4 月 14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-all-spaces-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现4 月，14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 20,
+     "before": "，",
+     "after": " ",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4 月，14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-date-all-spaces-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现4 月，14 号这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 24,
+     "before": "4 月，14 号",
+     "after": "4 月 14 号",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4 月，14 号这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-fraction-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现十分之三这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 19,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十分之三这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-fraction-term",
+   "text": "大家今天早上认真地聊了聊然后发现十分之三这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "十分之三",
+     "after": "十分之，三",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十分之三这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-fraction-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现十分之，三这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 20,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十分之，三这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-fraction-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现十分之，三这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 21,
+     "before": "十分之，三",
+     "after": "十分之三",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十分之，三这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-digits-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现百分之3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 19,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-digits-term",
+   "text": "大家今天早上认真地聊了聊然后发现百分之3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 22,
+     "before": "百分之3.5",
+     "after": "百分之，3.5",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-digits-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 20,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-digits-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "百分之，3.5",
+     "after": "百分之3.5",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-space-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现百分之 3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 20,
+     "before": " ",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之 3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-space-term",
+   "text": "大家今天早上认真地聊了聊然后发现百分之 3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "百分之 3.5",
+     "after": "百分之，3.5",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之 3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-space-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 19,
+     "end": 20,
+     "before": "，",
+     "after": " ",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-percent-space-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 23,
+     "before": "百分之，3.5",
+     "after": "百分之 3.5",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现百分之，3.5这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-half-hour-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现八点半这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "、",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现八点半这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-half-hour-term",
+   "text": "大家今天早上认真地聊了聊然后发现八点半这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "八点半",
+     "after": "八点、半",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现八点半这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-half-hour-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现八点、半这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "、",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现八点、半这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-half-hour-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现八点、半这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "八点、半",
+     "after": "八点半",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现八点、半这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-quarter-hour-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现五点一刻这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五点一刻这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-quarter-hour-term",
+   "text": "大家今天早上认真地聊了聊然后发现五点一刻这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "五点一刻",
+     "after": "五点，一刻",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五点一刻这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-quarter-hour-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现五点，一刻这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五点，一刻这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-quarter-hour-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现五点，一刻这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 21,
+     "before": "五点，一刻",
+     "after": "五点一刻",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现五点，一刻这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-height-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现一米八这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现一米八这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-height-term",
+   "text": "大家今天早上认真地聊了聊然后发现一米八这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "一米八",
+     "after": "一米，八",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现一米八这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-height-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现一米，八这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现一米，八这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-height-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现一米，八这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "一米，八",
+     "after": "一米八",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现一米，八这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-point-en-punctuation",
+   "text": "Here is what the others wrote about it: two point five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 49,
+     "end": 49,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-term",
+   "text": "Here is what the others wrote about it: two point five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 54,
+     "before": "two point five",
+     "after": "two point, five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-back-punctuation",
+   "text": "Here is what the others wrote about it: two point, five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 49,
+     "end": 50,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point, five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-back-term",
+   "text": "Here is what the others wrote about it: two point, five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 55,
+     "before": "two point, five",
+     "after": "two point five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point, five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-first-punctuation",
+   "text": "Here is what the others wrote about it: two point five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 43,
+     "end": 43,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-first-term",
+   "text": "Here is what the others wrote about it: two point five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 54,
+     "before": "two point five",
+     "after": "two, point five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-first-back-punctuation",
+   "text": "Here is what the others wrote about it: two, point five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 43,
+     "end": 44,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two, point five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-first-back-term",
+   "text": "Here is what the others wrote about it: two, point five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 55,
+     "before": "two, point five",
+     "after": "two point five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two, point five and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-percent-punctuation",
+   "text": "Here is what the others wrote about it: zero point five percent and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 50,
+     "end": 50,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: zero point five percent and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-percent-term",
+   "text": "Here is what the others wrote about it: zero point five percent and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 63,
+     "before": "zero point five percent",
+     "after": "zero point, five percent",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: zero point five percent and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-percent-back-punctuation",
+   "text": "Here is what the others wrote about it: zero point, five percent and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 50,
+     "end": 51,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: zero point, five percent and then we went home for tea"
+  },
+  {
+   "id": "cut-point-en-percent-back-term",
+   "text": "Here is what the others wrote about it: zero point, five percent and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 64,
+     "before": "zero point, five percent",
+     "after": "zero point five percent",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: zero point, five percent and then we went home for tea"
+  },
+  {
+   "id": "cut-point-digits-punctuation",
+   "text": "Here is what the others wrote about it: 3 point 5 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 47,
+     "end": 47,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 point 5 and then we went home for tea"
+  },
+  {
+   "id": "cut-point-digits-term",
+   "text": "Here is what the others wrote about it: 3 point 5 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 49,
+     "before": "3 point 5",
+     "after": "3 point, 5",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 point 5 and then we went home for tea"
+  },
+  {
+   "id": "cut-point-digits-back-punctuation",
+   "text": "Here is what the others wrote about it: 3 point, 5 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 47,
+     "end": 48,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 point, 5 and then we went home for tea"
+  },
+  {
+   "id": "cut-point-digits-back-term",
+   "text": "Here is what the others wrote about it: 3 point, 5 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 50,
+     "before": "3 point, 5",
+     "after": "3 point 5",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 point, 5 and then we went home for tea"
+  },
+  {
+   "id": "cut-dot-en-punctuation",
+   "text": "Here is what the others wrote about it: two dot five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 47,
+     "end": 47,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two dot five and then we went home for tea"
+  },
+  {
+   "id": "cut-dot-en-term",
+   "text": "Here is what the others wrote about it: two dot five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 52,
+     "before": "two dot five",
+     "after": "two dot, five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two dot five and then we went home for tea"
+  },
+  {
+   "id": "cut-dot-en-back-punctuation",
+   "text": "Here is what the others wrote about it: two dot, five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 47,
+     "end": 48,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two dot, five and then we went home for tea"
+  },
+  {
+   "id": "cut-dot-en-back-term",
+   "text": "Here is what the others wrote about it: two dot, five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 53,
+     "before": "two dot, five",
+     "after": "two dot five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two dot, five and then we went home for tea"
+  },
+  {
+   "id": "cut-and-a-half-punctuation",
+   "text": "Here is what the others wrote about it: five and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 44,
+     "end": 44,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-and-a-half-term",
+   "text": "Here is what the others wrote about it: five and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 55,
+     "before": "five and a half",
+     "after": "five, and a half",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-and-a-half-back-punctuation",
+   "text": "Here is what the others wrote about it: five, and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 44,
+     "end": 45,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five, and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-and-a-half-back-term",
+   "text": "Here is what the others wrote about it: five, and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 56,
+     "before": "five, and a half",
+     "after": "five and a half",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: five, and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-month-day-punctuation",
+   "text": "Here is what the others wrote about it: April 14 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 45,
+     "end": 45,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: April 14 and then we went home for tea"
+  },
+  {
+   "id": "cut-month-day-term",
+   "text": "Here is what the others wrote about it: April 14 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 48,
+     "before": "April 14",
+     "after": "April, 14",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: April 14 and then we went home for tea"
+  },
+  {
+   "id": "cut-month-day-back-punctuation",
+   "text": "Here is what the others wrote about it: April, 14 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 45,
+     "end": 46,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: April, 14 and then we went home for tea"
+  },
+  {
+   "id": "cut-month-day-back-term",
+   "text": "Here is what the others wrote about it: April, 14 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 49,
+     "before": "April, 14",
+     "after": "April 14",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: April, 14 and then we went home for tea"
+  },
+  {
+   "id": "cut-day-month-punctuation",
+   "text": "Here is what the others wrote about it: 14 April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 42,
+     "end": 42,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 14 April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-month-term",
+   "text": "Here is what the others wrote about it: 14 April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 48,
+     "before": "14 April",
+     "after": "14, April",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 14 April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-month-back-punctuation",
+   "text": "Here is what the others wrote about it: 14, April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 42,
+     "end": 43,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 14, April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-month-back-term",
+   "text": "Here is what the others wrote about it: 14, April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 49,
+     "before": "14, April",
+     "after": "14 April",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 14, April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-of-month-punctuation",
+   "text": "Here is what the others wrote about it: the 14th of April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 48,
+     "end": 48,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the 14th of April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-of-month-term",
+   "text": "Here is what the others wrote about it: the 14th of April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 57,
+     "before": "the 14th of April",
+     "after": "the 14th, of April",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the 14th of April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-of-month-back-punctuation",
+   "text": "Here is what the others wrote about it: the 14th, of April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 48,
+     "end": 49,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the 14th, of April and then we went home for tea"
+  },
+  {
+   "id": "cut-day-of-month-back-term",
+   "text": "Here is what the others wrote about it: the 14th, of April and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 58,
+     "before": "the 14th, of April",
+     "after": "the 14th of April",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the 14th, of April and then we went home for tea"
+  },
+  {
+   "id": "cut-oh-five-punctuation",
+   "text": "Here is what the others wrote about it: two point oh five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 49,
+     "end": 49,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point oh five and then we went home for tea"
+  },
+  {
+   "id": "cut-oh-five-term",
+   "text": "Here is what the others wrote about it: two point oh five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 57,
+     "before": "two point oh five",
+     "after": "two point, oh five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point oh five and then we went home for tea"
+  },
+  {
+   "id": "cut-oh-five-back-punctuation",
+   "text": "Here is what the others wrote about it: two point, oh five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 49,
+     "end": 50,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point, oh five and then we went home for tea"
+  },
+  {
+   "id": "cut-oh-five-back-term",
+   "text": "Here is what the others wrote about it: two point, oh five and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 58,
+     "before": "two point, oh five",
+     "after": "two point oh five",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: two point, oh five and then we went home for tea"
+  },
+  {
+   "id": "cut-percent-sign-punctuation",
+   "text": "Here is what the others wrote about it: 5 % and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 41,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 5 % and then we went home for tea"
+  },
+  {
+   "id": "cut-percent-sign-term",
+   "text": "Here is what the others wrote about it: 5 % and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 43,
+     "before": "5 %",
+     "after": "5, %",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 5 % and then we went home for tea"
+  },
+  {
+   "id": "cut-percent-sign-back-punctuation",
+   "text": "Here is what the others wrote about it: 5, % and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 42,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 5, % and then we went home for tea"
+  },
+  {
+   "id": "cut-percent-sign-back-term",
+   "text": "Here is what the others wrote about it: 5, % and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 44,
+     "before": "5, %",
+     "after": "5 %",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 5, % and then we went home for tea"
+  },
+  {
+   "id": "cut-million-punctuation",
+   "text": "Here is what the others wrote about it: 3 million and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 41,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 million and then we went home for tea"
+  },
+  {
+   "id": "cut-million-term",
+   "text": "Here is what the others wrote about it: 3 million and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 49,
+     "before": "3 million",
+     "after": "3, million",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 million and then we went home for tea"
+  },
+  {
+   "id": "cut-million-back-punctuation",
+   "text": "Here is what the others wrote about it: 3, million and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 42,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3, million and then we went home for tea"
+  },
+  {
+   "id": "cut-million-back-term",
+   "text": "Here is what the others wrote about it: 3, million and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 50,
+     "before": "3, million",
+     "after": "3 million",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3, million and then we went home for tea"
+  },
+  {
+   "id": "cut-digit-and-a-half-punctuation",
+   "text": "Here is what the others wrote about it: 3 and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 41,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-digit-and-a-half-term",
+   "text": "Here is what the others wrote about it: 3 and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 52,
+     "before": "3 and a half",
+     "after": "3, and a half",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3 and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-digit-and-a-half-back-punctuation",
+   "text": "Here is what the others wrote about it: 3, and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 42,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3, and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-digit-and-a-half-back-term",
+   "text": "Here is what the others wrote about it: 3, and a half and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 53,
+     "before": "3, and a half",
+     "after": "3 and a half",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: 3, and a half and then we went home for tea"
+  },
+  {
+   "id": "cut-half-past-punctuation",
+   "text": "Here is what the others wrote about it: half past 3 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 49,
+     "end": 49,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: half past 3 and then we went home for tea"
+  },
+  {
+   "id": "cut-half-past-term",
+   "text": "Here is what the others wrote about it: half past 3 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 51,
+     "before": "half past 3",
+     "after": "half past, 3",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: half past 3 and then we went home for tea"
+  },
+  {
+   "id": "cut-half-past-back-punctuation",
+   "text": "Here is what the others wrote about it: half past, 3 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 49,
+     "end": 50,
+     "before": ",",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: half past, 3 and then we went home for tea"
+  },
+  {
+   "id": "cut-half-past-back-term",
+   "text": "Here is what the others wrote about it: half past, 3 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 52,
+     "before": "half past, 3",
+     "after": "half past 3",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: half past, 3 and then we went home for tea"
+  },
+  {
+   "id": "cut-many-years-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现三十多岁这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现三十多岁这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-many-years-term",
+   "text": "大家今天早上认真地聊了聊然后发现三十多岁这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "三十多岁",
+     "after": "三十，多岁",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现三十多岁这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-many-years-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现三十，多岁这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现三十，多岁这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-many-years-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现三十，多岁这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 21,
+     "before": "三十，多岁",
+     "after": "三十多岁",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现三十，多岁这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-or-so-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现十来个这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 17,
+     "end": 17,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十来个这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-or-so-term",
+   "text": "大家今天早上认真地聊了聊然后发现十来个这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "十来个",
+     "after": "十，来个",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十来个这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-or-so-back-punctuation",
+   "text": "大家今天早上认真地聊了聊然后发现十，来个这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 17,
+     "end": 18,
+     "before": "，",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十，来个这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ten-or-so-back-term",
+   "text": "大家今天早上认真地聊了聊然后发现十，来个这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 20,
+     "before": "十，来个",
+     "after": "十来个",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现十，来个这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-sign-punctuation",
+   "text": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 56,
+     "end": 58,
+     "before": "- ",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-term",
+   "text": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 67,
+     "before": "the sensor said - 5 degrees",
+     "after": "the sensor said 5 degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-back-punctuation",
+   "text": "Here is what the others wrote about it: the sensor said 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 56,
+     "end": 56,
+     "before": "",
+     "after": "- ",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-back-term",
+   "text": "Here is what the others wrote about it: the sensor said 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 65,
+     "before": "the sensor said 5 degrees",
+     "after": "the sensor said - 5 degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-comma-punctuation",
+   "text": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 55,
+     "end": 57,
+     "before": " -",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-comma-term",
+   "text": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 67,
+     "before": "the sensor said - 5 degrees",
+     "after": "the sensor said, 5 degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said - 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-comma-back-punctuation",
+   "text": "Here is what the others wrote about it: the sensor said, 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 55,
+     "end": 56,
+     "before": ",",
+     "after": " -",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said, 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-comma-back-term",
+   "text": "Here is what the others wrote about it: the sensor said, 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 66,
+     "before": "the sensor said, 5 degrees",
+     "after": "the sensor said - 5 degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: the sensor said, 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-wide-punctuation",
+   "text": "Here is what the others wrote about it: it was − 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 47,
+     "end": 49,
+     "before": "− ",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: it was − 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-wide-term",
+   "text": "Here is what the others wrote about it: it was − 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 58,
+     "before": "it was − 5 degrees",
+     "after": "it was 5 degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: it was − 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-wide-back-punctuation",
+   "text": "Here is what the others wrote about it: it was 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 47,
+     "end": 47,
+     "before": "",
+     "after": "− ",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: it was 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-wide-back-term",
+   "text": "Here is what the others wrote about it: it was 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 56,
+     "before": "it was 5 degrees",
+     "after": "it was − 5 degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: it was 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-point-lost",
+   "text": "Here is what the others wrote about it: point five percent and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 58,
+     "before": "point five percent",
+     "after": "five percent",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: point five percent and then we went home for tea"
+  },
+  {
+   "id": "cut-negative",
+   "text": "Here is what the others wrote about it: negative five degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 61,
+     "before": "negative five degrees",
+     "after": "five degrees",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: negative five degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-clock-unit-space",
+   "text": "大家今天早上认真地聊了聊然后发现下午 3 点这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 22,
+     "before": "下午 3 点",
+     "after": "下午 3 分",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现下午 3 点这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-month-unit-space",
+   "text": "大家今天早上认真地聊了聊然后发现4 月这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 19,
+     "before": "4 月",
+     "after": "4 日",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现4 月这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-ounce",
+   "text": "大家今天早上认真地聊了聊然后发现一盎司奶油这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 16,
+     "end": 21,
+     "before": "一盎司奶油",
+     "after": "一品脱奶油",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现一盎司奶油这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-every-other",
+   "text": "Here is what the others wrote about it: every other day and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 40,
+     "end": 55,
+     "before": "every other day",
+     "after": "every other week",
+     "kind": "term"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: every other day and then we went home for tea"
+  },
+  {
+   "id": "cut-sign-spacing",
+   "text": "Here is what the others wrote about it: it said - 5 degrees and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 48,
+     "end": 50,
+     "before": "- ",
+     "after": "",
+     "kind": "spacing"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ]
+   ],
+   "display": "Here is what the others wrote about it: it said - 5 degrees and then we went home for tea"
+  },
+  {
+   "id": "cut-walk",
+   "text": "大家今天早上认真地聊了聊然后发现我们去花园这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现我们，去花园这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-today-we",
+   "text": "大家今天早上认真地聊了聊然后发现今天我们这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现今天，我们这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-clock-then-we",
+   "text": "大家今天早上认真地聊了聊然后发现下午三点我们这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 20,
+     "end": 20,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现下午三点，我们这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-pause",
+   "text": "大家今天早上认真地聊了聊然后发现三点 我们这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 19,
+     "before": " ",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现三点，我们这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-list",
+   "text": "Here is what the others wrote about it: 3 5 7 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 41,
+     "end": 43,
+     "before": " 5",
+     "after": ", 5,",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Here is what the others wrote about it: 3, 5, 7 and then we went home for tea"
+  },
+  {
+   "id": "cut-list-same-start",
+   "text": "大家今天早上认真地聊了聊然后发现明 前 5 minus$before这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 21,
+     "end": 21,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "大家今天早上认真地聊了聊然后发现明 前 5， minus$before这件事情大家都记住了没关系"
+  },
+  {
+   "id": "cut-year",
+   "text": "Here is what the others wrote about it: April 14 2026 and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 48,
+     "end": 48,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Here is what the others wrote about it: April 14, 2026 and then we went home for tea"
+  },
+  {
+   "id": "cut-this-point",
+   "text": "Here is what the others wrote about it: at this point five people left and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 53,
+     "end": 53,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Here is what the others wrote about it: at this point, five people left and then we went home for tea"
+  },
+  {
+   "id": "cut-point-word",
+   "text": "Here is what the others wrote about it: that is the point we made and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 57,
+     "end": 57,
+     "before": "",
+     "after": ",",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Here is what the others wrote about it: that is the point, we made and then we went home for tea"
+  },
+  {
+   "id": "cut-dash",
+   "text": "Here is what the others wrote about it: tea - and cake and then we went home for tea",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 44,
+     "end": 46,
+     "before": "- ",
+     "after": "",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [
+    0
+   ],
+   "rejected": [],
+   "display": "Here is what the others wrote about it: tea and cake and then we went home for tea"
+  },
+  {
+   "id": "cut-in-two-edits",
+   "text": "大家今天早上认真地聊了聊然后发现四月十四号下午三点五个人这件事情大家都记住了没关系",
+   "terms": [],
+   "proposals": [
+    {
+     "start": 18,
+     "end": 18,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    },
+    {
+     "start": 25,
+     "end": 25,
+     "before": "",
+     "after": "，",
+     "kind": "punctuation"
+    }
+   ],
+   "accepted": [],
+   "rejected": [
+    [
+     "number",
+     0
+    ],
+    [
+     "number",
+     1
+    ]
+   ],
+   "display": "大家今天早上认真地聊了聊然后发现四月十四号下午三点五个人这件事情大家都记住了没关系"
   }
  ]
 }
