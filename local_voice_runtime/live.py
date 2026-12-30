@@ -174,8 +174,11 @@ class LiveSession:
         self._spool_failed = False
         self.error: BaseException | None = None  # What on_event, the detector or the store raised.
         self._counts = dict.fromkeys(
-            ("partials", "overrun_samples", "repeated_samples", "dropped_bytes", "spool_errors"), 0
-        )
+            (
+                "partials", "overrun_samples", "repeated_samples", "dropped_bytes", "spool_errors",
+                "partial_samples", "final_samples",  # Audio sent to the engine, also for requests withdrawn later.
+            ), 0
+        )  # fmt: skip
 
         kept = list(spool.pending()) if spool is not None else []
         room = sum(len(pcm) // 2 for _, pcm in kept)
@@ -652,6 +655,8 @@ class LiveSession:
                 self._waiting.append(action)  # Other sessions are ahead. The audio waits in the ring.
                 return []
             return self._core.on_failure(action.job, error.code, error.detail)
+        with self._lock:
+            self._counts["final_samples" if action.final else "partial_samples"] += action.end - action.start
         return []
 
     def _record(self, commit: Commit) -> None:

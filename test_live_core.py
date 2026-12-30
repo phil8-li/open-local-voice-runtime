@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from collections import Counter
+import hashlib
 from itertools import product
 import random
 import re
 import unittest
 
+from local_voice import VOICE_STREAM_MAX_TEXT_BYTES
 from local_voice_runtime.contracts import (
     SAMPLE_RATE, Commit, End, EngineInfo, LiveOptions, Partial, Problem, Recognition, StoredRecording, TimedWord,
+    join_transcript,
 )
 from local_voice_runtime.core import (
     MAX_FINALS, Emit, LiveCore, Release, Store, Submit, Withdraw, split_units,
@@ -624,6 +627,283 @@ class PolicyTests(unittest.TestCase):
     def test_a_detector_frame_must_fit_the_engine_limit(self):
         with self.assertRaises(ValueError):
             LiveCore(LiveOptions(), EngineInfo("tiny", max_seconds=0.1), FRAME, StoredRecording("r"))
+
+
+def long_track(rng):
+    """Up to 40 s with long speech, pauses of every length, and a gap now and then. Uses rng.random() only."""
+    track = []
+    for _ in range(1 + int(rng.random() * 6)):
+        track += [(1.0, 9000, FRAME)] * int(rng.random() * 420)
+        track += [(0.0, 9, FRAME)] * int(rng.random() * rng.random() * 40)
+        if rng.random() < 0.1:
+            track.append((1 + int(rng.random() * 9000), "sleep"))
+    return track
+
+
+def play_actions(options, seed):
+    """Every action of one recording, with an engine that answers late, never the same way twice, or not at all."""
+    rng = random.Random(seed)
+    core = LiveCore(options, EngineInfo("fake"), FRAME, StoredRecording("r"))
+    jobs, actions, speed, failures = {}, [], 0.05 + rng.random(), rng.random() * 0.1
+
+    def run(new):
+        todo = list(new)
+        while todo:
+            action = todo.pop(0)
+            actions.append(action)
+            if isinstance(action, Submit):
+                jobs[action.job] = action
+            elif isinstance(action, Withdraw):
+                del jobs[action.job]
+            elif isinstance(action, Store):
+                todo[:0] = core.on_stored(action.commit.index)
+
+    def answer():
+        job, action = next(iter(jobs.items()))
+        del jobs[job]
+        if not action.final and rng.random() < failures:
+            run(core.on_failure(job, "engine-failed", "RuntimeError"))
+            return
+        words = words_of(action.start, action.end)
+        if not action.final and rng.random() < 0.3:
+            words[-1:] = ["x"]
+        run(core.on_result(job, Recognition(" ".join(words))))
+
+    for item in long_track(rng):
+        run(core.on_gap(*item) if len(item) == 2 else core.on_frame(*item))
+        while jobs and rng.random() < speed:
+            answer()
+    run(core.on_finish())
+    while jobs:
+        answer()
+    return actions
+
+
+def covered(ranges):
+    """Samples that at least one range holds."""
+    total = end = 0
+    for start, stop in sorted(ranges):
+        total += max(0, stop - max(start, end))
+        end = max(end, stop)
+    return total
+
+
+class DropTests(unittest.TestCase):
+    def test_partial_text_never_reaches_a_commit(self):
+        """4,000 recordings that stop anywhere and end in each way. Only a final can become a commit."""
+        ends, shown = Counter(), 0
+        for seed in range(4000):
+            rng = random.Random(seed)
+            driver = Driver(self, rng=rng)
+            for _ in range(rng.randint(5, 220)):
+                driver.frame(1.0 if rng.random() < 0.85 else 0.0, 900)
+                while driver.jobs and rng.random() < 0.4:
+                    job = rng.choice(list(driver.jobs))
+                    driver.answer(job, "FINAL" if driver.jobs[job].final else "PARTIAL")
+            open_partials = len(driver.partials)
+            how = rng.choice(("finish", "cancelled", "failed"))
+            if how == "finish":
+                driver.finishing = True
+                driver.run(driver.core.on_finish())
+                while driver.jobs:
+                    job = next(iter(driver.jobs))
+                    driver.answer(job, "FINAL" if driver.jobs[job].final else "PARTIAL")
+            else:
+                driver.run(driver.core.on_cancel(how))
+            with self.subTest(seed=seed, how=how):
+                self.assertEqual({c.text for c in driver.stored if c.kind == "speech"} - {"FINAL"}, set())
+                self.assertEqual(driver.events[-1].state, "completed" if how == "finish" else how)
+                self.assertEqual(sum(isinstance(e, End) for e in driver.events), 1)
+                if how != "finish":  # The open preview is neither a commit nor counted as one.
+                    self.assertEqual(driver.events[-1].commits, len(driver.stored))
+                    self.assertEqual(sum(isinstance(e, Commit) for e in driver.events), len(driver.stored))
+                    shown += open_partials
+            ends[how] += 1
+        self.assertGreater(min(ends.values()), 1000)
+        self.assertGreater(shown, 1000, "too few recordings ended with an open preview")
+
+
+class WindowTests(unittest.TestCase):
+    """After partial_full_s of one utterance a partial decodes about the last second. A final decodes everything."""
+
+    BASELINE_REPEATED = 12_379_136  # Samples: 773.696 s at 0.2.1, for the same 20 s.
+
+    def driver(self, **options):
+        return Driver(self, LiveOptions(**options))
+
+    def speak(self, driver, frames, text=None):
+        """Loud frames for an engine that answers at once. Returns the partial requests."""
+        asked = []
+        for _ in range(frames):
+            driver.frame(1.0, 9000)
+            while driver.jobs:
+                action = next(iter(driver.jobs.values()))
+                if not action.final:
+                    asked.append(action)
+                words = " ".join(words_of(action.start, action.end))
+                driver.answer(action.job, words if text is None else text(action))
+        return asked
+
+    def test_twenty_seconds_send_a_tenth_of_the_repeated_audio_in_as_many_partials(self):
+        driver = self.driver()
+        asked = self.speak(driver, 625)
+        driver.finish()
+        finals = [span for span, count in driver.finals.items() for _ in range(count)]
+        ranges = [(a.start, a.end) for a in asked] + finals
+        sent = sum(end - start for start, end in ranges)
+        self.assertGreaterEqual(len(asked), 77)
+        self.assertEqual(sum(isinstance(e, Partial) for e in driver.events), len(asked))
+        self.assertEqual(covered(ranges), 320_000)
+        self.assertLessEqual(10 * (sent - covered(ranges)), self.BASELINE_REPEATED)
+        self.assertEqual(finals, [(c.start_sample, c.end_sample) for c in driver.stored])
+        self.assertEqual((finals[0][0], finals[0][1], finals[1][1]), (0, finals[1][0], 320_000))
+
+    def test_thirty_seconds_restores_the_actions_of_0_2_1(self):
+        """The digest is of the actions that commit e6a71fa returned for the same 300 recordings."""
+        digest = hashlib.sha256()
+        for seed in range(300):
+            for action in play_actions(LiveOptions(partial_full_s=30), seed):
+                digest.update(repr(action).encode())
+        self.assertEqual(digest.hexdigest(), "2f7c981900832721826a1959a838730d9e7a729b2b61df2dfae050a8138b823c")
+
+    def test_finals_and_commits_do_not_depend_on_the_window(self):
+        windowed = 0
+        for seed in range(2000):
+            runs = []
+            for full in (4, 30):
+                actions = play_actions(LiveOptions(partial_full_s=full), seed)
+                commits = [a.commit for a in actions if isinstance(a, Store)]
+                runs.append((
+                    [(a.start, a.end) for a in actions if isinstance(a, Submit) and a.final],
+                    [(c.start_sample, c.end_sample, c.index, c.kind, c.text, c.words, c.forced, c.reason, c.revision)
+                     for c in commits],
+                    [(a.event.start_sample, a.event.end_sample, a.event.index, a.event.revision) for a in actions
+                     if isinstance(a, Emit) and isinstance(a.event, Partial)],
+                ))
+                starts = {commit.start_sample for commit in commits}
+                moved = sum(isinstance(a, Submit) and not a.final and a.start not in starts for a in actions)
+                if full == 30:
+                    self.assertEqual(moved, 0, seed)
+                windowed += moved
+            self.assertEqual(*runs, seed)
+        self.assertGreater(windowed, 10_000)
+
+    def test_a_partial_starts_at_the_utterance_for_four_seconds_and_then_near_its_end(self):
+        driver = self.driver()
+        asked = self.speak(driver, 600)
+        for action in asked:
+            if action.end <= 4 * SAMPLE_RATE:
+                self.assertEqual(action.start, 0)
+            else:
+                self.assertGreaterEqual(action.end - action.start, SAMPLE_RATE // 2)
+                self.assertLessEqual(action.end - action.start, SAMPLE_RATE)
+        later = [a for a in asked if a.end > 4 * SAMPLE_RATE]
+        self.assertEqual(covered([(a.start, a.end) for a in later]), later[-1].end - later[0].start)  # No hole.
+        partials = [e for e in driver.events if isinstance(e, Partial)]
+        self.assertEqual({p.start_sample for p in partials}, {0})
+        self.assertEqual([p.end_sample for p in partials], [a.end for a in asked])
+        self.assertEqual([p.revision for p in partials], list(range(len(partials))))
+
+    def test_stable_text_grows_only_from_a_decode_of_the_whole_utterance(self):
+        driver = self.driver()
+        asked = self.speak(driver, 600)
+        partials = [e for e in driver.events if isinstance(e, Partial)]
+        full = [p for p, a in zip(partials, asked) if a.start == 0]
+        self.assertEqual({p.stable for p in partials[len(full):]}, {full[-1].stable})
+        self.assertGreater(len(full[-1].stable.split()), 30)
+        driver.finish()
+        self.assertFalse(any(c.revised for c in driver.stored))
+
+    def test_words_are_joined_and_never_removed(self):
+        """The preview is the text of each window in order, with the join rule of the transcript."""
+        for word, expected in (("very", " "), ("很", ""), ("very very", " "), ("好 ok", " "), ("ok 好", " ")):
+            driver = self.driver()
+            asked = self.speak(driver, 300, lambda action: word)
+            last = [e for e in driver.events if isinstance(e, Partial)][-1]
+            shown = last.stable + last.pending
+            pieces = len({a.start for a in asked})
+            self.assertGreater(pieces, 5)
+            self.assertEqual(shown, expected.join([word] * pieces), word)
+            self.assertEqual(shown, join_transcript([word] * pieces))
+
+    def test_a_cut_between_an_empty_and_a_full_window_adds_no_space(self):
+        for empty in range(3):
+            driver = self.driver()
+            starts = {}
+            self.speak(driver, 230, lambda a: "" if starts.setdefault(a.start, len(starts)) == empty else "word")
+            self.assertGreater(len(starts), 3)
+            last = [e for e in driver.events if isinstance(e, Partial)][-1]
+            self.assertEqual(last.stable + last.pending, " ".join(["word"] * (len(starts) - 1)))
+
+    def test_a_failed_or_withdrawn_partial_loses_no_text_and_no_audio(self):
+        driver = self.driver()
+        self.speak(driver, 200)
+        for lost in ("fail", "withdraw", "fail"):
+            while not driver.jobs:
+                driver.frame(1.0, 9000)
+            if lost == "fail":
+                driver.fail(next(iter(driver.jobs)))
+                driver.loud(1)
+            else:
+                driver.quiet(5)  # The speculative final takes its place, and speech withdraws that.
+                self.assertTrue(all(job.final for job in driver.jobs.values()))
+                driver.loud(2)
+        (action,) = self.speak(driver, 12)[:1]
+        last = [e for e in driver.events if isinstance(e, Partial)][-1]
+        heard = (last.stable + last.pending).split()
+        self.assertEqual(heard, sorted(set(heard), key=lambda w: int(w[1:])))
+        self.assertGreaterEqual(len(heard), len(words_of(0, last.end_sample)) - len({action.start}) - 12)
+
+    def test_a_forced_cut_starts_with_the_whole_utterance_again(self):
+        driver = self.driver()
+        asked = self.speak(driver, 900)
+        first, second = driver.stored[0], [a for a in asked if a.end > driver.stored[0].end_sample + 9000]
+        self.assertTrue(first.forced)
+        self.assertEqual({a.start for a in second if a.end - first.end_sample <= 4 * SAMPLE_RATE}, {first.end_sample})
+        self.assertGreater(second[-1].start, first.end_sample + 4 * SAMPLE_RATE)
+        partials = [e for e in driver.events if isinstance(e, Partial) and e.start_sample == first.end_sample]
+        self.assertFalse(any("w0 " in p.stable + p.pending for p in partials))
+
+    def test_a_preview_that_no_wire_can_hold_is_not_sent(self):
+        """Each window fits, but together they do not. The final is untouched."""
+        driver = self.driver()
+        self.speak(driver, 400, lambda action: "字" * 4000)
+        sizes = [len((e.stable + e.pending).encode()) for e in driver.events if isinstance(e, Partial)]
+        self.assertGreater(max(sizes), 12_000)
+        self.assertLessEqual(max(sizes), VOICE_STREAM_MAX_TEXT_BYTES)
+        self.assertGreater(driver.core.partial_failures, 0)
+        driver.finish()
+        self.assertEqual([c.kind for c in driver.stored], ["speech"])
+
+    def test_word_positions_are_checked_against_the_window(self):
+        for size, failures in ((SAMPLE_RATE // 4, 0), (4 * SAMPLE_RATE, 1)):
+            driver = self.driver()
+            self.speak(driver, 160)
+            while not driver.jobs:
+                driver.frame(1.0, 9000)
+            (action,) = driver.jobs.values()
+            self.assertGreater(action.start, 0)
+            del driver.jobs[action.job]
+            driver.run(driver.core.on_result(action.job, Recognition("w", (TimedWord(0, size, "w"),))))
+            self.assertEqual(driver.core.partial_failures, failures)
+
+    def test_what_a_window_keeps_is_bounded(self):
+        for full in (0, 4, 30):
+            driver = self.driver(partial_full_s=full, partial_interval_ms=0, first_partial_ms=0)
+            most = 0
+            for _ in range(600):
+                self.speak(driver, 1)
+                if driver.core._open is not None:
+                    most = max(most, len(driver.core._open.ends))
+            self.assertGreater(most, 0)
+            self.assertLessEqual(most, SAMPLE_RATE // 2 // FRAME + 2)
+
+    def test_partial_full_s_is_a_number_from_0_to_30(self):
+        for value in (0, 0.5, 4, 30):
+            self.assertEqual(LiveOptions(partial_full_s=value).partial_full_s, value)
+        for value in (-1, 30.1, float("nan"), float("inf"), True, "4", None):
+            with self.assertRaises(ValueError):
+                LiveOptions(partial_full_s=value)
 
 
 if __name__ == "__main__":
