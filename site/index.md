@@ -72,7 +72,7 @@ local-voice clip.wav
 ### TypeScript recording-isolated voice sessions
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/211680a910ce87a5a995cdc1988c8a79734213a0
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/b9573f2ce4ff6e54d32c9e756d575ba5ad5efa8e
 ```
 
 ```ts
