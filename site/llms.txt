@@ -31,7 +31,7 @@
 TypeScript receiver (Node 24+ ESM, pinned GitHub tarball — not on the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/d8e77606942c666a1ed53400504a4744c4277c6e
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf
 ```
 
 Python live runtime & CLI (Python 3.10+, from source — not on PyPI):
@@ -48,5 +48,5 @@ cd open-local-voice-runtime && pip install '.[whisper]'
 - Author: [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
 - Tests: 726 passing (560 Python + 166 Node 24 TypeScript)
 - npm package: `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
-- Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/d8e77606942c666a1ed53400504a4744c4277c6e
+- Pinned install tarball: https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf
 - Core invariant: Late finals from cancelled recording A never affect recording B; `onReleaseDevice` runs once before `onTerminal`.
