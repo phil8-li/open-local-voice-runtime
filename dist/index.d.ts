@@ -110,7 +110,6 @@ export declare const VOICE_STREAM_MAX_TIMESTAMP_WORDS = 2048;
 export declare const DEFAULT_MAX_SEGMENTS = 4096;
 export declare const DEFAULT_MAX_BUFFERED_EVENTS = 256;
 export declare function parseVoiceStreamEvent(raw: unknown): VoiceStreamEvent | null;
-/** A final commits once. Tag shared transports with a fresh ID per recording. */
 export declare function createVoiceStreamTranscriptReducer(options?: VoiceStreamTranscriptReducerOptions): VoiceStreamTranscriptReducer;
 type IgnoredReason = Extract<VoiceSessionPushResult, {
     status: "ignored";
@@ -127,12 +126,10 @@ export type BufferedVoiceSession = VoiceSession & {
     drainEvents(maxEvents?: number): VoiceTranscriptEvent[];
     stats(): VoiceSessionStats;
 };
-/** Bounded single-recording session. Device release precedes terminal notification. */
 export declare function createVoiceSession(options?: VoiceSessionOptions): BufferedVoiceSession;
 export type RecordingRouterOptions = Pick<VoiceSessionOptions, "maxSegments" | "maxBufferedEvents"> & {
     maxRecordings?: number;
 };
-/** Only active IDs are retained. Hosts must never recycle a recording ID. */
 export declare function createRecordingRouter(options?: RecordingRouterOptions): {
     register(recordingId: string, overrides?: Omit<VoiceSessionOptions, "recordingId">): BufferedVoiceSession;
     push(raw: unknown): VoiceSessionPushResult;
@@ -263,16 +260,7 @@ export type LongAudioSessionOptions = {
     startIndex?: number;
     startSample?: number;
 };
-/** Join finals. No space between two CJK characters; one space at every other border. */
 export declare function joinTranscript(parts: Iterable<string>): string;
-/**
- * Report input before its transcripts. Each (recordingId, segmentIndex) owns one
- * contiguous range; even silence needs an empty final, and audio that was never
- * captured needs a gap. Only the confirmed prefix is durable. After a recoverable
- * error replay from retryFromSample on resume(). A producer that sends again itself
- * says so with a `resume` event. Its `end` finishes the session.
- * The host owns capture, transport, transcript approval and unique recording IDs.
- */
 export declare function createLongAudioSession({ recordingId, maxSegments, collectText, startIndex, startSample, }: LongAudioSessionOptions): LongAudioSession;
 export type VoiceCapabilityStatus = "available" | "unavailable";
 export type VoiceCapabilityDetail = {
@@ -351,4 +339,67 @@ export type HeadlessTranscriptConsumer = {
 };
 export declare function createHeadlessTranscriptConsumer(options?: VoiceSessionOptions & VoiceTranscriptOptions): HeadlessTranscriptConsumer;
 export declare function replayVoiceStreamEvents(events: Iterable<unknown>, options?: VoiceStreamReplayOptions): VoiceStreamReplayResult;
+/**
+ * Unified transcript receiver accepting both segmentIndex and segmentId event families.
+ * A segment whose range does not fit is `invalid`, but it had text: at least one sample more than the confirmed ones is then missing,
+ * and finish() is `incomplete` until a final covers it. A new segment that arrives during a pause is missing audio too. Without sample
+ * positions it stays in `unconfirmed` until its key is accepted.
+ * An `end` during a pause is ignored, but the samples that it names count as missing until finals cover them.
+ * Untagged events are accepted until the first tagged event binds a recordingId; use one receiver per untagged recording.
+ */
+export type TranscriptReceiverOptions = {
+    recordingId?: string;
+    maxSegments?: number;
+    collectText?: boolean;
+    join?: "space" | "script";
+    startIndex?: number;
+    startSample?: number;
+};
+export type ReceivedSegment = {
+    key: string | number;
+    revision: number;
+    text: string;
+    isFinal: boolean;
+    kind?: "speech" | "silence" | "gap";
+    reason?: string;
+    startSample?: number;
+    endSample?: number;
+    language?: string;
+};
+export type TranscriptReceiverError = {
+    code: "segment-overflow" | "disconnected" | "producer-error" | "missing-final";
+    detail?: string;
+};
+export type TranscriptReceiverState = {
+    recordingId?: string;
+    status: "recording" | "paused" | "completed" | "incomplete" | "failed" | "cancelled";
+    finalText: string;
+    partialText: string;
+    unconfirmed: ReceivedSegment[];
+    retryFrom: {
+        segmentIndex?: number;
+        sample?: number;
+    } | null;
+    error: TranscriptReceiverError | null;
+};
+export type TranscriptReceiverPushResult = {
+    status: "accepted";
+    commits: ReceivedSegment[];
+} | {
+    status: "ignored";
+    reason: "invalid" | "recording-mismatch" | "terminal" | "paused" | "stale-or-duplicate";
+} | {
+    status: "overflow";
+    code: "segment-overflow";
+    maxSegments: number;
+};
+export type TranscriptReceiver = {
+    push(raw: unknown): TranscriptReceiverPushResult;
+    disconnect(reason?: string): TranscriptReceiverState;
+    reconnect(): TranscriptReceiverState;
+    finish(): TranscriptReceiverState;
+    cancel(): TranscriptReceiverState;
+    state(): TranscriptReceiverState;
+};
+export declare function createTranscriptReceiver(options?: TranscriptReceiverOptions): TranscriptReceiver;
 export {};

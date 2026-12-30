@@ -42,7 +42,7 @@ jobs:
           python requirements/wheel_hash.py "$TMPDIR"/*.whl > "$TMPDIR/wheel.txt"
           "$TMPDIR/venv/bin/python" -m pip install --no-deps --require-hashes -r "$TMPDIR/wheel.txt"
           mkdir -p "$TMPDIR/examples"
-          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py "$TMPDIR/examples/"
+          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py examples/review_live.py "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             "$TMPDIR/venv/bin/local-voice" --help
@@ -85,6 +85,7 @@ jobs:
             "$TMPDIR/venv/bin/python" examples/headless_stream.py --demo --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/fault_scenarios.py --scenario all --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/live.py --demo >/dev/null
+            "$TMPDIR/venv/bin/python" examples/review_live.py --demo >/dev/null
           )
           rm -rf "$TMPDIR"
 
@@ -123,7 +124,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest -v test_audio test_journal test_live_core
+      - run: python -m unittest -v test_audio test_journal test_live_core test_review
+      - run: python examples/review_live.py --demo
 
   typescript:
     runs-on: ubuntu-latest
@@ -146,13 +148,14 @@ jobs:
       - run: node examples/headless_stream.mjs --demo
       - run: node examples/fault_scenarios.mjs --scenario all
       - run: node examples/live_view.mjs --demo
+      - run: node examples/review_live.mjs --demo
       - run: npm pack --dry-run
       - name: Verify clean-directory npm tarball install
         run: |
           TMPDIR="$(mktemp -d)"
           TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
           mkdir -p "$TMPDIR/examples"
-          cp examples/replay_parity.mjs examples/headless_stream.mjs examples/fault_scenarios.mjs "$TMPDIR/examples/"
+          cp examples/replay_parity.mjs examples/headless_stream.mjs examples/fault_scenarios.mjs examples/review_live.mjs "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             npm init -y >/dev/null
@@ -167,6 +170,7 @@ jobs:
                 probeVoiceProviderCapabilities,
                 replayVoiceStreamEvents,
                 createHeadlessTranscriptConsumer,
+                createTranscriptReceiver,
               } from "@phil8-li/open-local-voice-runtime";
               const reduce = createVoiceStreamTranscriptReducer();
               const ev = parseVoiceStreamEvent(JSON.stringify({ type: "transcript", segmentId: "s1", revision: 0, text: "hello", isFinal: true }));
@@ -193,15 +197,24 @@ jobs:
               consumer.push({ type: "transcript", recordingId: "r3", segmentId: "s1", revision: 1, text: "headless", isFinal: true });
               consumer.stop();
               assert.equal(consumer.confirmedText(), "headless");
+              const rx = createTranscriptReceiver();
+              rx.push({ type: "transcript", segmentId: "s1", revision: 1, text: "unified", isFinal: true });
+              assert.equal(rx.finish().finalText, "unified");
               const { createPcmNormalizer, encodePcm16 } = await import("@phil8-li/open-local-voice-runtime/pcm");
               const pcm = createPcmNormalizer({ sampleRate: 48000, channels: 2 });
               const chunks = [...pcm.push([new Float32Array(4800), new Float32Array(4800)], 0), ...pcm.flush()];
               assert.equal(chunks.reduce((bytes, chunk) => bytes + encodePcm16(chunk.samples).length, 0), 3200);
+              const { joinPunctuation } = await import("@phil8-li/open-local-voice-runtime/display");
+              assert.equal(joinPunctuation(["增长１０％", "-5%"]), "增长１０％ -5%");
+              const { glossaryReviewer, validateReview } = await import("@phil8-li/open-local-voice-runtime/review");
+              const rev = glossaryReviewer([{ source: "cooper netties", target: "Kubernetes", kind: "homophone" }]);
+              assert.equal(validateReview("in cooper netties", rev({ text: "in cooper netties" })).text, "in Kubernetes");
               console.log("npm clean-dir ok");
             '
             node examples/replay_parity.mjs --demo >/dev/null
             node examples/headless_stream.mjs --demo --json >/dev/null
             node examples/fault_scenarios.mjs --scenario all --json >/dev/null
+            node examples/review_live.mjs --demo >/dev/null
           )
           rm -rf "$TMPDIR"
       - name: Check the compiled files shipped in Git archives
@@ -241,5 +254,7 @@ jobs:
             node examples/headless_stream.mjs --demo --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/fault_scenarios.py --scenario all --json >/dev/null
             node examples/fault_scenarios.mjs --scenario all --json >/dev/null
+            "$TMPDIR/venv/bin/python" examples/review_live.py --demo >/dev/null
+            node examples/review_live.mjs --demo >/dev/null
           )
           rm -rf "$TMPDIR"

@@ -1,17 +1,17 @@
 # Compatibility
 
-"Development machine" is a Mac with Apple M5 Pro and macOS 27.2, where 0.2.0 was tested. "CI" lists the jobs of [test.yml](../.github/workflows/test.yml); the badge in the README shows their last result.
+"Development machine" is a Mac with Apple M5 Pro and macOS 27.3.1, where 0.3.0 was tested. "CI" lists the jobs of [test.yml](../.github/workflows/test.yml); the badge in the README shows their last result.
 
 ## Runtimes
 
 | | Supported | Development machine | CI |
 | --- | --- | --- | --- |
-| Python | 3.10 and later | All tests on 3.10, 3.12 and 3.14 without packages, on 3.11 and 3.13 with PocketSphinx, on 3.12 with the neural detector and Qwen3-ASR | 3.10, 3.12, 3.14 without packages; 3.11, 3.13 installed |
-| Node | 24 and later | All tests on 24.24 and 26.8. 22.24 passes too, but `package.json` does not promise it | 24, 26 |
+| Python | 3.10 and later | All tests on 3.15 without packages and 3.12 with the neural detector and Qwen3-ASR | 3.10, 3.12, 3.14 without packages; 3.11, 3.13 installed |
+| Node | 24 and later | All tests on 26.8. 22.24 passes too, but `package.json` does not promise it | 24, 26 |
 | TypeScript | Strict, with `exactOptionalPropertyTypes` | 5.9.3 | 5.9.3 |
-| macOS | 15 and later | 27.2, Apple silicon | macOS 15, Python 3.12, without packages |
+| macOS | 15 and later | 27.3.1, Apple silicon | macOS 15, Python 3.12, without packages |
 | Linux | Yes | Not tested | Ubuntu |
-| Windows | Audio, journal and state machine | Not tested | Those three test files, Python 3.12: file locks, torn writes, the spool and `purge` run on real Windows files. Sessions, engines and the command do not run there |
+| Windows | Audio, journal, state machine. The review layer and the Step 1 demo have a CI job that is new in 0.3.0 | Not tested | `test_audio`, `test_journal`, `test_live_core`, `test_review`, and `examples/review_live.py --demo` on Python 3.12. Engines and `local-voice-live` do not run there |
 | Browsers | Current versions with ES modules. Capture needs `AudioWorklet` and a secure page | Headless Chromium, with synthetic audio | None |
 
 Not tested: Intel Macs, Firefox, Safari, mobile browsers, Electron, and any real microphone.

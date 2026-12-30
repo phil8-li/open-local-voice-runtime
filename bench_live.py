@@ -3,11 +3,16 @@
 
 Usage:
     python bench_live.py MANIFEST.json [--engine auto] [--model M] [--vad auto] [--pace 0|1] [--json]
+        [--partial-full-s S] [--continuous] [--decode-ranges]
 
 Reads the same manifest row format as ``bench_wer_cer.py --manifest``. Joins rows
 of each (language, device, noise, model) group with 1 s of low noise into one
 stream and runs a live session. Never prints or logs a reference, hypothesis, or
 file name.
+
+A final is never a first partial. `partial_coverage` counts the utterances that showed
+no partial, so read `without_partial` beside each first-partial latency. `decode_audio`
+counts the audio that the session asked the engine to decode.
 """
 
 from __future__ import annotations
@@ -650,6 +655,70 @@ def summarize_samples(samples: Sequence[float]) -> dict[str, float | int | None]
     }
 
 
+class ContinuousVad:
+    """Hears speech in every frame: a recording without a pause."""
+
+    frame_samples = _FRAME_SAMPLES
+    name = "continuous"
+
+    def probability(self, frame: bytes) -> float:
+        return 1.0
+
+    def reset(self) -> None:
+        pass
+
+
+def prefix_error(preview: Sequence[str], final: Sequence[str]) -> float:
+    """Edit distance of a preview to the best matching start of the final, as a share of the preview."""
+    if not preview:
+        return 0.0
+    row = list(range(len(final) + 1))
+    for i, token in enumerate(preview, 1):
+        previous, row = row, [i]
+        for j, other in enumerate(final, 1):
+            row.append(
+                min(previous[j] + 1, row[-1] + 1, previous[j - 1] + (token != other))
+            )
+    return min(row) / len(preview)
+
+
+def _summarize_prefix_errors(errors: Sequence[float]) -> dict[str, float | int | None]:
+    return {
+        "partials": len(errors),
+        "mean": round(sum(errors) / len(errors), 6) if errors else None,
+    }
+
+
+def summarize_ranges(
+    ranges: Sequence[tuple[int, int, bool]],
+) -> dict[str, float | int]:
+    """Audio sent to the engine. Repeated: what was sent beyond the first time, so sent minus unique."""
+    unique = end = 0
+    for start, stop, _ in sorted(ranges):
+        unique += max(0, stop - max(start, end))
+        end = max(end, stop)
+    partial = sum(stop - start for start, stop, final in ranges if not final)
+    final_samples = sum(stop - start for start, stop, final in ranges if final)
+    sent = partial + final_samples
+    return {
+        "partial_requests": sum(not final for *_, final in ranges),
+        "partial_seconds": round(partial / SAMPLE_RATE, 3),
+        "final_requests": sum(final for *_, final in ranges),
+        "final_seconds": round(final_samples / SAMPLE_RATE, 3),
+        "sent_seconds": round(sent / SAMPLE_RATE, 3),
+        "unique_seconds": round(unique / SAMPLE_RATE, 3),
+        "repeated_seconds": round((sent - unique) / SAMPLE_RATE, 3),
+    }
+
+
+def _add_up(parts: Sequence[dict[str, Any] | None]) -> dict[str, Any] | None:
+    """The sum of counters with the same names. Unknown when one part is unknown."""
+    known = [part for part in parts if part is not None]
+    if not known or len(known) < len(parts):
+        return None
+    return {name: round(sum(part[name] for part in known), 3) for name in known[0]}
+
+
 def _read_audio_pcm(path: Path, row_idx: int) -> bytes:
     """Read a WAV (or soundfile-supported audio) as 16 kHz mono PCM16 bytes without leaking paths."""
     try:
@@ -803,7 +872,9 @@ class _VirtualClockController:
         self._stopped = False
         self._submitted_count = 0
         self._call_done_t: dict[tuple[int, int, bool], float] = {}
+        self._partial_done_t: dict[int, float] = {}
         self._job_keys: dict[int, tuple[int, int, bool]] = {}
+        self.ranges: list[tuple[int, int, bool]] = []  # What the session asked for, also when it withdrew it later.
 
     def stop(self) -> None:
         with self._cond:
@@ -822,8 +893,17 @@ class _VirtualClockController:
     def done_time(
         self, start_sample: int, end_sample: int, final: bool
     ) -> float | None:
+        """A partial can decode only the end of its utterance, so its end names it. No two have the same one."""
         with self._cond:
-            return self._call_done_t.get((start_sample, end_sample, final))
+            if final:
+                return self._call_done_t.get((start_sample, end_sample, True))
+            return self._partial_done_t.get(end_sample)
+
+    def _finished(self, key: tuple[int, int, bool], done_t: float) -> None:
+        self._virtual_free = done_t
+        self._call_done_t[key] = done_t
+        if not key[2]:
+            self._partial_done_t[key[1]] = done_t
 
     def wrap_engine_factory(self, base_factory: Callable[[], Any]) -> Callable[[], Any]:
         ctrl = self
@@ -853,8 +933,7 @@ class _VirtualClockController:
                         with ctrl._cond:
                             start_t = max(req_t, ctrl._virtual_free)
                             done_t = start_t + dt
-                            ctrl._virtual_free = done_t
-                            ctrl._call_done_t[key] = done_t
+                            ctrl._finished(key, done_t)
                             ctrl._measuring = False
                             ctrl._cond.notify_all()
                         raise
@@ -862,8 +941,7 @@ class _VirtualClockController:
                     with ctrl._cond:
                         start_t = max(req_t, ctrl._virtual_free)
                         done_t = start_t + dt
-                        ctrl._virtual_free = done_t
-                        ctrl._call_done_t[key] = done_t
+                        ctrl._finished(key, done_t)
                         ctrl._measuring = False
                         hold: dict[str, Any] = {
                             "key": key,
@@ -949,6 +1027,7 @@ class _VirtualClockController:
                 host_job = super().submit(request, owner=owner, done=_wrapped_done)
                 with ctrl._cond:
                     ctrl._job_keys[host_job] = req_key
+                    ctrl.ranges.append(req_key)
                 return host_job
 
             def withdraw(self, job: int) -> None:
@@ -995,6 +1074,22 @@ class _VirtualClockController:
                 self._cond.wait(timeout=0.05)
 
 
+def _recording_host(
+    engine_factory: Callable[[], Any], ranges: list[tuple[int, int, bool]]
+) -> Any:
+    """The host that a session makes for itself, with a note of each request."""
+    from local_voice_runtime.host import EngineHost
+
+    class _RecordingHost(EngineHost):
+        def submit(self, request: Any, *, owner: Any, done: Any) -> int:
+            job = super().submit(request, owner=owner, done=done)
+            end = request.start_sample + len(request.pcm) // 2
+            ranges.append((request.start_sample, end, bool(request.final)))
+            return job
+
+    return _RecordingHost(engine_factory)
+
+
 def run_live_manifest(
     manifest_path: Path,
     *,
@@ -1004,8 +1099,12 @@ def run_live_manifest(
     pace: int = 0,
     session_cls: type[Any] | None = None,
     clock: Callable[[], float] | None = None,
+    decode_ranges: bool = False,
 ) -> dict[str, Any]:
-    """Run live streaming evaluation over a manifest, returning grouped aggregates only."""
+    """Run live streaming evaluation over a manifest, returning grouped aggregates only.
+
+    `decode_ranges` adds each (start_sample, end_sample, final) that the engine was asked for.
+    """
     if pace not in (0, 1):
         raise ValueError("Expected pace to be 0 (virtual clock) or 1 (real-time)")
 
@@ -1043,6 +1142,17 @@ def run_live_manifest(
 
     now_fn = clock or time.perf_counter
     results: list[dict[str, Any]] = []
+    group_ranges: list[list[tuple[int, int, bool]] | None] = []
+    pooled: dict[str, list[float]] = {
+        name: []
+        for name in (
+            "first_partial",
+            "first_any_partial",
+            "endpoint_to_final",
+            "speech_end_to_final",
+            "prefix_errors",
+        )
+    }
 
     for key, items in grouped.items():
         language, device, noise, model_label, sample_origin = key
@@ -1092,15 +1202,16 @@ def run_live_manifest(
         end_event: list[End] = []
         t_start = now_fn()
 
-        use_virtual_driver = (
-            pace == 0
-            and clock is None
-            and callable(engine_factory)
+        own_host = (
+            callable(engine_factory)
             and live_session_cls is not None
             and issubclass(session_cls, live_session_cls)
         )
+        use_virtual_driver = pace == 0 and clock is None and own_host
         controller: _VirtualClockController | None = None
-        virtual_host: Any = None
+        bench_host: Any = None
+        ranges: list[tuple[int, int, bool]] | None = None
+        partials_without_time = 0
         session_engine: Any = engine_factory
         session_vad: Any = vad
 
@@ -1111,9 +1222,12 @@ def run_live_manifest(
                 session_vad = select_vad()
             frame_samples = int(getattr(session_vad, "frame_samples", _FRAME_SAMPLES))
             controller = _VirtualClockController(frame_samples=frame_samples)
-            virtual_host = controller.make_host(engine_factory)
-            session_engine = virtual_host
+            session_engine = bench_host = controller.make_host(engine_factory)
             session_vad = controller.wrap_vad(session_vad)
+            ranges = controller.ranges
+        elif own_host:
+            ranges = []
+            session_engine = bench_host = _recording_host(engine_factory, ranges)
 
         endpoint_tail_s_ev = (
             0.0
@@ -1122,6 +1236,7 @@ def run_live_manifest(
         )
 
         def on_event(event: Event) -> None:
+            nonlocal partials_without_time
             if isinstance(event, Problem):
                 problems.append(event)
                 if controller is not None:
@@ -1138,6 +1253,7 @@ def run_live_manifest(
                         event.start_sample, event.end_sample, False
                     )
                     if done_t is None:
+                        partials_without_time += 1
                         return
                     partials_by_index.setdefault(event.index, []).append(
                         (done_t, event)
@@ -1209,8 +1325,8 @@ def run_live_manifest(
                 controller.finish_feeding()
             finish_report = session.finish()
         finally:
-            if virtual_host is not None:
-                virtual_host.close()
+            if bench_host is not None:
+                bench_host.close()
         wall_elapsed = time.perf_counter() - wall_start
 
         speech_commits = [(ts, c) for ts, c in commits_with_time if c.kind == "speech"]
@@ -1260,6 +1376,24 @@ def run_live_manifest(
 
         # Per-utterance latency & stability metrics.
         first_partial_ms: list[float] = []
+        first_any_partial_ms: list[float] = []
+        prefix_errors: list[float] = []
+        coverage = dict.fromkeys(
+            (
+                "utterances",  # With words in the final.
+                "with_partial",  # At least one partial with text came before the final.
+                "without_partial",  # None did. The time of the final does not stand in for it.
+                "first_word_never_matched",  # They came, but none starts like the final: not in first_partial.
+                "partials",
+                "partials_after_final",
+                "partials_without_time",
+            ),
+            0,
+        )
+        coverage["partials_without_time"] = partials_without_time
+        coverage["partials"] = partials_without_time + sum(
+            map(len, partials_by_index.values())
+        )
         endpoint_final_ms: list[float] = []
         speech_end_final_ms: list[float] = []
         stable_utterances = 0
@@ -1279,15 +1413,35 @@ def run_live_manifest(
             )
             final_first = _first_token(commit.text, language)
             utter_partials = partials_by_index.get(commit.index, [])
+            in_time = [
+                (max(0.0, (p_time - onset_s) * 1000.0), p.stable + p.pending)
+                for p_time, p in utter_partials
+                if p_time <= commit_t
+            ]
+            coverage["partials_after_final"] += len(utter_partials) - len(in_time)
             if final_first is not None:
-                for p_time, partial in utter_partials:
-                    if (
-                        p_time <= commit_t
-                        and _first_token(partial.stable + partial.pending, language)
-                        == final_first
-                    ):
-                        first_partial_ms.append(max(0.0, (p_time - onset_s) * 1000.0))
-                        break
+                previews = [(ms, text) for ms, text in in_time if text.strip()]
+                coverage["utterances"] += 1
+                coverage["with_partial" if previews else "without_partial"] += 1
+                if previews:
+                    first_any_partial_ms.append(previews[0][0])
+                    matched = next(
+                        (
+                            ms
+                            for ms, text in previews
+                            if _first_token(text, language) == final_first
+                        ),
+                        None,
+                    )
+                    if matched is None:
+                        coverage["first_word_never_matched"] += 1
+                    else:
+                        first_partial_ms.append(matched)
+                final_tokens = _tokenize_normalized(commit.text, language)
+                prefix_errors.extend(
+                    prefix_error(_tokenize_normalized(text, language), final_tokens)
+                    for _, text in previews
+                )
 
             # Endpoint: audio time when endpoint_ms of silence completed.
             if commit.forced:
@@ -1382,9 +1536,13 @@ def run_live_manifest(
             "script_mismatch": count_script_mismatch(full_ref, full_hyp),
             "latency_ms": {
                 "first_partial": summarize_samples(first_partial_ms),
+                "first_any_partial": summarize_samples(first_any_partial_ms),
                 "endpoint_to_final": summarize_samples(endpoint_final_ms),
                 "speech_end_to_final": summarize_samples(speech_end_final_ms),
             },
+            "partial_coverage": coverage,
+            "partial_prefix_error": _summarize_prefix_errors(prefix_errors),
+            "decode_audio": None if ranges is None else summarize_ranges(ranges),
             "stable_words_wrong": {
                 "revised_utterances": stable_revised,
                 "stable_utterances": stable_utterances,
@@ -1396,6 +1554,24 @@ def run_live_manifest(
         if entity_recall:
             entry["entity_recall"] = entity_recall
         results.append(entry)
+        group_ranges.append(ranges)
+        pooled["first_partial"] += first_partial_ms
+        pooled["first_any_partial"] += first_any_partial_ms
+        pooled["endpoint_to_final"] += endpoint_final_ms
+        pooled["speech_end_to_final"] += speech_end_final_ms
+        pooled["prefix_errors"] += prefix_errors
+
+    prefix_all = pooled.pop("prefix_errors")
+    summary = {
+        "latency_ms": {name: summarize_samples(vals) for name, vals in pooled.items()},
+        "partial_coverage": _add_up([grp["partial_coverage"] for grp in results]),
+        "partial_prefix_error": _summarize_prefix_errors(prefix_all),
+        "decode_audio": _add_up([grp["decode_audio"] for grp in results]),
+    }
+    if decode_ranges:
+        for grp, ranges in zip(results, group_ranges):
+            if ranges is not None:
+                grp["decode_audio"]["ranges"] = [list(item) for item in ranges]
 
     return {
         "normalizer": NORMALIZER,
@@ -1403,6 +1579,7 @@ def run_live_manifest(
         "pace": pace,
         "clock_mode": "real-time" if pace == 1 else "virtual",
         "groups": results,
+        "pooled": summary,
         "process_max_rss_kib": _max_rss_kib(),
     }
 
@@ -1414,11 +1591,17 @@ def _format_human(report: dict[str, Any]) -> str:
         f"max_rss_kib={report['process_max_rss_kib']}"
     ]
     for grp in report["groups"]:
-        lat = grp["latency_ms"]
+        lat, seen, audio = (
+            grp["latency_ms"],
+            grp["partial_coverage"],
+            grp["decode_audio"],
+        )
         extra = ""
+        if audio is not None:
+            extra = f" | engine_audio_s={audio['sent_seconds']} repeated_s={audio['repeated_seconds']}"
         if grp.get("state") != "completed" or grp.get("problems") or grp.get("gaps"):
             codes = ",".join(p["code"] for p in grp.get("problems", [])) or "none"
-            extra = (
+            extra += (
                 f" | state={grp.get('state')} problems={codes} "
                 f"gaps={grp.get('gaps', 0)} missing_s={grp.get('missing_seconds', 0.0)}"
             )
@@ -1427,6 +1610,7 @@ def _format_human(report: dict[str, Any]) -> str:
             f"| {grp['metric']} raw={grp['raw']['rate'] * 100:.2f}% norm={grp['normalized']['rate'] * 100:.2f}% "
             f"| rtf={grp['real_time_factor']:.3f} "
             f"| first_partial_med={lat['first_partial']['median']}ms "
+            f"without_partial={seen['without_partial']}/{seen['utterances']} "
             f"| endpoint_final_med={lat['endpoint_to_final']['median']}ms "
             f"| speech_end_final_med={lat['speech_end_to_final']['median']}ms"
             f"{extra}"
@@ -1461,6 +1645,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="0=virtual clock, 1=real-time 1x pacing",
     )
     parser.add_argument(
+        "--partial-full-s",
+        type=float,
+        default=LiveOptions().partial_full_s,
+        help="Length up to which a partial decodes the whole utterance (30: always)",
+    )
+    parser.add_argument(
+        "--continuous",
+        action="store_true",
+        help="Hear speech in every frame, as in a recording without a pause",
+    )
+    parser.add_argument(
+        "--decode-ranges",
+        action="store_true",
+        help="Add [start_sample, end_sample, final] of each engine request to the JSON report",
+    )
+    parser.add_argument(
         "--json", action="store_true", dest="as_json", help="Print JSON report"
     )
     args = parser.parse_args(argv)
@@ -1469,12 +1669,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     from local_voice_runtime.vad import select_vad
 
     engine_factory = select_engine(args.engine, model=args.model)
-    vad = select_vad(args.vad)
+    vad = ContinuousVad() if args.continuous else select_vad(args.vad)
     report = run_live_manifest(
         args.manifest,
         engine_factory=engine_factory,
         vad=vad,
+        options=LiveOptions(partial_full_s=args.partial_full_s),
         pace=args.pace,
+        decode_ranges=args.decode_ranges,
     )
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=True))

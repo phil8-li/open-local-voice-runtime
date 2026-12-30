@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createHeadlessTranscriptConsumer, createLongAudioSession, joinTranscript } from "@phil8-li/open-local-voice-runtime"
 import {
-  createTranscriptDisplaySession as session, formatTranscriptDisplay as format, mapDisplayToRaw, mapRawToDisplay, toCodePointOffset, toUtf16Offset,
+  createTranscriptDisplaySession as session, formatTranscriptDisplay as format, joinPunctuation, mapDisplayToRaw, mapRawToDisplay, toCodePointOffset, toUtf16Offset,
 } from "@phil8-li/open-local-voice-runtime/display"
 
 const continuous = parts => parts.map(text => ({ text, continuity: "continuous" }))
@@ -568,4 +568,77 @@ test("64 pending segments settle once; a hard cut cannot join full-width numbers
   assert.equal(tail.displayText, " ．１４")
   assert.equal(tail.spans[0].continuity, "unknown")
   assert.equal(tail.firstIndex, 64)
+})
+
+test("joinPunctuation handles punctuation and spacing boundaries without mutating characters", () => {
+  const cases = [
+    [["增长１０％", "-5%"], "增长１０％ -5%"],
+    [["12:", "05"], "12:05"],
+    [["3．", "14"], "3．14"],
+    [["12", ":05"], "12:05"],
+    [["12", ":", "05"], "12:05"],
+    [["１２：", "０５"], "１２：０５"],
+    [["3.", "14"], "3.14"],
+    [["3", ".14"], "3.14"],
+    [["3", "．", "14"], "3．14"],
+    [["Step 3.", "14 items"], "Step 3.14 items"],
+    [["10", "20"], "10 20"],
+    [["１０", "２０"], "１０ ２０"],
+    [["1,", "200"], "1, 200"],
+    [["use", ".NET"], "use .NET"],
+    [["costs", ".5"], "costs .5"],
+    [["10", "%"], "10%"],
+    [["１０", "％"], "１０％"],
+    [["10", "‰"], "10‰"],
+    [["10%", "-5%"], "10% -5%"],
+    [["10%", "+5%"], "10% +5%"],
+    [["10%", "5%"], "10% 5%"],
+    [["增长１０％", "－５％"], "增长１０％ －５％"],
+    [["增长１０％", "＋５％"], "增长１０％ ＋５％"],
+    [["增长１０％", "5%"], "增长１０％ 5%"],
+    [["增长１０％", "左右"], "增长１０％左右"],
+    [["增长１０％", "hello"], "增长１０％ hello"],
+    [["增长１０％", ")"], "增长１０％)"],
+    [["增长１０％", "，"], "增长１０％，"],
+    [["hello", "(", "world", ")"], "hello (world)"],
+    [["hello", "（", "世界", "）"], "hello（世界）"],
+    [["“", "ok", "”"], "“ok”"],
+    [["‘", "a", "’"], "‘a’"],
+    [["[", "1", "]"], "[1]"],
+    [["你好，", "3个"], "你好，3个"],
+    [["你好", "，", "世界"], "你好，世界"],
+    [["你好", "世界"], "你好世界"],
+    [["你好", "𠀀"], "你好𠀀"],
+    [["𠀀", "好"], "𠀀好"],
+    [["你好", "３个"], "你好 ３个"],
+    [["hello", ",", "world"], "hello, world"],
+    [["hello", "!", "next"], "hello! next"],
+    [["costs", "$100", "."], "costs $100."],
+    [["(", "$12.", "50", ")"], "($12.50)"],
+    [["总计：", "￥100"], "总计：￥100"],
+    [["temp", "-5", "C"], "temp -5 C"],
+    [["10", "-5"], "10 -5"],
+    [["我们在", "第3章"], "我们在第3章"],
+    [["完成了", "约5分钟"], "完成了约5分钟"],
+    [["他说", "在5点"], "他说在5点"],
+    [["增长１０％", "约5倍"], "增长１０％约5倍"],
+    [["我们在", "A5纸"], "我们在 A5纸"],
+    [["你好", "-5"], "你好 -5"],
+    [["hello  ", "  world"], "hello    world"],
+    [["", "12:", "", "05", ""], "12:05"],
+    [[], ""],
+    [["a\ud800", "b"], "a� b"],
+  ]
+  for (const [parts, expected] of cases) {
+    assert.equal(joinPunctuation(parts), expected, JSON.stringify(parts))
+  }
+  assert.throws(() => joinPunctuation([123]), TypeError)
+
+  const pick = generator()
+  const tokens = ["增长１０％", "-5%", "12:", "05", "3．", "14", "你好", "，", "(", ")", "（", "）", "“", "”", "$10", " ", "", "𠀀", "ok", "."]
+  for (let i = 0; i < 5000; i++) {
+    const parts = Array.from({ length: 1 + pick(6) }, () => tokens[pick(tokens.length)])
+    const joined = joinPunctuation(parts)
+    assert.equal(joined.replace(/\s+/gu, ""), parts.join("").replace(/\s+/gu, ""))
+  }
 })

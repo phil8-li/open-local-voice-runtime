@@ -1,17 +1,17 @@
 # Open Local Voice Runtime — Setup Runbook for Coding Agents & Developers
 
-This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** `v0.2.1` (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`).
+This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** `v0.3.0` (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`).
 
 ## Prerequisites
 
 - **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; `typescript` is a devDependency for building).
-- **Python offline decoder**: Python 3.10+ (the standard library runs the 417 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
+- **Python offline decoder**: Python 3.10+ (the standard library runs the 560 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
 - **Audio conversion (optional)**: `ffmpeg` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
 
 ## Path 1 — Install the TypeScript package (no Python required)
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/b9573f2ce4ff6e54d32c9e756d575ba5ad5efa8e
 ```
 
 ### Smoke verification (Node 24+ ESM)
@@ -74,7 +74,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (491 tests)
+## Run full repository verification (726 tests)
 
 ```sh
 npm ci
@@ -85,8 +85,8 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 74 passing Node 24 tests, 0 failures.
-- `python3 -m unittest -v`: 417 Python tests, 0 failures. Tests of an engine that is not installed are skipped.
+- `npm test`: 166 passing Node 24 tests, 0 failures.
+- `python3 -m unittest -v`: 560 Python tests, 0 failures. Tests of an engine that is not installed are skipped.
 - `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 
 ## Failure handling & consumer rules

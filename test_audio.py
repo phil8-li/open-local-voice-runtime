@@ -804,5 +804,91 @@ class AudioReaderTests(unittest.TestCase):
                     self.assertEqual(b"".join(got2), full[16000 * 2 :])
 
 
+
+class AreaModeTests(unittest.TestCase):
+    def _convert(self, rate: int, channels: int, fmt: str, raw: bytes, *, use_np: bool) -> list[int]:
+        with patch.object(audio_mod, "_np", audio_mod._np if use_np else None):
+            norm = PcmNormalizer(rate, channels, fmt, mode="area")
+            chunks = norm.push(raw) + norm.flush()
+            pcm = b"".join(c.pcm for c in chunks)
+            return list(struct.unpack(f"<{len(pcm) // 2}h", pcm))
+
+    def test_required_vectors_mix_before_clamp(self) -> None:
+        backends = [False, True] if audio_mod._np is not None else [False]
+        for use_np in backends:
+            with self.subTest(use_np=use_np):
+                for rate, frames in ((44100, 882), (48000, 960), (16000, 320)):
+                    raw = struct.pack(f"<{frames * 2}f", *([1.5, -0.5] * frames))
+                    out = self._convert(rate, 2, "f32", raw, use_np=use_np)
+                    expected_len = (frames * SAMPLE_RATE + rate - 1) // rate
+                    self.assertEqual(len(out), expected_len)
+                    self.assertTrue(all(v == 16384 for v in out), f"{rate} Hz")
+                edge_raw = struct.pack("<5f", -2.0, 2.0, math.nan, math.inf, -math.inf)
+                self.assertEqual(
+                    self._convert(16000, 1, "f32", edge_raw, use_np=use_np),
+                    [-32768, 32767, 0, 0, 0],
+                )
+
+    def test_invalid_mode_and_filter_nan_unchanged(self) -> None:
+        with self.assertRaises(InvalidAudioError):
+            PcmNormalizer(16000, 1, "f32", mode="box")  # type: ignore[arg-type]
+        norm = PcmNormalizer(16000, 1, "f32", mode="filter")
+        with self.assertRaises(InvalidAudioError):
+            norm.push(struct.pack("<f", math.nan))
+
+    def test_s24_and_s32_mix_without_early_rounding(self) -> None:
+        backends = [False, True] if audio_mod._np is not None else [False]
+        s24_raw = b"".join(v.to_bytes(3, "little", signed=True) for v in (128, 127, 200, 200))
+        s32_raw = struct.pack("<4i", 32768, 32767, 50000, 50000)
+        for use_np in backends:
+            self.assertEqual(self._convert(16000, 2, "s24", s24_raw, use_np=use_np), [0, 1])
+            self.assertEqual(self._convert(16000, 2, "s32", s32_raw, use_np=use_np), [0, 1])
+
+    def test_py_and_np_parity_split_invariance_and_jumps(self) -> None:
+        rng = random.Random(20261230)
+        for rate in (8000, 11025, 16000, 22050, 44100, 48000, 96000):
+            for channels in (1, 2, 3, 6):
+                frames = 173
+                vals = [rng.uniform(-1.8, 1.8) for _ in range(frames * channels)]
+                if rate == 16000 and channels == 2:
+                    vals[0] = math.nan
+                    vals[1] = math.inf
+                raw = struct.pack(f"<{len(vals)}f", *vals)
+                py_out = self._convert(rate, channels, "f32", raw, use_np=False)
+                if audio_mod._np is not None:
+                    np_out = self._convert(rate, channels, "f32", raw, use_np=True)
+                    self.assertEqual(py_out, np_out, f"py vs np {rate} Hz {channels} ch")
+                norm = PcmNormalizer(rate, channels, "f32", mode="area")
+                step_bytes = channels * 4
+                got = bytearray()
+                pos = 0
+                while pos < len(raw):
+                    take = min(len(raw) - pos, rng.randint(1, 13) * step_bytes)
+                    for c in norm.push(raw[pos : pos + take]):
+                        got.extend(c.pcm)
+                    pos += take
+                for c in norm.flush():
+                    got.extend(c.pcm)
+                self.assertEqual(list(struct.unpack(f"<{len(got) // 2}h", got)), py_out)
+                self.assertEqual(norm.flush(), [])
+
+        raw48 = struct.pack("<1200f", *(((i % 9) - 4) * 0.35 for i in range(1200)))
+        norm = PcmNormalizer(48000, 1, "f32", mode="area")
+        c1 = norm.push(raw48[: 300 * 4], frame_index=20)
+        self.assertEqual(norm.push(raw48[100 * 4 : 250 * 4], frame_index=120), [])
+        c2 = norm.push(raw48[600 * 4 :], frame_index=620) + norm.flush()
+        self.assertEqual(c1[0].start_sample, 0)
+        self.assertEqual(c2[-1].start_sample + len(c2[-1].pcm) // 2, 400)
+
+        # Large push (> _PUSH_BLOCK_FRAMES) matches pure-Python and NumPy
+        big_frames = audio_mod._PUSH_BLOCK_FRAMES + 513
+        big_raw = struct.pack(f"<{big_frames * 2}f", *([1.5, -0.5] * big_frames))
+        backends = [False, True] if audio_mod._np is not None else [False]
+        for use_np in backends:
+            out = self._convert(48000, 2, "f32", big_raw, use_np=use_np)
+            self.assertEqual(len(out), (big_frames * SAMPLE_RATE + 48000 - 1) // 48000)
+            self.assertTrue(all(v == 16384 for v in out))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@
 
 - Site: https://phil8-li.github.io/open-local-voice-runtime/
 - Repository: https://github.com/phil8-li/open-local-voice-runtime
-- Packages: `@phil8-li/open-local-voice-runtime` / `open-local-voice-runtime` v0.2.1 (MIT)
+- Packages: `@phil8-li/open-local-voice-runtime` / `open-local-voice-runtime` v0.3.0 (MIT)
 - Author: Phil Li (Haoyang Li) — https://www.haoyangli.com
 - Index: https://phil8-li.github.io/open-local-voice-runtime/llms.txt
 
@@ -12,11 +12,11 @@
 
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime v0.2.1 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds partial text, fast finals, named gaps and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM stream validation and recording-isolation session library (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime v0.3.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds windowed partial text, fast finals, named gaps, an optional guarded post-utterance review layer, and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM unified disconnect-safe receiver, PCM normalizer, display layer, and review layer (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
 
 - **Author:** [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
 - **License:** MIT
-- **Version:** v0.2.1 (active 0.x release)
+- **Version:** v0.3.0 (active 0.x release)
 - **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
 - **Repository:** https://github.com/phil8-li/open-local-voice-runtime
 - **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
@@ -30,7 +30,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 | Metric | Verified value |
 | --- | --- |
-| Automated tests | 491 total (417 Python `unittest` + 74 Node 24 TypeScript) |
+| Automated tests | 726 total (560 Python `unittest` + 166 Node 24 TypeScript) |
 | Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
 | Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
 | Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
@@ -41,7 +41,10 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 ## Capabilities
 
-- Live sessions on any engine that transcribes clips: stable and pending partial text, a final decode that starts before the endpoint, retries, cancellation and named gaps
+- Live sessions on any engine that transcribes clips: windowed partial text (partial_full_s=4 cuts repeated partial audio >10x on 20 s continuous speech), full-utterance fast finals, retries, cancellation and named gaps
+- Optional post-utterance display review layer (@phil8-li/open-local-voice-runtime/review and local_voice_runtime.review) with deterministic 15-rule guardrails against number, negation and repetition edits, offline glossary reviewer, CLI --review-terms, and one-step undo without altering recognized text
+- Unified disconnect-safe TypeScript transcript receiver (createTranscriptReceiver) supporting both segmentIndex and segmentId streams, omitted recordingId, preserved finals across reconnects, and explicit segment-overflow errors
+- Optional display formatting (@phil8-li/open-local-voice-runtime/display and local_voice_runtime.display) including joinPunctuation / join_punctuation and PCM area resampling mode (mix before clamp) with Python/TypeScript parity
 - Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default
 - Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves
 - Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)
@@ -81,7 +84,7 @@ local-voice clip.wav
 ### TypeScript recording-isolated voice sessions
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/b9573f2ce4ff6e54d32c9e756d575ba5ad5efa8e
 ```
 
 ```ts
@@ -111,18 +114,18 @@ console.log(rec.drainEvents()[0]?.text); // Go forward ten meters.
 
 # Open Local Voice Runtime — Setup Runbook for Coding Agents & Developers
 
-This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** `v0.2.1` (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`).
+This runbook provides exact, deterministic commands to install, verify, and integrate **Open Local Voice Runtime** `v0.3.0` (`@phil8-li/open-local-voice-runtime` and Python `open-local-voice-runtime`) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`).
 
 ## Prerequisites
 
 - **TypeScript / ESM runtime**: Node.js 24+ (zero runtime npm dependencies; `typescript` is a devDependency for building).
-- **Python offline decoder**: Python 3.10+ (the standard library runs the 417 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
+- **Python offline decoder**: Python 3.10+ (the standard library runs the 560 tests; tests of an installed engine skip without it; `pocketsphinx>=5.0.4,<6` is installed when running `pip install .` for default US English CPU decoding).
 - **Audio conversion (optional)**: `ffmpeg` to normalize recordings into mono 16 kHz signed 16-bit LE PCM WAV.
 
 ## Path 1 — Install the TypeScript package (no Python required)
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/b9573f2ce4ff6e54d32c9e756d575ba5ad5efa8e
 ```
 
 ### Smoke verification (Node 24+ ESM)
@@ -185,7 +188,7 @@ Add live text and a multilingual engine:
 .venv/bin/local-voice-live transcribe clip.wav
 ```
 
-## Run full repository verification (491 tests)
+## Run full repository verification (726 tests)
 
 ```sh
 npm ci
@@ -196,8 +199,8 @@ python3 bench_wer_cer.py --json
 ```
 
 Expected results:
-- `npm test`: 74 passing Node 24 tests, 0 failures.
-- `python3 -m unittest -v`: 417 Python tests, 0 failures. Tests of an engine that is not installed are skipped.
+- `npm test`: 166 passing Node 24 tests, 0 failures.
+- `python3 -m unittest -v`: 560 Python tests, 0 failures. Tests of an engine that is not installed are skipped.
 - `git diff --exit-code dist/`: clean (compiled `dist/` matches `src/`).
 
 ## Failure handling & consumer rules
@@ -268,9 +271,9 @@ The live runtime reads PCM WAV, RF64 and BW64 files of any length, from 8 to 192
 
 In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: "backpressure" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal.
 
-### How do I install Open Local Voice Runtime v0.2.1?
+### How do I install Open Local Voice Runtime v0.3.0?
 
-Open Local Voice Runtime is not published on npm or PyPI. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e), or clone the repository in Python 3.10+ and run pip install '.[mlx]' on Apple silicon, pip install '.[whisper]' on other CPUs, or pip install . for PocketSphinx.
+Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demo first by cloning the repo and running python3 examples/review_live.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/b9573f2ce4ff6e54d32c9e756d575ba5ad5efa8e), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[whisper]' on other CPUs, or pip install . for PocketSphinx.
 
 ### Which runtimes, operating systems, and engines are verified?
 

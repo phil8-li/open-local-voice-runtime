@@ -199,6 +199,7 @@ class LiveOptions:
     max_buffered_s: float = 60
     stable_holdback: int = 2  # Trailing units (a CJK character or a word) kept pending.
     overflow: Literal["reject", "gap"] = "reject"
+    partial_full_s: float = 4  # Up to this length a partial decodes the whole utterance, then about its last second.
 
     def __post_init__(self) -> None:
         for name in (
@@ -229,6 +230,9 @@ class LiveOptions:
             )
         if self.overflow not in ("reject", "gap"):
             raise ValueError("Expected overflow to be reject or gap")
+        full = self.partial_full_s
+        if isinstance(full, bool) or not isinstance(full, (int, float)) or not 0 <= full <= MAX_UTTERANCE_SECONDS:
+            raise ValueError(f"partial_full_s must be from 0 to {MAX_UTTERANCE_SECONDS}")
 
 
 def is_cjk(char: str) -> bool:

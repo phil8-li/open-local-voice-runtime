@@ -318,3 +318,51 @@ test("encodePcm16 writes little endian", () => {
   assert.deepEqual([...encodePcm16(Int16Array.of(1, -2, 0x1234, -32768))], [1, 0, 254, 255, 0x34, 0x12, 0, 128])
   assert.equal(encodePcm16(Int16Array.of(1, 2, 3).subarray(1)).length, 4)
 })
+
+test("area mode mixes channels before clamping on required vectors", () => {
+  for (const sampleRate of [44100, 48000, 16000]) {
+    const frames = sampleRate === 44100 ? 882 : sampleRate === 48000 ? 960 : 320
+    const stereo = new Float32Array(frames * 2)
+    for (let i = 0; i < frames; i++) {
+      stereo[2 * i] = 1.5
+      stereo[2 * i + 1] = -0.5
+    }
+    const out = convert({ sampleRate, channels: 2, mode: "area" }, [stereo])
+    assert.equal(out.length, Math.ceil(frames * 16000 / sampleRate))
+    assert.ok(out.every((sample) => sample === 16384), `${sampleRate} Hz stereo constant`)
+    const planar = [new Float32Array(frames).fill(1.5), new Float32Array(frames).fill(-0.5)]
+    assert.deepEqual(convert({ sampleRate, channels: 2, mode: "area" }, [planar]), out)
+  }
+  const edge = convert({ sampleRate: 16000, channels: 1, mode: "area" }, [Float32Array.of(-2, 2, NaN, Infinity, -Infinity)])
+  assert.deepEqual([...edge], [-32768, 32767, 0, 0, 0])
+  assert.throws(() => createPcmNormalizer({ sampleRate: 16000, mode: "box" }), RangeError)
+})
+
+test("area mode is split-invariant and handles jumps and overlaps", () => {
+  const pick = lehmer(29)
+  for (const sampleRate of [8000, 11025, 16000, 22050, 44100, 48000, 96000]) {
+    for (const channels of [1, 2, 3, 6]) {
+      const frames = 257
+      const input = Float32Array.from({ length: frames * channels }, () => ((pick(40001) - 20000) / 10000))
+      const expected = digest(convert({ sampleRate, channels, mode: "area" }, [input]))
+      const pcm = createPcmNormalizer({ sampleRate, channels, mode: "area" })
+      const chunks = []
+      for (let frame = 0; frame < frames;) {
+        const count = Math.min(frames - frame, 1 + pick(17))
+        chunks.push(...pcm.push(input.subarray(frame * channels, (frame + count) * channels), 50 + frame))
+        frame += count
+      }
+      chunks.push(...pcm.flush())
+      assert.equal(digest(tiled(chunks)), expected, `${sampleRate} Hz, ${channels} ch`)
+      assert.deepEqual(pcm.flush(), [])
+    }
+  }
+  // Jump and repeated frames in area mode
+  const input = Float32Array.from({ length: 1200 }, (_, i) => (i % 7 - 3) * 0.4)
+  const pcm = createPcmNormalizer({ sampleRate: 48000, mode: "area" })
+  const head = pcm.push(input.subarray(0, 300), 10)
+  assert.deepEqual(pcm.push(input.subarray(100, 250), 110), [])
+  const after = [...pcm.push(input.subarray(600), 610), ...pcm.flush()]
+  assert.equal(head[0].startSample, 0)
+  assert.equal(after.at(-1).startSample + after.at(-1).samples.length, 400)
+})

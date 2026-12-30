@@ -38,6 +38,7 @@ from .contracts import (
     Recognition,
     StoredRecording,
     TimedWord,
+    is_cjk,
 )
 
 ONSET = 0.5  # Two frames above this start an utterance, or continue one after silence.
@@ -47,6 +48,8 @@ FREE_SECONDS = 2.5  # Part of the buffer that waiting silence never fills, so th
 MAX_FINALS = 4  # Finals of one session at the engine host. The others wait here, in order.
 MAX_ATTEMPTS = 2
 MAX_WAITING_GAPS = 1024
+WINDOW_SECONDS = 1.0  # In a long utterance a partial decodes about this much, and not everything again.
+WINDOW_TAIL_SECONDS = 0.5  # The least audio that such a partial decodes.
 
 HINTS: dict[ErrorCode, str] = {
     "engine-unavailable": "Install or free the engine, then call resume()",
@@ -119,6 +122,14 @@ def _common(a: list[str], b: list[str]) -> int:
     return count
 
 
+def _glued(before: list[str], units: list[str]) -> list[str]:
+    """The units of the next window as they follow `before`: the rule of join_transcript. Windows touch and never
+    overlap, so a word that comes twice was said twice, and nothing is compared or removed."""
+    if not before or not units or (is_cjk(before[-1][-1]) and is_cjk(units[0][0])):
+        return units
+    return split_units(" " + "".join(units))
+
+
 class _Segment:
     """One future commit. A speech segment is ready when it has a result."""
 
@@ -155,6 +166,7 @@ class _Utterance:
 
     __slots__ = (
         "start", "onset", "voiced", "silence", "final", "job", "asked", "previous", "stable", "revision",
+        "window", "anchor", "sealed", "ends",
     )  # fmt: skip
 
     def __init__(self, start: int, onset: int, voiced: bool, silence: int) -> None:
@@ -167,6 +179,10 @@ class _Utterance:
         self.previous: list[str] = []
         self.stable: list[str] = []
         self.revision = 0
+        self.window = start  # Where the last partial started.
+        self.anchor = start  # Where the next one starts, until the window is too long.
+        self.sealed: list[str] = []  # Preview of the audio before the anchor.
+        self.ends: deque[tuple[int, list[str]]] = deque()  # Where the anchor can move: end and text of partials.
 
 
 class LiveCore:
@@ -185,6 +201,9 @@ class LiveCore:
         self._pre_roll = min(options.pre_roll_ms * per_ms, self._limit // 4)
         self._first_partial = options.first_partial_ms * per_ms
         self._interval = max(1, options.partial_interval_ms * per_ms)  # Never the same audio twice.
+        self._full = int(options.partial_full_s * SAMPLE_RATE)
+        self._window_size = int(WINDOW_SECONDS * SAMPLE_RATE)
+        self._window_tail = int(WINDOW_TAIL_SECONDS * SAMPLE_RATE)
         self._endpoint = options.endpoint_ms * per_ms
         # With 0 the final starts at the endpoint: trailing never begins earlier.
         self._speculate = options.speculate_ms * per_ms or self._endpoint
@@ -293,7 +312,7 @@ class LiveCore:
         if owner is None:
             self.late_results += 1
             return []
-        size = (owner.asked if isinstance(owner, _Utterance) else owner.end) - owner.start
+        size = owner.asked - owner.window if isinstance(owner, _Utterance) else owner.end - owner.start
         if not _valid(result, size):
             return self._failed(owner, "engine-failed", "invalid-result")
         actions: list[Action] = []
@@ -457,8 +476,33 @@ class LiveCore:
         self._open = _Utterance(start, onset, True, 0)
         return self._open
 
+    def _window(self, utterance: _Utterance, end: int) -> int:
+        """Where a partial up to `end` starts. A long utterance is not decoded from its start again and again: the
+        window moves to the end of an earlier partial, and the text up to there stays as it was. The final does
+        not use this. It decodes the whole utterance, so what a cut does to a word stays in the preview."""
+        if end - utterance.start <= self._full:
+            return utterance.start
+        ends = utterance.ends
+        if end - utterance.anchor > self._window_size and ends and end - ends[0][0] >= self._window_tail:
+            while len(ends) > 1 and end - ends[1][0] >= self._window_tail:
+                ends.popleft()
+            utterance.anchor, units = ends[0]
+            utterance.sealed = utterance.sealed + _glued(utterance.sealed, units)
+            ends.clear()  # The others began at the old anchor.
+        return utterance.anchor
+
     def _partial(self, utterance: _Utterance, result: Recognition, actions: list[Action]) -> None:
         units = split_units(result.text.strip())
+        ends = utterance.ends
+        ends.append((utterance.asked, units))
+        while len(ends) > 1 and utterance.asked - ends[1][0] >= self._window_tail:
+            ends.popleft()  # A later end is always the better one.
+        if utterance.window > utterance.start:
+            units = utterance.sealed + _glued(utterance.sealed, units)
+            utterance.previous = []  # Stable text grows only from a decode of the whole utterance.
+            if not fits("".join(units), VOICE_STREAM_MAX_TEXT_BYTES):  # Each window fits, all together do not.
+                self.partial_failures += 1
+                return
         if not units and not utterance.revision:
             return
         stable = utterance.stable
@@ -509,7 +553,7 @@ class LiveCore:
         self._job += 1
         owner.job = self._job
         self._jobs[self._job] = owner
-        return Submit(self._job, owner.start, end, final)
+        return Submit(self._job, owner.start if final else owner.window, end, final)
 
     def _advance(self, actions: list[Action]) -> None:
         """Store the head, keep the engine busy, and end when nothing is left."""
@@ -547,6 +591,7 @@ class LiveCore:
             and self._now - max(utterance.asked, utterance.start) >= self._interval
         ):
             utterance.asked = self._now
+            utterance.window = self._window(utterance, self._now)
             actions.append(self._submit(utterance, self._now, False))
 
     def _commit(self, segment: _Segment) -> Commit:

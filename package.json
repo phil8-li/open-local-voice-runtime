@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-local-voice-runtime",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -24,12 +24,17 @@
       "types": "./dist/pcm.d.ts",
       "import": "./dist/pcm.js",
       "default": "./dist/pcm.js"
+    },
+    "./review": {
+      "types": "./dist/review.d.ts",
+      "import": "./dist/review.js",
+      "default": "./dist/review.js"
     }
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs test_pcm.mjs test_hardening.mjs test_package.mjs test_display_baseline.mjs test_display.mjs",
-    "test:smoke": "npm run build && node examples/long.mjs && node examples/live_view.mjs --demo && python3 examples/live.py --demo",
+    "test": "npm run build && node --test test.mjs test_pcm.mjs test_hardening.mjs test_package.mjs test_display_baseline.mjs test_display.mjs test_review.mjs",
+    "test:smoke": "npm run build && node examples/long.mjs && node examples/live_view.mjs --demo && node examples/review_live.mjs --demo && python3 examples/live.py --demo && python3 examples/review_live.py --demo",
     "test:regression": "npm run typecheck && npm test && python3 -m unittest",
     "test:integration": "npm run build && node --test test_package.mjs && python3 -m unittest test_integration test_files test_journal test_examples",
     "test:compatibility": "npm run build && node --test --test-name-pattern=0.1.0 test.mjs && python3 -m unittest test_voice test_long_audio test_examples test_hardening",
