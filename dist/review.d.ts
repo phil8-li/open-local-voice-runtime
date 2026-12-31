@@ -70,7 +70,7 @@ export type ReviewStats = Record<"committed" | "reviewed" | "unchanged" | "skipp
 export type ReviewController = {
     /** Start the review of one final text. The same text again changes nothing; another text throws. */
     commit(utteranceId: string, text: string, context?: Omit<ReviewRequest, "text" | "terms">): ReviewSnapshot;
-    /** Replace the recognized text of one utterance and review it from the start. */
+    /** Replace unlocked text and discard the prior alternatives. A locked display stays unchanged. */
     supersede(utteranceId: string, text: string): ReviewSnapshot;
     /** Stop all reviews that still run, or one of them. An edit that is already shown stays: undo() removes it. */
     cancel(utteranceId?: string): void;

@@ -163,7 +163,7 @@ class FinalTiming:
 
 @dataclass(frozen=True)
 class PartialTiming:
-    """From speech onset to a partial, excluding any pre-roll."""
+    """From speech onset to this partial, excluding pre-roll. Use revision 0 for first-partial latency."""
 
     index: int
     revision: int

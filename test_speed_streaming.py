@@ -347,18 +347,20 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(commit_from_wire(wire), commit)
             self.assertNotIn('other', repr(Recognition('word', alternatives=('other',))))
 
-    def test_flush_discards_only_incomplete_sample_and_never_names_a_gap(self):
-        events, vad = [], SoundVad()
-        with LiveSession(Clips, vad=vad, on_event=events.append) as session:
-            session.feed(tone(1300) + b'z')
+    def test_flush_preserves_split_sample_and_never_names_a_gap(self):
+        events, vad, engine = [], SoundVad(), Clips()
+        audio = tone(1300) + tone(1100, (0, 1499), (500, 327))
+        with LiveSession(lambda: engine, vad=vad, on_event=events.append) as session:
+            session.feed(audio[:2601])  # First byte of the next sample is already here.
             session.flush()
             session.flush()
-            session.feed(tone(1100))
+            session.feed(audio[2601:])
             session.skip(9, 'missing')
             session.flush()
             session.feed(tone(1100))
         self.assertEqual([c.kind for c in events if isinstance(c, Commit)], ['speech', 'speech', 'gap', 'speech'])
-        self.assertEqual(session.stats()['dropped_bytes'], 1)
+        self.assertEqual(session.stats()['dropped_bytes'], 0)
+        self.assertEqual([r.pcm for r in engine.requests if r.final], [audio[:2600], audio[2600:], tone(1100)])
         self.assertEqual(session.next_sample, 3509)
         self.assertGreaterEqual(vad.resets, 2)
         self.assertTrue(all(t.store_ms == 0 for t in session.timings()))
@@ -463,7 +465,32 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(session.level, 0)
         self.assertEqual(session.finish(5).state, 'completed')
 
-    def test_level_and_feed_budget(self):
+    def test_broken_meter_cannot_block_feed_or_end_recording(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def meter(*args):
+            calls.append(args)
+            entered.set()
+            release.wait(5)
+            raise RuntimeError('private')
+
+        session = self.session(Clips(), on_level=meter)
+        self.assertTrue(session.feed(tone(1600)))
+        self.assertTrue(entered.wait(5))
+        # The observer is blocked on the pump. Feed must still complete independently.
+        try:
+            for _ in range(500):
+                self.assertTrue(session.feed(tone(320)))
+        finally:
+            release.set()
+        report = session.finish(10)
+        self.assertEqual((report.state, report.confirmed_sample), ('completed', 161600))
+        self.assertEqual(session.stats()['level_errors'], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(session.error)
+
+    def test_level_and_throttle(self):
         levels = []
         session = self.session(Clips(), on_level=lambda value, elapsed: levels.append((time.monotonic(), value, elapsed)))
         self.assertEqual(session.level, 0)
@@ -477,11 +504,5 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(all(0 <= level <= 1 and 0 <= elapsed <= 120 for _, level, elapsed in levels))
         time.sleep(0.26)
         self.assertEqual(session.level, 0)
-        times = []
-        for _ in range(500):
-            begin = time.perf_counter()
-            self.assertTrue(session.feed(frame))
-            times.append(time.perf_counter() - begin)
-        self.assertLess(sorted(times)[494], 0.002)
         self.assertEqual(session.finish(5).state, 'completed')
         self.assertEqual(session.level, 0)

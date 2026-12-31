@@ -22,7 +22,8 @@ class ReviewLockTests(unittest.TestCase):
                     release.wait(5)
                 return [DATA['edit']]
 
-            with self.subTest(when=when), ReviewController(review) as controller:
+            changes = []
+            with self.subTest(when=when), ReviewController(review, on_change=changes.append) as controller:
                 if when == 'before':
                     self.assertEqual(controller.lock('a').state, 'listening')
                 choices = list(DATA['alternatives'])
@@ -41,8 +42,12 @@ class ReviewLockTests(unittest.TestCase):
                 self.assertEqual((result.error, result.can_undo, result.can_redo), (None, False, False))
                 for action in (controller.lock, controller.undo, controller.redo):
                     self.assertEqual(action('a'), result)
-                self.assertEqual(controller.supersede('a', 'next').state, 'skipped')
+                supersede = DATA['supersede']
+                count = len(changes)
+                self.assertEqual(controller.supersede('a', supersede['text']), result)
                 self.assertTrue(controller.wait(5))
+                self.assertEqual(len(changes) - count, supersede['lockedChanges'])
+                self.assertEqual(controller.snapshot('a'), result)
                 if when == 'during':  # One worker: a second review is a fence for the late first answer.
                     controller.commit('b', DATA['text'])
                     self.assertTrue(controller.wait(5))
@@ -54,6 +59,19 @@ class ReviewLockTests(unittest.TestCase):
                     self.assertEqual(calls[0].context, DATA['context'])
                     self.assertNotIn(DATA['context'], repr(calls[0]))
                     self.assertNotIn(DATA['alternatives'][0], repr(calls[0]))
+
+    def test_replacement_discards_old_evidence_only(self):
+        calls, replacement = [], DATA['supersede']
+        with ReviewController(lambda request: calls.append(request) or []) as controller:
+            controller.commit('a', DATA['text'], alternatives=DATA['alternatives'], context=DATA['context'],
+                              before=replacement['before'], after=replacement['after'])
+            self.assertTrue(controller.wait(5))
+            controller.supersede('a', replacement['text'])
+            self.assertTrue(controller.wait(5))
+            old, new = calls
+            self.assertEqual(new.text, replacement['text'])
+            self.assertEqual((new.before, new.after, new.context), (old.before, old.after, old.context))
+            self.assertEqual(list(new.alternatives), replacement['unlockedAlternatives'])
 
     def test_fifo_lock_bound(self):
         with ReviewController(lambda request: []) as controller:

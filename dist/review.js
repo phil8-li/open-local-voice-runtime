@@ -265,9 +265,11 @@ export function createReviewController(reviewer, options = {}) {
     function begin(id, request) {
         if (typeof id !== "string" || !id || typeof request.text !== "string")
             throw new TypeError("Expected a text");
+        const old = utterances.get(id);
+        if (old && locked.has(id))
+            return view(old);
         if (closed)
             throw new Error("The controller is closed");
-        const old = utterances.get(id);
         clearTimeout(old?.timer);
         open.delete(old);
         old?.abort.abort();
@@ -313,7 +315,7 @@ export function createReviewController(reviewer, options = {}) {
             return view(old);
         },
         supersede(id, text) {
-            return begin(id, { terms, ...utterances.get(id)?.request, text });
+            return begin(id, { terms, ...utterances.get(id)?.request, text, alternatives: Object.freeze([]) });
         },
         cancel,
         lock(id) {

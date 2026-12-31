@@ -64,7 +64,7 @@ export type ReviewStats = Record<
 export type ReviewController = {
   /** Start the review of one final text. The same text again changes nothing; another text throws. */
   commit(utteranceId: string, text: string, context?: Omit<ReviewRequest, "text" | "terms">): ReviewSnapshot
-  /** Replace the recognized text of one utterance and review it from the start. */
+  /** Replace unlocked text and discard the prior alternatives. A locked display stays unchanged. */
   supersede(utteranceId: string, text: string): ReviewSnapshot
   /** Stop all reviews that still run, or one of them. An edit that is already shown stays: undo() removes it. */
   cancel(utteranceId?: string): void
@@ -408,8 +408,9 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
 
   function begin(id: string, request: ReviewRequest): ReviewSnapshot {
     if (typeof id !== "string" || !id || typeof request.text !== "string") throw new TypeError("Expected a text")
-    if (closed) throw new Error("The controller is closed")
     const old = utterances.get(id)
+    if (old && locked.has(id)) return view(old)
+    if (closed) throw new Error("The controller is closed")
     clearTimeout(old?.timer)
     open.delete(old!)
     old?.abort.abort()
@@ -452,7 +453,7 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
       return view(old)
     },
     supersede(id, text) {
-      return begin(id, { terms, ...utterances.get(id)?.request, text })
+      return begin(id, { terms, ...utterances.get(id)?.request, text, alternatives: Object.freeze([]) })
     },
     cancel,
     lock(id) {

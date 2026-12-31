@@ -696,12 +696,15 @@ class ReviewController:
         return snapshot
 
     def supersede(self, utterance_id: str, text: str) -> ReviewSnapshot:
-        """Replace the recognized text of one utterance and review it from the start."""
+        """Replace unlocked text and discard the prior text’s alternatives. A locked display stays unchanged."""
         if not isinstance(utterance_id, str) or not utterance_id or not isinstance(text, str):
             raise ValueError("Expected an utterance ID and a text")
         with self._changed:
             known = self._utterances.get(utterance_id)
-            request = replace(known.request, text=text) if known is not None else ReviewRequest(text, terms=self._targets)
+            if known is not None and utterance_id in self._locked:
+                return known.snapshot(locked=True)
+            request = (replace(known.request, text=text, alternatives=()) if known is not None
+                       else ReviewRequest(text, terms=self._targets))
             snapshot = self._begin(utterance_id, request)
         self._deliver()
         return snapshot

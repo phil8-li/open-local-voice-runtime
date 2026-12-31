@@ -5,12 +5,12 @@ import { createReviewController } from './dist/review.js'
 
 const data = JSON.parse(readFileSync(new URL('./fixtures/review-lock-parity.json', import.meta.url)))
 for (const item of data.cases) test(`lock ${item.lock}`, async () => {
-  const calls = [], pending = Promise.withResolvers()
+  const calls = [], changes = [], pending = Promise.withResolvers()
   const controller = createReviewController(async (request, signal) => {
     calls.push({ request, signal })
     if (item.lock === 'during') await pending.promise
     return [data.edit]
-  })
+  }, { onChange: (snapshot) => changes.push(snapshot) })
   if (item.lock === 'before') assert.equal(controller.lock('a').state, 'listening')
   const choices = [...data.alternatives]
   controller.commit('a', data.text, { alternatives: choices, context: data.context })
@@ -24,8 +24,11 @@ for (const item of data.cases) test(`lock ${item.lock}`, async () => {
   assert.deepEqual([result.state, result.displayText], [item.state, item.display])
   assert.deepEqual([result.error, result.canUndo, result.canRedo], [null, false, false])
   for (const action of ['lock', 'undo', 'redo']) assert.deepEqual(controller[action]('a'), result)
-  assert.equal(controller.supersede('a', 'next').state, 'skipped')
+  const count = changes.length
+  assert.deepEqual(controller.supersede('a', data.supersede.text), result)
   await controller.wait()
+  assert.equal(changes.length - count, data.supersede.lockedChanges)
+  assert.deepEqual(controller.snapshot('a'), result)
   if (item.lock === 'during') {
     assert.equal(calls[0].signal.aborted, true)
     assert.equal(controller.stats().late, 1)
@@ -36,6 +39,18 @@ for (const item of data.cases) test(`lock ${item.lock}`, async () => {
     assert.equal(calls[0].request.context, data.context)
     assert.ok(Object.isFrozen(calls[0].request.alternatives))
   }
+  controller.close()
+})
+
+test('replacement discards old alternatives and keeps context', async () => {
+  const calls = [], { before, after, text, unlockedAlternatives } = data.supersede
+  const controller = createReviewController((request) => { calls.push(request); return [] })
+  controller.commit('a', data.text, { before, after, context: data.context, alternatives: data.alternatives })
+  await controller.wait()
+  controller.supersede('a', text)
+  await controller.wait()
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1], { ...calls[0], text, alternatives: unlockedAlternatives })
   controller.close()
 })
 

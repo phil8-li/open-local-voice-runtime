@@ -220,7 +220,7 @@ class LiveSession:
         self.error: BaseException | None = None  # What on_event, the detector or the store raised.
         self._counts = dict.fromkeys(
             (
-                "partials", "overrun_samples", "repeated_samples", "dropped_bytes", "spool_errors",
+                "partials", "overrun_samples", "repeated_samples", "dropped_bytes", "spool_errors", "level_errors",
                 "partial_samples", "final_samples",  # Audio sent to the engine, also for requests withdrawn later.
             ), 0
         )  # fmt: skip
@@ -401,8 +401,8 @@ class LiveSession:
         with self._feeding, self._lock:
             if self._over or self._finishing:
                 return
-            self._counts["dropped_bytes"] += len(self._carry)
-            self._carry = self._recent = b""
+            # A flush loses no input: an unfinished sample belongs to the next utterance.
+            self._recent = b""
             last = self._marks[-1] if self._marks else None
             if last is None or last[0] + last[1] != self._next:
                 self._marks.append([self._next, 0, ""])
@@ -675,7 +675,12 @@ class LiveSession:
                 self._level_due = max(decay, self._last_level + LEVEL_INTERVAL_S) if level else None
                 elapsed = self._accepted * 1000 // SAMPLE_RATE
             if self._on_level is not None:
-                self._on_level(level, elapsed)
+                try:
+                    self._on_level(level, elapsed)
+                except Exception:  # A broken meter must not interrupt recording.
+                    with self._lock:
+                        self._on_level = self._level_due = None
+                        self._counts["level_errors"] += 1
         elif kind == "engine":
             self._loaded(values[0])
         elif kind == "resume":
