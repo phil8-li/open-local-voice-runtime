@@ -192,13 +192,13 @@ export function createReviewController(reviewer, options = {}) {
     const known = options.terms ? readTerms(options.terms) : glossaries.get(reviewer) ?? [];
     const pairs = pairsOf(known);
     const terms = Object.freeze([...new Set(known.map(({ target }) => target))]);
-    const utterances = new Map(), open = new Set(), waiters = new Set(), told = [];
+    const utterances = new Map(), open = new Set(), locked = new Set(), waiters = new Set(), told = [];
     const counts = { committed: 0, reviewed: 0, unchanged: 0, skipped: 0, timeouts: 0, failed: 0, malformed: 0, rejected: 0, busy: 0,
         late: 0, appliedEdits: 0, rejectedEdits: 0, callbackErrors: 0, pending: 0 };
     let telling = false, closed = false;
     const view = ({ id, state, request: { text }, outcome, error, undone }) => ({
         utteranceId: id, state, rawText: text, displayText: undone ? text : outcome.text, edits: outcome.edits.map((edit) => ({ ...edit })),
-        error: error && `review-${error}`, canUndo: outcome.edits.length > 0 && !undone, canRedo: undone
+        error: error && `review-${error}`, canUndo: outcome.edits.length > 0 && !undone && !locked.has(id), canRedo: undone && !locked.has(id)
     });
     const create = (id, state, request) => ({ id, state, request, undone: false, error: null,
         outcome: { text: request.text, edits: [], rejected: [] }, deadline: performance.now() + timeoutMs, abort: new AbortController() });
@@ -276,8 +276,8 @@ export function createReviewController(reviewer, options = {}) {
         if (utterances.size > 4096)
             utterances.delete([...utterances.values()].find((item) => item !== utterance && !open.has(item))?.id);
         counts.committed++;
-        if (open.size >= maxPending) {
-            settle(utterance, "busy");
+        if (locked.has(id) || open.size >= maxPending) {
+            settle(utterance, locked.has(id) ? null : "busy");
             return view(utterance);
         }
         open.add(utterance);
@@ -289,7 +289,7 @@ export function createReviewController(reviewer, options = {}) {
     }
     function show(id, undone) {
         const utterance = utterances.get(id);
-        if (utterance?.outcome.edits.length && utterance.undone !== undone) {
+        if (utterance?.outcome.edits.length && utterance.undone !== undone && !locked.has(id)) {
             utterance.undone = undone;
             tell(utterance);
         }
@@ -301,12 +301,13 @@ export function createReviewController(reviewer, options = {}) {
                 settle(utterance, null);
     }
     return {
-        commit(id, text, { before, after } = {}) {
-            if (![before, after].every((value) => value == null || typeof value === "string"))
+        commit(id, text, { before, after, context, alternatives = [] } = {}) {
+            if (![before, after, context].every((value) => value == null || typeof value === "string") ||
+                !Array.isArray(alternatives) || alternatives.some((value) => typeof value !== "string"))
                 throw new TypeError("Expected a text");
             const old = utterances.get(id);
             if (!old)
-                return begin(id, { text, before, after, terms });
+                return begin(id, { text, before, after, terms, context, alternatives: Object.freeze([...alternatives]) });
             if (old.request.text !== text)
                 throw new TypeError("Expected the same text");
             return view(old);
@@ -315,6 +316,15 @@ export function createReviewController(reviewer, options = {}) {
             return begin(id, { terms, ...utterances.get(id)?.request, text });
         },
         cancel,
+        lock(id) {
+            if (typeof id !== "string" || !id)
+                throw new TypeError("Expected a text");
+            locked.add(id);
+            if (locked.size > 4096)
+                locked.delete(locked.values().next().value);
+            cancel(id);
+            return snapshot(id);
+        },
         undo: (id) => show(id, true),
         redo: (id) => show(id, false),
         snapshot,

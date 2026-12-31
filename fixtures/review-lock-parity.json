@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "text": "the road map",
+  "alternatives": ["the roadmap", "the roadmaps"],
+  "context": "plan",
+  "edit": {"start": 4, "end": 12, "before": "road map", "after": "roadmap", "kind": "spacing"},
+  "cases": [
+    {"lock": "before", "state": "skipped", "display": "the road map", "calls": 0},
+    {"lock": "during", "state": "skipped", "display": "the road map", "calls": 1},
+    {"lock": "after", "state": "reviewed", "display": "the roadmap", "calls": 1},
+    {"lock": "undone", "state": "reviewed", "display": "the road map", "calls": 1}
+  ]
+}

@@ -19,6 +19,8 @@ export type ReviewRequest = {
   readonly before?: string | undefined
   readonly after?: string | undefined
   readonly terms?: readonly string[] | undefined
+  readonly alternatives?: readonly string[] | undefined
+  readonly context?: string | undefined
 }
 /**
  * A wrong text and its right form. No match after a text of `notAfter` or before one of `notBefore`. For `validateReview`, a fix
@@ -61,11 +63,13 @@ export type ReviewStats = Record<
 /** Keeps the last 4096 utterances for undo. A result for replaced text, or after the time limit, is dropped and counted. */
 export type ReviewController = {
   /** Start the review of one final text. The same text again changes nothing; another text throws. */
-  commit(utteranceId: string, text: string, context?: { before?: string | undefined; after?: string | undefined }): ReviewSnapshot
+  commit(utteranceId: string, text: string, context?: Omit<ReviewRequest, "text" | "terms">): ReviewSnapshot
   /** Replace the recognized text of one utterance and review it from the start. */
   supersede(utteranceId: string, text: string): ReviewSnapshot
   /** Stop all reviews that still run, or one of them. An edit that is already shown stays: undo() removes it. */
   cancel(utteranceId?: string): void
+  /** Keep the displayed text and prevent further review or undo, also before commit. */
+  lock(utteranceId: string): ReviewSnapshot
   undo(utteranceId: string): ReviewSnapshot
   redo(utteranceId: string): ReviewSnapshot
   snapshot(utteranceId: string): ReviewSnapshot
@@ -347,14 +351,14 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
   const known = options.terms ? readTerms(options.terms) : glossaries.get(reviewer) ?? []
   const pairs = pairsOf(known)
   const terms = Object.freeze([...new Set(known.map(({ target }) => target))])
-  const utterances = new Map<string, Utterance>(), open = new Set<Utterance>(), waiters = new Set<() => void>(), told: ReviewSnapshot[] = []
+  const utterances = new Map<string, Utterance>(), open = new Set<Utterance>(), locked = new Set<string>(), waiters = new Set<() => void>(), told: ReviewSnapshot[] = []
   const counts: ReviewStats = { committed: 0, reviewed: 0, unchanged: 0, skipped: 0, timeouts: 0, failed: 0, malformed: 0, rejected: 0, busy: 0,
     late: 0, appliedEdits: 0, rejectedEdits: 0, callbackErrors: 0, pending: 0 }
   let telling = false, closed = false
 
   const view = ({ id, state, request: { text }, outcome, error, undone }: Utterance): ReviewSnapshot => ({
     utteranceId: id, state, rawText: text, displayText: undone ? text : outcome.text, edits: outcome.edits.map((edit) => ({ ...edit })),
-    error: error && `review-${error}`, canUndo: outcome.edits.length > 0 && !undone, canRedo: undone })
+    error: error && `review-${error}`, canUndo: outcome.edits.length > 0 && !undone && !locked.has(id), canRedo: undone && !locked.has(id) })
   const create = (id: string, state: ReviewState, request: ReviewRequest): Utterance => ({ id, state, request, undone: false, error: null,
     outcome: { text: request.text, edits: [], rejected: [] }, deadline: performance.now() + timeoutMs, abort: new AbortController() })
   const snapshot = (id: string) => view(utterances.get(id) ?? create(id, "listening", { text: "" }))
@@ -413,8 +417,8 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
     utterances.set(id, utterance)
     if (utterances.size > 4096) utterances.delete([...utterances.values()].find((item) => item !== utterance && !open.has(item))?.id!)
     counts.committed++
-    if (open.size >= maxPending) {
-      settle(utterance, "busy")
+    if (locked.has(id) || open.size >= maxPending) {
+      settle(utterance, locked.has(id) ? null : "busy")
       return view(utterance)
     }
     open.add(utterance)
@@ -427,7 +431,7 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
 
   function show(id: string, undone: boolean): ReviewSnapshot {
     const utterance = utterances.get(id)
-    if (utterance?.outcome.edits.length && utterance.undone !== undone) {
+    if (utterance?.outcome.edits.length && utterance.undone !== undone && !locked.has(id)) {
       utterance.undone = undone
       tell(utterance)
     }
@@ -439,10 +443,11 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
   }
 
   return {
-    commit(id, text, { before, after } = {}) {
-      if (![before, after].every((value) => value == null || typeof value === "string")) throw new TypeError("Expected a text")
+    commit(id, text, { before, after, context, alternatives = [] } = {}) {
+      if (![before, after, context].every((value) => value == null || typeof value === "string") ||
+          !Array.isArray(alternatives) || alternatives.some((value) => typeof value !== "string")) throw new TypeError("Expected a text")
       const old = utterances.get(id)
-      if (!old) return begin(id, { text, before, after, terms })
+      if (!old) return begin(id, { text, before, after, terms, context, alternatives: Object.freeze([...alternatives]) })
       if (old.request.text !== text) throw new TypeError("Expected the same text")
       return view(old)
     },
@@ -450,6 +455,13 @@ export function createReviewController(reviewer: Reviewer, options: ReviewContro
       return begin(id, { terms, ...utterances.get(id)?.request, text })
     },
     cancel,
+    lock(id) {
+      if (typeof id !== "string" || !id) throw new TypeError("Expected a text")
+      locked.add(id)
+      if (locked.size > 4096) locked.delete(locked.values().next().value!)
+      cancel(id)
+      return snapshot(id)
+    },
     undo: (id) => show(id, true),
     redo: (id) => show(id, false),
     snapshot,

@@ -11,6 +11,8 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from inspect import signature
+from math import log10
 import sys
 import threading
 from time import monotonic
@@ -30,8 +32,10 @@ from .contracts import (
     EngineFactory,
     EngineInfo,
     Event,
+    FinalTiming,
     LiveOptions,
     Partial,
+    PartialTiming,
     Problem,
     RecognitionRequest,
     StoredRecording,
@@ -44,6 +48,35 @@ from .host import QUEUE_FULL, EngineHost, check_timeout
 MAX_RUNS = 1024  # Separate pieces of audio, or gaps, that wait at one time.
 FRAMES_PER_TURN = 16  # The pump looks for results between two batches of frames.
 QUEUE_RETRY_S = 0.02
+LEVEL_INTERVAL_S = 0.05
+LEVEL_DECAY_S = 0.25
+LEVEL_BYTES = 2 * int(LEVEL_INTERVAL_S * SAMPLE_RATE)
+STAMP_SAMPLES = SAMPLE_RATE // 50  # At most one arrival timestamp per 20 ms of buffered audio.
+
+
+@dataclass
+class _Timing:
+    """One partial, or all attempts of one final. The host updates the sums before posting its result."""
+
+    end: int
+    arrival: float
+    sent: float
+    queue_ms: float = 0.0
+    engine_ms: float = 0.0
+    store_ms: float = 0.0
+    attempts: int = 0
+
+    def add(self, queued: float, running: float) -> None:
+        self.queue_ms += 1000 * queued
+        self.engine_ms += 1000 * running
+
+    @property
+    def detector_ms(self) -> float:
+        return 1000 * (self.sent - self.arrival)
+
+    @property
+    def total_ms(self) -> float:
+        return 1000 * (monotonic() - self.arrival)
 
 
 @dataclass(frozen=True)
@@ -133,6 +166,7 @@ class LiveSession:
         on_event: Callable[[Event], None] | None = None,
         store: CommitStore | None = None,
         spool: AudioSpool | None = None,
+        on_level: Callable[[float, int], None] | None = None,
     ) -> None:
         if not recording_id or not fits(recording_id, VOICE_STREAM_MAX_RECORDING_ID_LENGTH):
             raise ValueError(
@@ -164,7 +198,18 @@ class LiveSession:
         self._change = threading.Condition(self._lock)  # Callers of feed, finish and cancel wait here.
         self._idle = False
         self._next = self._cursor = self._confirmed  # Next to feed, next for the detector.
-        self._marks: deque[list[Any]] = deque()  # Gaps that the pump has not reached: [start, samples, reason].
+        self._marks: deque[list[Any]] = deque()  # [start, samples, reason]. Zero samples means flush.
+        self._arrivals: deque[tuple[int, float]] = deque()
+        self._pending: dict[int, _Timing] = {}  # Final timings by start sample, until committed.
+        self._final_times: deque[FinalTiming] = deque(maxlen=256)
+        self._partial_times: deque[PartialTiming] = deque(maxlen=256)
+        self._alternatives = 0
+        self._on_level = on_level
+        self._level = 0.0
+        self._last_audio = self._last_level = float("-inf")
+        self._level_due: float | None = None
+        self._recent = b""
+        self._accepted = 0
         self._carry = b""
         self._inbox: deque[tuple[Any, ...]] = deque()
         self._finishing = self._drained = self._over = self._ended = self._blocked = self._asking = False
@@ -195,6 +240,8 @@ class LiveSession:
         self._waiting: deque[Submit] = deque()  # Finals that a full host queue refused.
         self._own_host = not isinstance(engine, EngineHost)
         self._host = EngineHost(engine) if self._own_host else engine
+        # Some existing hosts override submit with its original keyword-only signature.
+        self._time_host = "on_timing" in signature(self._host.submit).parameters
         self._pump = threading.Thread(target=self._main, name="local-voice-live", daemon=True)
         self._pump.start()
 
@@ -204,6 +251,22 @@ class LiveSession:
     def next_sample(self) -> int:
         """Where the next feed starts."""
         return self._next
+
+    @property
+    def level(self) -> float:
+        """Peak of the last 50 ms, scaled from -60 dBFS to full scale. Zero when idle or ended."""
+        with self._lock:
+            return self._level if not self._over and monotonic() - self._last_audio < LEVEL_DECAY_S else 0.0
+
+    def timings(self) -> tuple[FinalTiming, ...]:
+        """Last 256 stored speech commits, in timeline order."""
+        with self._lock:
+            return tuple(self._final_times)
+
+    def partial_timings(self) -> tuple[PartialTiming, ...]:
+        """Last 256 partial events, in delivery order."""
+        with self._lock:
+            return tuple(self._partial_times)
 
     def feed(
         self,
@@ -243,6 +306,7 @@ class LiveSession:
     def _place(
         self, start: int | None, data: memoryview, timeout: float | None, live: bool = False
     ) -> bool:
+        arrived = monotonic()
         position, carry = self._next, self._carry
         jump = repeated = 0
         if start is not None:
@@ -274,17 +338,37 @@ class LiveSession:
             elif samples:
                 self._ring.write(position, audio)
                 self._next += samples
+                if not self._arrivals or position - self._arrivals[-1][0] >= STAMP_SAMPLES:
+                    self._arrivals.append((position, arrived))
+                if live:
+                    self._meter(audio, arrived)
             self._counts["repeated_samples"] += repeated
             self._counts["dropped_bytes"] += len(self._carry) - len(carry)
             self._carry = rest
         return True
+
+    def _meter(self, audio: memoryview, arrived: float) -> None:
+        """Bound work by the window, not by feed size. Only the pump may call the host's callback."""
+        if arrived - self._last_audio >= LEVEL_DECAY_S:
+            self._recent = b""
+        self._recent = (self._recent + audio[-LEVEL_BYTES:])[-LEVEL_BYTES:]
+        samples = array("h", self._recent)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        peak = max(1, max(samples), -min(samples))
+        self._level = max(0.0, min(1.0, (20 * log10(peak / 32768) + 60) / 60))
+        self._last_audio = arrived
+        self._accepted += len(audio) // 2
+        if self._on_level is not None:
+            self._level_due = self._last_level + LEVEL_INTERVAL_S
+            self._wake(True)
 
     def _reserve(self, samples: int, timeout: float | None) -> bool | None:
         """True: there is room. False: record an overrun. None: refuse. Only the pump frees room, so it stays."""
         until = None if timeout is None else monotonic() + timeout
         with self._lock:
             while not (self._over or self._finishing):
-                if samples <= self._ring.free:
+                if not samples or (samples <= self._ring.free and len(self._marks) < MAX_RUNS):
                     self._placing = True
                     return True
                 left = None if until is None else until - monotonic()
@@ -310,6 +394,19 @@ class LiveSession:
                 self._spool_failed = False
                 self._post("spool", None)
         return True
+
+    def flush(self) -> None:
+        """Queue an utterance boundary at next_sample. Does not wait for recognition or insert a gap."""
+        self._not_on_pump("flush")
+        with self._feeding, self._lock:
+            if self._over or self._finishing:
+                return
+            self._counts["dropped_bytes"] += len(self._carry)
+            self._carry = self._recent = b""
+            last = self._marks[-1] if self._marks else None
+            if last is None or last[0] + last[1] != self._next:
+                self._marks.append([self._next, 0, ""])
+            self._wake()
 
     def skip(self, samples: int, reason: str) -> None:
         """Record audio that the source lost, for example after a device change, sleep or revoked access."""
@@ -436,6 +533,9 @@ class LiveSession:
 
     def _mark(self, samples: int, reason: str) -> None:
         marks = self._marks
+        if marks and marks[-1][0] == self._next and not marks[-1][1]:
+            marks.pop()  # The gap already closes and resets the detector at this position.
+        self._recent = b""
         last = marks[-1] if marks else None
         if (
             last is not None
@@ -486,14 +586,22 @@ class LiveSession:
         with self._lock:
             finished = False
             while not self._inbox and not self._ready():
+                timeout = QUEUE_RETRY_S if self._waiting and not self._blocked else None
+                if self._level_due is not None:
+                    left = self._level_due - monotonic()
+                    if left <= 0:
+                        break
+                    timeout = left if timeout is None else min(left, timeout)
                 self._idle = True
                 self._change.notify_all()  # A caller that waits for room must know when none will come.
-                notified = self._work.wait(QUEUE_RETRY_S if self._waiting and not self._blocked else None)
+                notified = self._work.wait(timeout)
                 self._idle = False
                 if not notified:
                     break
             messages = list(self._inbox)
             self._inbox.clear()
+            if self._level_due is not None and self._level_due <= monotonic():
+                messages.append(("level",))
             chunk = position = 0
             gap = None
             if not messages and self._ready():
@@ -524,7 +632,7 @@ class LiveSession:
             self._vad.reset()
             with self._lock:
                 self._cursor += gap[1]
-            self._run(self._core.on_gap(gap[1], gap[2]))
+            self._run(self._core.on_gap(gap[1], gap[2]) if gap[1] else self._core.on_flush())
         elif finished:
             self._run(self._core.on_finish())
 
@@ -544,12 +652,30 @@ class LiveSession:
 
     def _handle(self, kind: str, *values: Any) -> None:
         if kind == "result":
-            job, value = values
+            job, timing, value = values
             self._jobs.pop(job, None)
             if isinstance(value, EngineError):
                 self._run(self._core.on_failure(job, value.code, value.detail))
             else:
-                self._run(self._core.on_result(job, value))
+                actions = self._core.on_result(job, value)
+                for action in actions:
+                    if isinstance(action, Emit) and isinstance(action.event, Partial):
+                        event = action.event
+                        with self._lock:
+                            self._partial_times.append(PartialTiming(
+                                event.index, event.revision, timing.detector_ms, timing.queue_ms,
+                                timing.engine_ms, timing.total_ms,
+                            ))
+                self._run(actions)
+        elif kind == "level":
+            with self._lock:
+                self._last_level = monotonic()
+                decay = self._last_audio + LEVEL_DECAY_S
+                level = self._level if self._last_level < decay else 0.0
+                self._level_due = max(decay, self._last_level + LEVEL_INTERVAL_S) if level else None
+                elapsed = self._accepted * 1000 // SAMPLE_RATE
+            if self._on_level is not None:
+                self._on_level(level, elapsed)
         elif kind == "engine":
             self._loaded(values[0])
         elif kind == "resume":
@@ -577,6 +703,7 @@ class LiveSession:
             hint = value.hint or HINTS.get(value.code, "Call resume() to try again")
             self._emit(Problem(value.code, value.detail, True, self._confirmed, hint), blocked=True)
             return
+        self._alternatives = self._options.alternatives if value.alternatives else 0
         if self._core is None:
             refused = self._refusal(value)
             if refused is not None:
@@ -618,8 +745,7 @@ class LiveSession:
             elif isinstance(action, Store):
                 commit = action.commit
                 try:
-                    if self._store is not None:
-                        self._store.append(commit)
+                    self._append(commit)
                 except OSError as error:
                     result = self._core.on_store_failed(commit.index, type(error).__name__)
                 else:
@@ -645,22 +771,62 @@ class LiveSession:
             action.final,
             self._options.language,
             self._options.phrases,
+            alternatives=self._alternatives if action.final else 0,
         )
+        timing = self._clock(action)
         try:
-            self._jobs[action.job] = self._host.submit(
-                request, owner=self, done=partial(self._from_host, "result", action.job)
-            )
+            done = partial(self._from_host, "result", action.job, timing)
+            kwargs = {"on_timing": timing.add} if self._time_host else {}
+            if not timing.attempts:  # Include any wait for a full queue to accept the first request.
+                timing.queue_ms = 1000 * (monotonic() - timing.sent)
+            self._jobs[action.job] = self._host.submit(request, owner=self, done=done, **kwargs)
         except EngineError as error:
             if error.detail == QUEUE_FULL and action.final:
                 self._waiting.append(action)  # Other sessions are ahead. The audio waits in the ring.
                 return []
             return self._core.on_failure(action.job, error.code, error.detail)
+        timing.attempts += 1
         with self._lock:
             self._counts["final_samples" if action.final else "partial_samples"] += action.end - action.start
         return []
 
-    def _record(self, commit: Commit) -> None:
+    def _clock(self, action: Submit) -> _Timing:
+        if action.final:
+            previous = self._pending.get(action.start)
+            if previous is not None and previous.end == action.end:
+                return previous  # A retry, not a new final after a speculative one was withdrawn.
+        sample = self._core.voiced_end(action.job) if action.final else self._core.utterance_onset(action.job)
+        assert sample is not None
+        if action.final:
+            sample -= 1  # Voiced end is exclusive. Time the arrival of the last voiced sample.
         with self._lock:
+            arrival = next((t for start, t in reversed(self._arrivals) if start <= sample), None)
+        now = monotonic()
+        timing = _Timing(action.end, now if arrival is None else arrival, now)
+        if action.final:
+            self._pending[action.start] = timing
+        return timing
+
+    def _append(self, commit: Commit) -> None:
+        if self._store is None:
+            return
+        begin = monotonic()
+        try:
+            self._store.append(commit)
+        finally:  # Count failed attempts too, if the store recovers.
+            timing = self._pending.get(commit.start_sample)
+            if timing is not None:
+                timing.store_ms += 1000 * (monotonic() - begin)
+
+    def _record(self, commit: Commit) -> None:
+        timing = self._pending.pop(commit.start_sample, None)
+        with self._lock:
+            if commit.kind == "speech" and timing is not None:
+                self._final_times.append(FinalTiming(
+                    commit.index, (commit.end_sample - commit.start_sample) * 1000 // SAMPLE_RATE,
+                    timing.detector_ms, timing.queue_ms, timing.engine_ms, timing.store_ms,
+                    timing.total_ms, timing.attempts,
+                ))
             self._confirmed = commit.end_sample
             self._commits = commit.index + 1
             self._gaps += commit.kind == "gap"
@@ -670,6 +836,10 @@ class LiveSession:
     def _release(self, before: int) -> None:
         with self._lock:
             self._ring.release(before)
+            while len(self._arrivals) > 1 and self._arrivals[1][0] <= before:
+                self._arrivals.popleft()
+            if not self._ring.used:
+                self._arrivals.clear()
             self._change.notify_all()
         self._forget(before)
 
@@ -742,7 +912,12 @@ class LiveSession:
         self._end(end)
 
     def _end(self, end: End) -> None:
+        self._host._release_owner(self)
+        self._pending.clear()
         with self._lock:
+            self._arrivals.clear()
+            self._recent = b""
+            self._on_level = None
             self._over, self._state = True, end.state
             self._blocked = False
             self._ring = _Ring(1)
