@@ -1,16 +1,16 @@
 # Open Local Voice Runtime
 
-Open Local Voice Runtime (`v0.3.0`, active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) brings live and long speech-to-text to engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, an exact record of every audio sample that reached it, and an optional post-utterance display review layer that never modifies recognized text. With a journal and a spool, that record survives a crash.
+Open Local Voice Runtime (`v0.4.0`, active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) brings live and long speech-to-text to engines that run on your own machine. Partial text while someone speaks, final text soon after a pause, an exact record of every audio sample that reached it, view-independent recording sessions, offline personal terms, local model readiness, and an optional guarded review layer that never modifies recognized text. With a journal and a spool, that record survives a crash.
 
 [![Tests](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-local-voice-runtime/actions/workflows/test.yml) · [Live site](https://phil8-li.github.io/open-local-voice-runtime/) · [Setup runbook](https://phil8-li.github.io/open-local-voice-runtime/setup.md) · [Compare](https://phil8-li.github.io/open-local-voice-runtime/compare/) · [llms.txt](https://phil8-li.github.io/open-local-voice-runtime/llms.txt) · [MIT License](LICENSE)
 
 For developers who build dictation, notes or captions and want the speech to stay on the device.
 
-- **Live text from any engine.** The engine only transcribes finished clips. The runtime adds windowed partials, pauses, retries and cancellation.
-- **No silent loss.** Each sample that you feed is in a commit, in a named gap, or still buffered. After `kill -9` a journal keeps the text and a spool keeps the audio without text. What was lost while nothing ran becomes a gap when you [say where the audio goes on](docs/API.md#crash-safety).
-- **Safe optional review.** Show glossary or reviewer fixes beside the recognized text, with strict guardrails against number, negation or repetition edits and one-step undo back to the exact raw commit.
-- **Local.** No network calls, no telemetry, no transcript logs. It never downloads a model by itself.
-- **Small.** The Python core needs only the standard library. The TypeScript package has no dependencies.
+- **Live text from any engine.** Works with clip engines and incremental streaming decoders (`sherpa-onnx` Streaming Zipformer / Paraformer, SenseVoice-Small, Qwen3-ASR, `faster-whisper`). Adds windowed partials, `flush()`, audio level meters, pauses, retries, and cancellation.
+- **Uninterrupted sessions & no silent loss.** `RecordingSession` keeps recording across view switches, delivers to a fixed target with an undelivered queue, and survives `kill -9` with a journal and spool. Each sample fed is in a commit, in a named gap, or still buffered.
+- **Safe optional review & personal terms.** Show glossary or multi-signal `evidence_reviewer` fixes beside recognized text with 15 guardrails, one-step undo, and person-wins `lock()`. `TermProfile` learns sound-similar corrections after 2 recordings without storing audio or sentences.
+- **Local & verifiable offline.** `local_voice_runtime.models` verifies manifests and swaps models atomically without touching the network. No telemetry, no transcript logs, no automatic model downloads.
+- **Small.** The Python core needs only the standard library. The TypeScript package has zero runtime dependencies.
 
 It does not record: your application owns the microphone. It has no speaker names, no translation and no user interface.
 
@@ -28,9 +28,17 @@ python3 examples/review_live.py --demo
 
 On Windows, run `py examples/review_live.py --demo`. Drop `--demo` for real-paced playback (~7 seconds). With Node 24+, `npm ci && npm run build && node examples/review_live.mjs --demo` runs the same flow in TypeScript.
 
+To see the full `v0.4.0` flow without models or network (local readiness check, uninterrupted `RecordingSession`, view detach/reattach, personal-term learning, guarded evidence review, person-wins lock, and undo):
+
+```sh
+python3 examples/full_flow.py --demo
+```
+
+In Node 24+ after `npm run build`, run `node examples/full_flow.mjs --demo`.
+
 ### Step 2: Install an engine for real audio
 
-Python 3.11 or 3.13 installs fastest because PocketSphinx has ready wheels for them. On Apple silicon use the `mlx` extra; elsewhere use `whisper`:
+Python 3.11 or 3.13 installs fastest because PocketSphinx has ready wheels for them. On Apple silicon use the `mlx` extra; for compact ONNX INT8 models (`<= 230 MiB` on disk) use `sherpa`; elsewhere use `whisper`:
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
@@ -70,11 +78,12 @@ Full details and CI coverage: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 | Feature / command | macOS (Apple silicon) | macOS (Intel) | Linux | Windows |
 | --- | --- | --- | --- | --- |
-| Step 1 demo (`review_live.py --demo`) | Tested (CI & dev) — `python3` | Not tested | Tested (CI) — `python3` | CI job (`py` / `python`) |
-| Core runtime (audio, journal, state machine) | Tested (CI & dev) | Not tested | Tested (CI) | Tested (CI) |
-| Review layer | Tested (CI & dev) | Not tested | CI job | CI job |
+| Step 1 demos (`review_live.py --demo`, `full_flow.py --demo`) | Tested (CI & dev) — `python3` | Not tested | Tested (CI) — `python3` | CI job (`py` / `python`) |
+| Core runtime (audio, journal, sessions, profiles, models) | Tested (CI & dev) | Not tested | Tested (CI + `unshare -rn`) | Tested (CI) |
+| Review & evidence layer | Tested (CI & dev) | Not tested | Tested (CI) | CI job |
 | `qwen-mlx` (`pip install '.[mlx]'`) | Tested with corpus speech | No (Apple silicon only) | No | No |
-| `faster-whisper` (`pip install '.[whisper]'`) | Tested with corpus speech | Not tested | CPU supported (not speech-tested in CI) | CPU supported (not speech-tested in CI) |
+| `sherpa-onnx` (`pip install '.[sherpa]'`) | Supported (not speech-tested in CI) | Supported (not speech-tested in CI) | Tested with frozen corpus (CPU) | Supported (not speech-tested in CI) |
+| `faster-whisper` (`pip install '.[whisper]'`) | Tested with corpus speech | Not tested | Tested with frozen corpus (CPU) | CPU supported (not speech-tested in CI) |
 | `pocketsphinx` (default US English) | Tested (Python 3.11 / 3.13) | Not tested | Tested (CI, Python 3.11 / 3.13) | Not tested |
 | TypeScript package (Node 24 / 26, ESM) | Tested (dev) | Not tested | Tested (CI) | Not tested |
 | Physical microphones | Not verified | Not verified | Not verified | Not verified |
@@ -139,16 +148,17 @@ for await (const line of createInterface({ input: process.stdin })) { // From `l
 console.log(session.state().state) // completed
 ```
 
-`@phil8-li/open-local-voice-runtime` also exports `createTranscriptReceiver` — a unified disconnect-safe receiver for both `segmentIndex` and `segmentId` event streams (with or without `recordingId`), explicit overflow errors, and preserved finals across disconnects. `@phil8-li/open-local-voice-runtime/pcm` turns browser or Electron audio of any rate into the samples that the runtime needs (with optional `mode: "area"` downmix-before-clamp). `@phil8-li/open-local-voice-runtime/display` provides border-only display formatting and `joinPunctuation`, and `@phil8-li/open-local-voice-runtime/review` adds guarded post-utterance review with undo/redo. [examples/browser-capture](examples/browser-capture/) is a complete page. For other transcript providers the package also keeps [recording-isolated sessions](docs/API.md#recording-isolated-sessions): a late final from a cancelled recording never reaches the next draft.
+`@phil8-li/open-local-voice-runtime` also exports `createTranscriptReceiver` — a unified disconnect-safe receiver for both `segmentIndex` and `segmentId` event streams (with or without `recordingId`), explicit overflow errors, and preserved finals across disconnects. Optional subpath exports: `@phil8-li/open-local-voice-runtime/pcm` (resampling with `mode: "area"`), `@phil8-li/open-local-voice-runtime/display` (border-only display formatting and `joinPunctuation`), `@phil8-li/open-local-voice-runtime/review` (guarded post-utterance review with `lock()` and undo/redo), `@phil8-li/open-local-voice-runtime/session` (view-independent `createRecordingSession` with undelivered queue), and `@phil8-li/open-local-voice-runtime/profile` (offline `createTermProfile` with GB2312/Latin sound gate and display hints). [examples/browser-capture](examples/browser-capture/) is a complete page. For other transcript providers the package also keeps [recording-isolated sessions](docs/API.md#recording-isolated-sessions): a late final from a cancelled recording never reaches the next draft.
 
 ## Engines
 
 | Engine | Runs on | Languages | Memory | Notes |
 | --- | --- | --- | --- | --- |
 | `qwen-mlx` | Apple silicon | 30, with Mandarin, English and mixed speech | 2.2 GB (0.6B) or 3.7 GB (1.7B) | Phrases. No word times |
-| `faster-whisper` | Any processor | Multilingual | 0.9 GB (`small`) | Word times, phrases. Slower, and less exact in Mandarin |
+| `sherpa-onnx` | Any processor | Mandarin, English, mixed (+ ja/ko/yue on SenseVoice) | 0.3–0.4 GB isolated (INT8, <= 229 MiB disk) | Incremental streaming (Zipformer, Paraformer) or fast clip (SenseVoice-Small); hotwords on Zipformer |
+| `faster-whisper` | Any processor | Multilingual | 0.23–0.32 GB (`tiny`/`base`), 0.9 GB (`small`) | Word times, phrases, opt-in N-best `alternatives`. Slower on CPU |
 | `pocketsphinx` | Any processor | US English only | 0.2 GB | Installed by default. High error rate: use it for tests and commands |
-| Your own | | | | A class with `run` and `close`. [Example](docs/API.md#engines) |
+| Your own | | | | A class with `run` and `close` (or `IncrementalEngine`). [Example](docs/API.md#engines) |
 
 `auto` takes the first one that is installed, cached and within the memory budget, in this order. The budget is a quarter of the memory: on a Mac with 8 GB, `qwen-mlx` needs `--memory-mb 2200`.
 
@@ -171,6 +181,9 @@ The host owns the microphone, asks for permission and approves what is inserted.
 | To | Read |
 | --- | --- |
 | Look up a function, event or exit code | [API](docs/API.md) |
+| Build uninterrupted view-independent recording | [Sessions](docs/SESSIONS.md) |
+| Learn personal terms and display hints offline | [Profiles](docs/PROFILES.md) |
+| Verify and atomically swap local models | [Models](docs/MODELS.md) |
 | Fix an error | [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | Run more examples | [Examples](examples/README.md) |
 | Transcribe short clips with `local-voice`, as in 0.1 | [Clip tools](docs/API.md#clips-and-events-with-local_voice) |

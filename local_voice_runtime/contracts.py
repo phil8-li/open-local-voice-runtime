@@ -7,7 +7,7 @@ Commits tile that timeline from zero: each sample belongs to exactly one commit.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal, Protocol, Union
 
@@ -43,6 +43,9 @@ class EngineInfo:
     phrases: bool = False  # Uses RecognitionRequest.phrases. A session with phrases fails without it.
     languages: tuple[str, ...] | None = None  # None: not declared.
     max_seconds: float = MAX_UTTERANCE_SECONDS
+    streaming: bool = False  # Partials can use IncrementalEngine.open().
+    streaming_final: bool = False  # finish() has the same accuracy as run().
+    alternatives: bool = False  # Honors RecognitionRequest.alternatives.
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,7 @@ class RecognitionRequest:
     phrases: tuple[str, ...] = ()
     # Poll between tokens and return early: the runtime drops the result.
     cancelled: Callable[[], bool] = lambda: False
+    alternatives: int = 0  # Number of other readings requested, finals only.
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,7 @@ class Recognition:
     text: str
     words: tuple[TimedWord, ...] = ()
     language: str | None = None
+    alternatives: tuple[str, ...] = field(default=(), repr=False)  # Best first, without text.
 
 
 class EngineError(RuntimeError):
@@ -88,6 +93,20 @@ class Engine(Protocol):
 
     def run(self, request: RecognitionRequest) -> Recognition: ...
     def close(self) -> None: ...
+
+
+class StreamingDecoder(Protocol):
+    """Each push takes only new samples and returns the reading of all samples so far."""
+
+    def push(self, pcm: bytes) -> Recognition: ...
+    def finish(self) -> Recognition: ...
+    def close(self) -> None: ...
+
+
+class IncrementalEngine(Engine, Protocol):
+    """The opening request has empty pcm. Its cancellation callback follows the active push."""
+
+    def open(self, request: RecognitionRequest) -> StreamingDecoder: ...
 
 
 # Called on the worker thread. Picklable when the host uses process isolation.
@@ -124,6 +143,34 @@ class Commit(SampleRange):
     forced: bool = False  # Cut at the length limit, not at a pause.
     revised: bool = False  # The final text does not start with the last stable text.
     level_dbfs: float | None = None  # Peak of a silence commit: skipped audio stays visible.
+    # Only for local review. Neither the journal nor the wire stores rejected readings.
+    alternatives: tuple[str, ...] = field(default=(), repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class FinalTiming:
+    """From the last voiced sample to the speech commit. A speculative decode may wait for the endpoint."""
+
+    index: int
+    audio_ms: int
+    detector_wait_ms: float
+    queue_wait_ms: float
+    engine_time_ms: float
+    store_ms: float
+    total_ms: float
+    attempts: int
+
+
+@dataclass(frozen=True)
+class PartialTiming:
+    """From speech onset to this partial, excluding pre-roll. Use revision 0 for first-partial latency."""
+
+    index: int
+    revision: int
+    detector_wait_ms: float
+    queue_wait_ms: float
+    engine_time_ms: float
+    total_ms: float
 
 
 @dataclass(frozen=True)
@@ -200,8 +247,11 @@ class LiveOptions:
     stable_holdback: int = 2  # Trailing units (a CJK character or a word) kept pending.
     overflow: Literal["reject", "gap"] = "reject"
     partial_full_s: float = 4  # Up to this length a partial decodes the whole utterance, then about its last second.
+    alternatives: int = 0
 
     def __post_init__(self) -> None:
+        if type(self.alternatives) is not int or not 0 <= self.alternatives <= 8:
+            raise ValueError("Expected alternatives to be an integer from 0 to 8")
         for name in (
             "pre_roll_ms",
             "first_partial_ms",
@@ -233,6 +283,9 @@ class LiveOptions:
         full = self.partial_full_s
         if isinstance(full, bool) or not isinstance(full, (int, float)) or not 0 <= full <= MAX_UTTERANCE_SECONDS:
             raise ValueError(f"partial_full_s must be from 0 to {MAX_UTTERANCE_SECONDS}")
+
+
+LOW_LATENCY = LiveOptions(first_partial_ms=200, partial_interval_ms=160, speculate_ms=96, endpoint_ms=320)
 
 
 def is_cjk(char: str) -> bool:
@@ -443,17 +496,22 @@ __all__ = [
     "EngineInfo",
     "ErrorCode",
     "Event",
+    "FinalTiming",
+    "IncrementalEngine",
+    "LOW_LATENCY",
     "LiveOptions",
     "MAX_BUFFERED_SECONDS",
     "MAX_REASON_BYTES",
     "MAX_UTTERANCE_SECONDS",
     "Partial",
+    "PartialTiming",
     "Problem",
     "Recognition",
     "RecognitionRequest",
     "SAMPLE_RATE",
     "SampleRange",
     "StoredRecording",
+    "StreamingDecoder",
     "TimedWord",
     "Vad",
     "WireEncoder",

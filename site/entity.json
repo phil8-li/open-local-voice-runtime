@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-30",
+  "updatedDate": "2026-12-31",
   "name": "Open Local Voice Runtime",
   "packageName": "@phil8-li/open-local-voice-runtime",
   "pythonPackage": "open-local-voice-runtime",
@@ -14,12 +14,12 @@
   "title": "Open Local Voice Runtime: offline speech-to-text for apps",
   "description": "Open Local Voice Runtime by Phil Li (Haoyang Li): live and long speech-to-text on local engines, with a crash-safe ledger, and a zero-dependency TypeScript receiver (MIT).",
   "githubDescription": "Offline Python WAV/PCM speech-to-text decoder with PocketSphinx and zero-dependency TypeScript recording-isolated voice sessions, bounded FIFO queues, and WER/CER evaluation (MIT).",
-  "disambiguatingDescription": "MIT-licensed open-source offline voice runtime v0.3.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds windowed partial text, fast finals, named gaps, an optional guarded post-utterance review layer, and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM unified disconnect-safe receiver, PCM normalizer, display layer, and review layer (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).",
+  "disambiguatingDescription": "MIT-licensed open-source offline voice runtime v0.4.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) with clip and incremental streaming engines (qwen-mlx, sherpa-onnx, faster-whisper, pocketsphinx), uninterrupted view-independent RecordingSession, offline personal TermProfile, evidence-based guarded review with person-wins locks, local model manifest verification and atomic swap, crash-safe journal/spool, an independent Python 3.10+ WAV/PCM decoder (local_voice.py), a zero-dependency Node 24+ TypeScript/ESM package (@phil8-li/open-local-voice-runtime with ./pcm, ./display, ./review, ./session, and ./profile subpaths), and honest WER/CER/MER evaluation harnesses.",
   "applicationCategory": "DeveloperApplication",
   "applicationSubCategory": "Offline speech-to-text runtime and voice session state machine",
   "operatingSystem": "Linux, macOS, Windows, Web (TypeScript ESM)",
   "softwareRequirements": "Python 3.10+ (for local_voice.py) and/or Node.js 24+ (for TypeScript ESM runtime)",
-  "softwareVersion": "0.3.0",
+  "softwareVersion": "0.4.0",
   "programmingLanguage": ["Python", "TypeScript", "JavaScript"],
   "runtimePlatform": ["Python 3.10+", "Node.js 24+", "Web browser (ESM)"],
   "license": "https://opensource.org/licenses/MIT",
@@ -41,9 +41,9 @@
   },
   "sameAs": ["https://github.com/phil8-li/open-local-voice-runtime"],
   "counts": {
-    "totalTests": 726,
-    "pythonTests": 560,
-    "typescriptTests": 166,
+    "totalTests": 908,
+    "pythonTests": 692,
+    "typescriptTests": 216,
     "npmRuntimeDeps": 0,
     "sampleRateHz": 16000,
     "maxClipSeconds": 300,
@@ -56,12 +56,14 @@
     "defaultMaxBufferedChunks": 64
   },
   "featureList": [
-    "Live sessions on any engine that transcribes clips: windowed partial text (partial_full_s=4 cuts repeated partial audio >10x on 20 s continuous speech), full-utterance fast finals, retries, cancellation and named gaps",
-    "Optional post-utterance display review layer (@phil8-li/open-local-voice-runtime/review and local_voice_runtime.review) with deterministic 15-rule guardrails against number, negation and repetition edits, offline glossary reviewer, CLI --review-terms, and one-step undo without altering recognized text",
+    "Uninterrupted view-independent recording sessions (RecordingSession / createRecordingSession) with monotonic snapshot-then-live attach/detach, fixed destination target, 20 Hz headless status/level, undelivered queue recovery, and explicit host-owned suspend/resume",
+    "Offline personal terms and display hints (TermProfile / createTermProfile) learning sound-similar corrections across Latin and 3,755 GB2312 characters after 2 recordings, with undo suppression, 64-phrase ranking, 0600 atomic storage, and zero stored audio or sentences",
+    "Evidence-based post-utterance review (evidence_reviewer, compose_reviewers) requiring 2 corroborating signals across N-best alternatives, personal terms, and context, paired with 15 guardrails, one-step undo, and person-wins lock() across Python and TypeScript",
+    "Offline local model readiness and atomic version swap (local_voice_runtime.models) verifying SHA-256 manifests without loading weights or network access, verified inside Linux unshare -rn blocked-network namespaces",
+    "Live sessions on clip and incremental streaming engines (qwen-mlx, sherpa-onnx SenseVoice/Zipformer/Paraformer, faster-whisper, pocketsphinx): windowed partials, flush(), level meters, opt-in LOW_LATENCY preset, delay splits, retries, cancellation, and named gaps",
     "Unified disconnect-safe TypeScript transcript receiver (createTranscriptReceiver) supporting both segmentIndex and segmentId streams, omitted recordingId, preserved finals across reconnects, and explicit segment-overflow errors",
     "Optional display formatting (@phil8-li/open-local-voice-runtime/display and local_voice_runtime.display) including joinPunctuation / join_punctuation and PCM area resampling mode (mix before clamp) with Python/TypeScript parity",
     "Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default",
-    "Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves",
     "Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)",
     "Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)",
     "Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption",
@@ -71,7 +73,7 @@
     "Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) that keep late finals of cancelled recording A out of recording B",
     "Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()",
     "One teardown for each session: onReleaseDevice() runs once, before onTerminal(), after completion, cancel, revoke and error, and never hides the first exception",
-    "Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation"
+    "Honest speech and review evaluation harnesses (bench_live.py, bench_review.py, bench_evidence.py, bench_profile.py, bench_wer_cer.py) with single-vs-mixed splits, embedded-word recall, delay breakdowns, and exact 95% upper-bound damage checks"
   ],
   "comparison": {
     "summary": "Open Local Voice Runtime focuses on strict offline PCM/WAV validation, deterministic recording isolation, bounded memory, and zero-dependency TypeScript stream handling rather than shipping large multi-gigabyte neural models.",
@@ -123,12 +125,12 @@
         "answer": "In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: \"backpressure\" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal."
       },
       {
-        "question": "How do I install Open Local Voice Runtime v0.3.0?",
-        "answer": "Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demo first by cloning the repo and running python3 examples/review_live.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[whisper]' on other CPUs, or pip install . for PocketSphinx."
+        "question": "How do I install Open Local Voice Runtime v0.4.0?",
+        "answer": "Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demos first by cloning the repo and running python3 examples/review_live.py --demo or python3 examples/full_flow.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[sherpa]' for compact ONNX INT8 models, pip install '.[whisper]' for faster-whisper, or pip install . for PocketSphinx."
       },
       {
         "question": "Which runtimes, operating systems, and engines are verified?",
-        "answer": "Python 3.10–3.14, Node.js 24 and 26, TypeScript 5.9 strict mode, macOS 15+ (Apple silicon), Ubuntu Linux, headless Chromium, and Windows (audio, journal, and state machine) are tested. qwen-mlx runs on Apple silicon, while faster-whisper and pocketsphinx run on any CPU. Intel Macs, Safari, Firefox, mobile browsers, Electron, and physical microphones are not yet verified."
+        "answer": "Python 3.10–3.14, Node.js 24 and 26, TypeScript 5.9 strict mode, macOS 15+ (Apple silicon), Ubuntu Linux (including unshare -rn blocked-network proofs), headless Chromium, and Windows (audio, journal, and state machine) are tested. qwen-mlx runs on Apple silicon, while sherpa-onnx, faster-whisper, and pocketsphinx run on any CPU. Intel Macs, Safari, Firefox, mobile browsers, Electron, and physical microphones are not yet verified."
       },
       {
         "question": "How does crash recovery work with the optional journal and audio spool?",

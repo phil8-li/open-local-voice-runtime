@@ -135,11 +135,12 @@ class _Segment:
 
     __slots__ = (
         "start", "end", "kind", "reason", "level", "forced", "index",
-        "stable", "revision", "job", "attempts", "failure", "result",
+        "stable", "revision", "job", "attempts", "failure", "result", "onset", "voiced_end",
     )  # fmt: skip
 
     def __init__(self, start: int, end: int, kind: str) -> None:
         self.start, self.end, self.kind = start, end, kind
+        self.onset, self.voiced_end = start, end
         self.reason: str | None = None
         self.level: float | None = None
         self.forced = False
@@ -166,7 +167,7 @@ class _Utterance:
 
     __slots__ = (
         "start", "onset", "voiced", "silence", "final", "job", "asked", "previous", "stable", "revision",
-        "window", "anchor", "sealed", "ends",
+        "window", "anchor", "sealed", "ends", "voiced_end",
     )  # fmt: skip
 
     def __init__(self, start: int, onset: int, voiced: bool, silence: int) -> None:
@@ -176,6 +177,7 @@ class _Utterance:
         self.final: _Segment | None = None
         self.job: int | None = None  # The running partial.
         self.asked = 0  # Where the last partial ended.
+        self.voiced_end = onset  # Exclusive speech end at submission, even as more frames arrive.
         self.previous: list[str] = []
         self.stable: list[str] = []
         self.revision = 0
@@ -198,6 +200,7 @@ class LiveCore:
         if frame_samples < 1 or self._limit < 8 * frame_samples:
             raise ValueError("The engine limit must hold at least 8 detector frames")
         self._options = options
+        self._streaming = info.streaming
         self._pre_roll = min(options.pre_roll_ms * per_ms, self._limit // 4)
         self._first_partial = options.first_partial_ms * per_ms
         self._interval = max(1, options.partial_interval_ms * per_ms)  # Never the same audio twice.
@@ -225,10 +228,20 @@ class LiveCore:
         self._job = 0
         self._finishing = False
 
+    def voiced_end(self, job: int) -> int | None:
+        """Exclusive end of speech for a pending decode, without detector silence."""
+        owner = self._jobs.get(job)
+        return owner.voiced_end if owner is not None else None
+
+    def utterance_onset(self, job: int) -> int | None:
+        """First speech sample, excluding pre-roll. A withdrawn job has no position."""
+        owner = self._jobs.get(job)
+        return owner.onset if owner is not None else None
+
     # Inputs
 
     def on_frame(self, probability: float, peak: int, samples: int) -> list[Action]:
-        """One detector frame, in order. Only the last frame before a gap or the end may be short."""
+        """One detector frame, in order. Only the last frame before a gap, flush or the end may be short."""
         actions: list[Action] = []
         if self.ended or self._finishing:
             return actions
@@ -263,7 +276,7 @@ class LiveCore:
                 self._close(actions)
             elif utterance.voiced and utterance.silence >= self._speculate:
                 self._withdraw(utterance, actions)
-                utterance.final = _Segment(utterance.start, now, "speech")
+                utterance.final = self._speech(utterance, now)
         else:
             # Trailing: one loud frame is not speech, so only a second one stops the endpoint clock.
             utterance.silence += samples
@@ -303,6 +316,19 @@ class LiveCore:
             gap.reason = reason
             self._append(gap)
         self._floor, self._above = self._now, 0
+        self._frames.clear()
+        self._advance(actions)
+        return actions
+
+    def on_flush(self) -> list[Action]:
+        """Close up to the current sample without a gap or an endpoint wait. More audio may follow."""
+        actions: list[Action] = []
+        if self.ended or self._finishing:
+            return actions
+        if self._open is not None:
+            self._close(actions)
+        self._silence(self._now)
+        self._above = 0
         self._frames.clear()
         self._advance(actions)
         return actions
@@ -421,6 +447,18 @@ class LiveCore:
         while frames and frames[0][1] <= sample:
             frames.popleft()
 
+    def _speech(self, utterance: _Utterance, end: int) -> _Segment:
+        segment = _Segment(utterance.start, end, "speech")
+        segment.onset = utterance.onset
+        if end == self._now:
+            segment.voiced_end = end - utterance.silence
+        else:  # A forced cut may be inside a quiet interval followed by speech.
+            for begin, stop, probability, _ in reversed(self._frames):
+                if begin < end and probability >= RELEASE:
+                    segment.voiced_end = min(end, stop)
+                    break
+        return segment
+
     def _close(self, actions: list[Action]) -> None:
         """The final covers [start, end of its decode). Silence after it stays with the floor."""
         utterance = self._open
@@ -429,7 +467,7 @@ class LiveCore:
         self._withdraw(utterance, actions)
         final = utterance.final
         if final is None and utterance.voiced:
-            final = _Segment(utterance.start, self._now, "speech")
+            final = self._speech(utterance, self._now)
         if final is not None:  # Otherwise a forced cut left only silence, and the floor is its start.
             self._queue_speech(utterance, final)
 
@@ -457,7 +495,7 @@ class LiveCore:
                 score = (sum(frame[2] for frame in near) / len(near), probability)
                 if score <= best:
                     cut, best = middle, score
-        final = _Segment(utterance.start, cut, "speech")
+        final = self._speech(utterance, cut)
         final.forced = True
         self._queue_speech(utterance, final)
         loud = next((frame[0] for frame in self._frames if frame[2] >= RELEASE), None)
@@ -480,7 +518,7 @@ class LiveCore:
         """Where a partial up to `end` starts. A long utterance is not decoded from its start again and again: the
         window moves to the end of an earlier partial, and the text up to there stays as it was. The final does
         not use this. It decodes the whole utterance, so what a cut does to a word stays in the preview."""
-        if end - utterance.start <= self._full:
+        if self._streaming or end - utterance.start <= self._full:
             return utterance.start
         ends = utterance.ends
         if end - utterance.anchor > self._window_size and ends and end - ends[0][0] >= self._window_tail:
@@ -493,10 +531,11 @@ class LiveCore:
 
     def _partial(self, utterance: _Utterance, result: Recognition, actions: list[Action]) -> None:
         units = split_units(result.text.strip())
-        ends = utterance.ends
-        ends.append((utterance.asked, units))
-        while len(ends) > 1 and utterance.asked - ends[1][0] >= self._window_tail:
-            ends.popleft()  # A later end is always the better one.
+        if not self._streaming:  # Incremental decoders need no history of rolling windows.
+            ends = utterance.ends
+            ends.append((utterance.asked, units))
+            while len(ends) > 1 and utterance.asked - ends[1][0] >= self._window_tail:
+                ends.popleft()  # A later end is always the better one.
         if utterance.window > utterance.start:
             units = utterance.sealed + _glued(utterance.sealed, units)
             utterance.previous = []  # Stable text grows only from a decode of the whole utterance.
@@ -591,6 +630,7 @@ class LiveCore:
             and self._now - max(utterance.asked, utterance.start) >= self._interval
         ):
             utterance.asked = self._now
+            utterance.voiced_end = self._now - utterance.silence
             utterance.window = self._window(utterance, self._now)
             actions.append(self._submit(utterance, self._now, False))
 
@@ -617,6 +657,7 @@ class LiveCore:
             ),
             result.language,
             forced=segment.forced,
+            alternatives=result.alternatives,
             revised=_words(split_units(text))[: len(stable)] != stable,
         )
 
@@ -626,6 +667,9 @@ def _valid(result: object, samples: int) -> bool:
     return (
         isinstance(result, Recognition)
         and fits(result.text, VOICE_STREAM_MAX_TEXT_BYTES)
+        and isinstance(result.alternatives, tuple)
+        and len(result.alternatives) <= 8
+        and all(fits(text, VOICE_STREAM_MAX_TEXT_BYTES) for text in result.alternatives)
         and (result.language is None or fits(result.language, VOICE_STREAM_MAX_LANGUAGE_LENGTH))
         and isinstance(result.words, (tuple, list))
         and len(result.words) <= VOICE_STREAM_MAX_TIMESTAMP_WORDS

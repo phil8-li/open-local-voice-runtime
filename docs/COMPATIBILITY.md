@@ -21,7 +21,8 @@ Not tested: Intel Macs, Firefox, Safari, mobile browsers, Electron, and any real
 | Engine | Runs on | Tested with real speech |
 | --- | --- | --- |
 | `qwen-mlx` | macOS on Apple silicon | 0.6B and 1.7B, 8-bit, `mlx-audio` 0.6.9, Python 3.12 |
-| `faster-whisper` | Any processor that CTranslate2 supports. No GPU | `small`, version 1.2.1, on the same Mac |
+| `sherpa-onnx` | Any CPU (ONNX Runtime) | SenseVoice-Small INT8, Streaming Zipformer zh-en INT8, Streaming Paraformer zh-en INT8 (`sherpa-onnx` 2.0.3, Linux x86_64) |
+| `faster-whisper` | Any processor that CTranslate2 supports. No GPU | `tiny`, `base`, and `small`, version 1.2.1 |
 | `pocketsphinx` | Any processor | Version 5.1.1 |
 
 PocketSphinx 5.1.1 has ready builds for Python 3.11 and 3.13. With other versions, `pip` compiles it and needs a C compiler. The live runtime itself never imports it unless you select it.

@@ -86,6 +86,7 @@ jobs:
             "$TMPDIR/venv/bin/python" examples/fault_scenarios.py --scenario all --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/live.py --demo >/dev/null
             "$TMPDIR/venv/bin/python" examples/review_live.py --demo >/dev/null
+            "$TMPDIR/venv/bin/python" examples/full_flow.py --demo >/dev/null
           )
           rm -rf "$TMPDIR"
 
@@ -149,13 +150,14 @@ jobs:
       - run: node examples/fault_scenarios.mjs --scenario all
       - run: node examples/live_view.mjs --demo
       - run: node examples/review_live.mjs --demo
+      - run: node examples/full_flow.mjs --demo
       - run: npm pack --dry-run
       - name: Verify clean-directory npm tarball install
         run: |
           TMPDIR="$(mktemp -d)"
           TARBALL="$(npm pack --pack-destination "$TMPDIR" | tail -n 1)"
           mkdir -p "$TMPDIR/examples"
-          cp examples/replay_parity.mjs examples/headless_stream.mjs examples/fault_scenarios.mjs examples/review_live.mjs "$TMPDIR/examples/"
+          cp examples/replay_parity.mjs examples/headless_stream.mjs examples/fault_scenarios.mjs examples/review_live.mjs examples/full_flow.mjs "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             npm init -y >/dev/null
@@ -215,6 +217,7 @@ jobs:
             node examples/headless_stream.mjs --demo --json >/dev/null
             node examples/fault_scenarios.mjs --scenario all --json >/dev/null
             node examples/review_live.mjs --demo >/dev/null
+            node examples/full_flow.mjs --demo >/dev/null
           )
           rm -rf "$TMPDIR"
       - name: Check the compiled files shipped in Git archives
@@ -256,5 +259,6 @@ jobs:
             node examples/fault_scenarios.mjs --scenario all --json >/dev/null
             "$TMPDIR/venv/bin/python" examples/review_live.py --demo >/dev/null
             node examples/review_live.mjs --demo >/dev/null
+            node examples/full_flow.mjs --demo >/dev/null
           )
           rm -rf "$TMPDIR"

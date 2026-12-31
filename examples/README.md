@@ -4,6 +4,8 @@ Run them from the repository root. Those with `--demo` need no model and no micr
 
 | Command | Shows |
 | --- | --- |
+| `python3 examples/full_flow.py --demo` | Complete v0.4 model-free flow: offline model readiness, speak with 0..1 level, detach/switch/reattach views with fixed target, explicit stop, auto review, undo, learn personal term across 2 recordings, and speak again |
+| `node examples/full_flow.mjs --demo` | The same full end-to-end flow in TypeScript / Node 24+ without a model |
 | `python3 examples/review_live.py --demo` | 30-second model-free walkthrough: preview, final commit, post-utterance review fixes, undo, and redo |
 | `node examples/review_live.mjs --demo` | The same preview -> commit -> review -> undo flow in TypeScript / Node 24+ |
 | `python3 examples/live.py --demo` | Partial and final text with a stand-in engine. With a WAV file it uses your engine |

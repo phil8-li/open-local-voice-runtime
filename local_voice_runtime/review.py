@@ -17,7 +17,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 import json
 from pathlib import Path
@@ -67,6 +67,8 @@ class ReviewRequest:
     before: str | None = None
     after: str | None = None
     terms: tuple[str, ...] = ()
+    alternatives: tuple[str, ...] = ()
+    context: str | None = None
 
     def __repr__(self) -> str:
         return f"ReviewRequest(text={len(self.text)} chars, terms={len(self.terms)})"
@@ -624,10 +626,12 @@ class _Utterance:
         self.undone = False
         self.deadline = 0.0
 
-    def snapshot(self) -> ReviewSnapshot:
-        edits = self.outcome.edits
-        return ReviewSnapshot(self.id, self.state, self.request.text, self.request.text if self.undone else self.outcome.text, edits,
-                              self.error, bool(edits) and not self.undone, self.undone)
+    def snapshot(self, locked: bool = False) -> ReviewSnapshot:
+        editable = not locked and bool(self.outcome.edits)
+        return ReviewSnapshot(
+            self.id, self.state, self.request.text, self.request.text if self.undone else self.outcome.text,
+            self.outcome.edits, self.error, editable and not self.undone, editable and self.undone,
+        )
 
 
 class ReviewController:
@@ -652,6 +656,7 @@ class ReviewController:
         self._timeout, self._max_pending, self._on_change = timeout_ms / 1000, max_pending, on_change
         self._changed = threading.Condition()
         self._utterances: OrderedDict[str, _Utterance] = OrderedDict()
+        self._locked: OrderedDict[str, None] = OrderedDict()
         self._waiting: deque[tuple[_Utterance, ReviewRequest]] = deque()
         self._open: dict[str, _Utterance] = {}  # Committed or reviewing.
         self._outbox: deque[ReviewSnapshot] = deque()
@@ -668,30 +673,39 @@ class ReviewController:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def commit(self, utterance_id: str, text: str, *, before: str | None = None, after: str | None = None) -> ReviewSnapshot:
+    def commit(
+        self, utterance_id: str, text: str, *, before: str | None = None, after: str | None = None,
+        alternatives: tuple[str, ...] | list[str] = (), context: str | None = None,
+    ) -> ReviewSnapshot:
         """Start the review of one final text. The same text again changes nothing."""
         if not isinstance(utterance_id, str) or not utterance_id or not isinstance(text, str):
             raise ValueError("Expected an utterance ID and a text")
-        if not all(value is None or isinstance(value, str) for value in (before, after)):
-            raise ValueError("Expected before and after to be text or None")
+        if not all(value is None or isinstance(value, str) for value in (before, after, context)):
+            raise ValueError("Expected before, after and context to be text or None")
+        if not isinstance(alternatives, (tuple, list)) or not all(isinstance(item, str) for item in alternatives):
+            raise ValueError("Expected alternatives to be a sequence of texts")
         with self._changed:
             known = self._utterances.get(utterance_id)
             if known is not None:
                 if known.request.text != text:
                     raise ValueError("This utterance has another text. Use supersede() to replace it")
-                return known.snapshot()
-            snapshot = self._begin(utterance_id, ReviewRequest(text, before, after, self._targets))
+                return known.snapshot(utterance_id in self._locked)
+            request = ReviewRequest(text, before, after, self._targets, tuple(alternatives), context)
+            snapshot = self._begin(utterance_id, request)
         self._deliver()
         return snapshot
 
     def supersede(self, utterance_id: str, text: str) -> ReviewSnapshot:
-        """Replace the recognized text of one utterance and review it from the start."""
+        """Replace unlocked text and discard the prior text’s alternatives. A locked display stays unchanged."""
         if not isinstance(utterance_id, str) or not utterance_id or not isinstance(text, str):
             raise ValueError("Expected an utterance ID and a text")
         with self._changed:
             known = self._utterances.get(utterance_id)
-            context = (known.request.before, known.request.after) if known is not None else (None, None)
-            snapshot = self._begin(utterance_id, ReviewRequest(text, *context, self._targets))
+            if known is not None and utterance_id in self._locked:
+                return known.snapshot(locked=True)
+            request = (replace(known.request, text=text, alternatives=()) if known is not None
+                       else ReviewRequest(text, terms=self._targets))
+            snapshot = self._begin(utterance_id, request)
         self._deliver()
         return snapshot
 
@@ -703,6 +717,20 @@ class ReviewController:
                     self._settle(self._open[name], "skipped", None)
         self._deliver()
 
+    def lock(self, utterance_id: str) -> ReviewSnapshot:
+        """Keep the displayed text and prevent further review or undo, even if the final is still coming."""
+        if not isinstance(utterance_id, str) or not utterance_id:
+            raise ValueError("Expected an utterance ID")
+        with self._changed:
+            self._locked[utterance_id] = None
+            if len(self._locked) > _MAX_KEPT:
+                self._locked.popitem(last=False)
+            if utterance_id in self._open:
+                self._settle(self._open[utterance_id], "skipped", None)
+            snapshot = self.snapshot(utterance_id)
+        self._deliver()
+        return snapshot
+
     def undo(self, utterance_id: str) -> ReviewSnapshot:
         return self._show(utterance_id, True)
 
@@ -712,7 +740,9 @@ class ReviewController:
     def snapshot(self, utterance_id: str) -> ReviewSnapshot:
         with self._changed:
             known = self._utterances.get(utterance_id)
-            return known.snapshot() if known is not None else ReviewSnapshot(utterance_id, "listening", "", "", (), None, False, False)
+            if known is not None:
+                return known.snapshot(utterance_id in self._locked)
+            return ReviewSnapshot(utterance_id, "listening", "", "", (), None, False, False)
 
     def wait(self, timeout: float | None = None) -> bool:
         """Wait until no review runs and on_change has returned. False when the time is over first."""
@@ -754,9 +784,9 @@ class ReviewController:
             self._open.pop(name, None)
         self._counts["committed"] += 1
         self._waiting = deque(item for item in self._waiting if item[0].request is item[1] and item[0].state == "committed")
-        if len(self._waiting) >= self._max_pending:
-            self._settle(utterance, "skipped", "review-busy")
-            return utterance.snapshot()
+        if name in self._locked or len(self._waiting) >= self._max_pending:
+            self._settle(utterance, "skipped", None if name in self._locked else "review-busy")
+            return utterance.snapshot(utterance.id in self._locked)
         utterance.deadline = monotonic() + self._timeout
         self._open[name] = utterance
         self._waiting.append((utterance, request))
@@ -766,7 +796,7 @@ class ReviewController:
                              for target in (self._work, self._watch)]
             for thread in self._threads:
                 thread.start()
-        return utterance.snapshot()
+        return utterance.snapshot(utterance.id in self._locked)
 
     def _settle(self, utterance: _Utterance, state: ReviewState, error: ReviewErrorCode | None, outcome: ReviewOutcome | None = None) -> None:
         utterance.state, utterance.error = state, error
@@ -782,7 +812,7 @@ class ReviewController:
 
     def _tell(self, utterance: _Utterance) -> None:
         if self._on_change is not None:
-            self._outbox.append(utterance.snapshot())
+            self._outbox.append(utterance.snapshot(utterance.id in self._locked))
         self._changed.notify_all()
 
     def _deliver(self) -> None:
@@ -810,11 +840,11 @@ class ReviewController:
     def _show(self, name: str, undone: bool) -> ReviewSnapshot:
         with self._changed:
             utterance = self._utterances.get(name)
-            if utterance is None or not utterance.outcome.edits or utterance.undone == undone:
+            if name in self._locked or utterance is None or not utterance.outcome.edits or utterance.undone == undone:
                 return self.snapshot(name)
             utterance.undone = undone
             self._tell(utterance)
-            snapshot = utterance.snapshot()
+            snapshot = utterance.snapshot(utterance.id in self._locked)
         self._deliver()
         return snapshot
 

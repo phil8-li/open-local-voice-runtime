@@ -19,6 +19,9 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+import difflib
+import hashlib
+import inspect
 import json
 import math
 from pathlib import Path
@@ -602,6 +605,355 @@ def _score_tokens(
     )
 
 
+def _align_dp_exact(r: Sequence[str], h: Sequence[str]) -> tuple[list[bool], int, int, int]:
+    """Exact Levenshtein alignment using 2-row rolling DP and 1-byte op table."""
+    rm, hn = len(r), len(h)
+    if rm == 0:
+        return [], 0, 0, hn
+    if hn == 0:
+        return [False] * rm, 0, rm, 0
+
+    base = rm + hn + 2
+    stride = hn + 1
+    op = bytearray((rm + 1) * stride)
+    prev = [j * base for j in range(stride)]
+    for j in range(1, stride):
+        op[j] = 3
+    for i in range(1, rm + 1):
+        ri = r[i - 1]
+        row_off = i * stride
+        cur = [0] * stride
+        cur[0] = i * base
+        op[row_off] = 2
+        for j in range(1, stride):
+            if ri == h[j - 1]:
+                best = prev[j - 1]
+                code = 0
+            else:
+                best = prev[j - 1] + base + 1
+                code = 1
+            del_cost = prev[j] + base
+            if del_cost < best:
+                best, code = del_cost, 2
+            ins_cost = cur[j - 1] + base
+            if ins_cost < best:
+                best, code = ins_cost, 3
+            cur[j] = best
+            op[row_off + j] = code
+        prev = cur
+
+    matched = [False] * rm
+    subs = dels = ins = 0
+    i, j = rm, hn
+    while i > 0 or j > 0:
+        code = op[i * stride + j]
+        if code == 0:
+            matched[i - 1] = True
+            i -= 1
+            j -= 1
+        elif code == 1:
+            subs += 1
+            i -= 1
+            j -= 1
+        elif code == 2:
+            dels += 1
+            i -= 1
+        else:
+            ins += 1
+            j -= 1
+    return matched, subs, dels, ins
+
+
+def _align_ref_matches(ref_tokens: Sequence[str], hyp_tokens: Sequence[str]) -> tuple[list[bool], int, int, int]:
+    """Return (per_ref_matched, subs, dels, ins) via fast memory-bounded Levenshtein alignment."""
+    m, n = len(ref_tokens), len(hyp_tokens)
+    if m == 0:
+        return [], 0, 0, n
+    if n == 0:
+        return [False] * m, 0, m, 0
+
+    prefix = 0
+    while prefix < m and prefix < n and ref_tokens[prefix] == hyp_tokens[prefix]:
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < (m - prefix)
+        and suffix < (n - prefix)
+        and ref_tokens[m - 1 - suffix] == hyp_tokens[n - 1 - suffix]
+    ):
+        suffix += 1
+
+    r = ref_tokens[prefix : m - suffix]
+    h = hyp_tokens[prefix : n - suffix]
+    rm, hn = len(r), len(h)
+    if rm == 0 and hn == 0:
+        return [True] * m, 0, 0, 0
+
+    if rm * hn <= 250_000:
+        mid_matched, subs, dels, ins = _align_dp_exact(r, h)
+        return [True] * prefix + mid_matched + [True] * suffix, subs, dels, ins
+
+    matcher = difflib.SequenceMatcher(None, r, h, autojunk=False)
+    anchors = [blk for blk in matcher.get_matching_blocks() if blk.size >= 3]
+    mid_matched: list[bool] = []
+    subs = dels = ins = 0
+    ri = hi = 0
+    for blk in anchors:
+        gm, gs, gd, gi = _align_dp_exact(r[ri : blk.a], h[hi : blk.b])
+        mid_matched.extend(gm)
+        subs += gs
+        dels += gd
+        ins += gi
+        mid_matched.extend([True] * blk.size)
+        ri = blk.a + blk.size
+        hi = blk.b + blk.size
+    gm, gs, gd, gi = _align_dp_exact(r[ri:], h[hi:])
+    mid_matched.extend(gm)
+    subs += gs
+    dels += gd
+    ins += gi
+    return [True] * prefix + mid_matched + [True] * suffix, subs, dels, ins
+
+
+def _is_cjk_token(tok: str) -> bool:
+    return any("\u3400" <= ch <= "\u9fff" for ch in tok)
+
+
+def _is_latin_word_token(tok: str) -> bool:
+    return any("a" <= ch <= "z" for ch in tok.lower())
+
+
+def _score_embedded_words_clip(
+    reference: str,
+    hypothesis: str,
+    explicit_embedded: Sequence[str] | None = None,
+) -> tuple[int, int]:
+    """Score embedded words in a mixed-language clip.
+
+    Two modes:
+    - Explicit (``explicit_embedded`` non-empty): counts distinct non-overlapping
+      normalized token-sequence occurrences in ``hypothesis`` (presence/multiset match
+      supporting multi-word phrases even if reordered).
+    - Automatic (default): extracts Latin words in CJK-dominant references (or CJK
+      characters in Latin-dominant references) and verifies each token in context via
+      optimal edit-distance alignment backtrace against ``hypothesis``.
+    """
+    if explicit_embedded:
+        cleaned = [w for w in explicit_embedded if isinstance(w, str) and w.strip()]
+        if cleaned:
+            hyp_tokens = _tokenize_normalized(hypothesis, "mixed")
+            hits = 0
+            total = 0
+            used = [False] * len(hyp_tokens)
+            for item in cleaned:
+                target = _tokenize_normalized(item, "mixed")
+                if not target:
+                    continue
+                total += 1
+                tlen = len(target)
+                for idx in range(0, len(hyp_tokens) - tlen + 1):
+                    if not any(used[idx : idx + tlen]) and hyp_tokens[idx : idx + tlen] == target:
+                        hits += 1
+                        for k in range(idx, idx + tlen):
+                            used[k] = True
+                        break
+            return hits, total
+
+    ref_tokens = _tokenize_normalized(reference, "mixed")
+    if not ref_tokens:
+        return 0, 0
+    cjk_indices = [i for i, tok in enumerate(ref_tokens) if _is_cjk_token(tok)]
+    latin_indices = [i for i, tok in enumerate(ref_tokens) if _is_latin_word_token(tok)]
+    if not cjk_indices or not latin_indices:
+        return 0, 0
+    embedded_indices = latin_indices if len(cjk_indices) >= len(latin_indices) else cjk_indices
+    hyp_tokens = _tokenize_normalized(hypothesis, "mixed")
+    matched, _, _, _ = _align_ref_matches(ref_tokens, hyp_tokens)
+    correct = sum(1 for i in embedded_indices if matched[i])
+    return correct, len(embedded_indices)
+
+
+def _partition_hyp_tokens_by_clips(
+    ref_token_lists: Sequence[Sequence[str]],
+    hyp_tokens: Sequence[str],
+) -> list[list[str]]:
+    """Partition ``hyp_tokens`` across clips by optimal Levenshtein alignment.
+
+    Prevents a single merged commit that overlaps multiple clips from being double-counted
+    against every overlapping clip's category score.
+    """
+    n_clips = len(ref_token_lists)
+    if n_clips == 0:
+        return []
+    if n_clips == 1:
+        return [list(hyp_tokens)]
+
+    flat_ref: list[str] = []
+    owner: list[int] = []
+    for clip_idx, toks in enumerate(ref_token_lists):
+        flat_ref.extend(toks)
+        owner.extend([clip_idx] * len(toks))
+
+    m, n = len(flat_ref), len(hyp_tokens)
+    buckets: list[list[str]] = [[] for _ in range(n_clips)]
+    if n == 0:
+        return buckets
+    if m == 0:
+        buckets[0].extend(hyp_tokens)
+        return buckets
+
+    base = m + n + 2
+    dp: list[list[int]] = [[0] * (n + 1) for _ in range(m + 1)]
+    op: list[list[int]] = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        dp[i][0] = i * base
+        op[i][0] = 2
+    for j in range(1, n + 1):
+        dp[0][j] = j * base
+        op[0][j] = 3
+    for i in range(1, m + 1):
+        ri = flat_ref[i - 1]
+        dp_i, dp_prev, op_i = dp[i], dp[i - 1], op[i]
+        for j in range(1, n + 1):
+            if ri == hyp_tokens[j - 1]:
+                best, code = dp_prev[j - 1], 0
+            else:
+                best, code = dp_prev[j - 1] + base + 1, 1
+            if dp_prev[j] + base < best:
+                best, code = dp_prev[j] + base, 2
+            if dp_i[j - 1] + base < best:
+                best, code = dp_i[j - 1] + base, 3
+            dp_i[j], op_i[j] = best, code
+
+    assigned: list[tuple[int, str]] = []
+    i, j = m, n
+    while i > 0 or j > 0:
+        code = op[i][j]
+        if code in (0, 1):
+            assigned.append((owner[i - 1], hyp_tokens[j - 1]))
+            i -= 1
+            j -= 1
+        elif code == 2:
+            i -= 1
+        else:
+            clip_idx = owner[i - 1] if i > 0 else owner[0]
+            assigned.append((clip_idx, hyp_tokens[j - 1]))
+            j -= 1
+    for clip_idx, tok in reversed(assigned):
+        buckets[clip_idx].append(tok)
+    return buckets
+
+
+def _first_voiced_sample(pcm: bytes, *, vad: Any = None, max_sample: int | None = None) -> int:
+    """Return the sample offset of the first voiced frame in ``pcm`` (for onset at sample 0)."""
+    n_samples = len(pcm) // 2
+    if n_samples == 0:
+        return 0
+    limit = n_samples if max_sample is None else min(n_samples, max_sample)
+    if vad is not None:
+        frame_samples = int(getattr(vad, "frame_samples", _FRAME_SAMPLES))
+        frame_bytes = frame_samples * 2
+        if hasattr(vad, "reset"):
+            vad.reset()
+        found: int | None = None
+        for idx, off in enumerate(range(0, min(len(pcm), (limit + frame_samples) * 2) - frame_bytes + 1, frame_bytes)):
+            if vad.probability(pcm[off : off + frame_bytes]) >= 0.5:
+                found = idx * frame_samples
+                break
+        if hasattr(vad, "reset"):
+            vad.reset()
+        if found is not None:
+            return min(limit, found)
+    return 0
+
+
+def _summarize_embedded(correct: int, total: int) -> dict[str, int | float | None]:
+    if total <= 0:
+        return {"correct": 0, "total": 0, "accuracy": None, "error_rate": None}
+    acc = correct / total
+    return {
+        "correct": correct,
+        "total": total,
+        "accuracy": round(acc, 6),
+        "error_rate": round(1.0 - acc, 6),
+    }
+
+
+def _aggregate_error_rates(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    subs = sum(int(x["substitutions"]) for x in items)
+    dels = sum(int(x["deletions"]) for x in items)
+    ins = sum(int(x["insertions"]) for x in items)
+    ref_len = sum(int(x["reference_length"]) for x in items)
+    hyp_len = sum(int(x["hypothesis_length"]) for x in items)
+    rate = (
+        (0.0 if hyp_len == 0 else 1.0)
+        if ref_len == 0
+        else (subs + dels + ins) / ref_len
+    )
+    return {
+        "rate": round(rate, 6),
+        "substitutions": subs,
+        "deletions": dels,
+        "insertions": ins,
+        "reference_length": ref_len,
+        "hypothesis_length": hyp_len,
+    }
+
+
+def _word_level_review_counts(
+    ref_tokens: Sequence[str],
+    before_tokens: Sequence[str],
+    after_tokens: Sequence[str],
+) -> dict[str, int]:
+    """Compare before/after review tokens against reference tokens."""
+    matched_before, s_b, d_b, i_b = _align_ref_matches(ref_tokens, before_tokens)
+    matched_after, s_a, d_a, i_a = _align_ref_matches(ref_tokens, after_tokens)
+    corrected = 0
+    missed = 0
+    damaged = 0
+    correct_reviewed = 0
+    for ok_b, ok_a in zip(matched_before, matched_after):
+        if ok_b:
+            correct_reviewed += 1
+            if not ok_a:
+                damaged += 1
+        else:
+            if ok_a:
+                corrected += 1
+            else:
+                missed += 1
+    if i_a > i_b:
+        damaged += i_a - i_b
+    return {
+        "corrected_words": corrected,
+        "missed_words": missed,
+        "damaged_words": damaged,
+        "correct_words_reviewed": correct_reviewed,
+        "errors_before": s_b + d_b + i_b,
+        "errors_after": s_a + d_a + i_a,
+    }
+
+
+def _summarize_review_counts(counts: dict[str, int], applied_edits: int, rate_before: float, rate_after: float) -> dict[str, Any]:
+    err_b = counts["errors_before"]
+    err_a = counts["errors_after"]
+    corr_rev = counts["correct_words_reviewed"]
+    damaged = counts["damaged_words"]
+    return {
+        "applied_edits": applied_edits,
+        "corrected_words": counts["corrected_words"],
+        "missed_words": counts["missed_words"],
+        "damaged_words": damaged,
+        "correct_words_reviewed": corr_rev,
+        "errors_before": err_b,
+        "errors_after": err_a,
+        "errors_removed_rate": round((err_b - err_a) / err_b, 6) if err_b > 0 else None,
+        "damage_rate_per_2000": round((damaged / corr_rev) * 2000.0, 6) if corr_rev > 0 else None,
+        "error_rate_before": round(rate_before, 6),
+        "error_rate_after": round(rate_after, 6),
+    }
+
+
 def count_script_mismatch(reference: str, hypothesis: str) -> dict[str, int]:
     """Report Simplified vs Traditional Chinese character mismatches without rewriting."""
     ref_simp = sum(1 for ch in reference if ch in _SIMP_TO_TRAD)
@@ -816,7 +1168,18 @@ def _last_voiced_sample(
 
 
 def _extract_entity_labels(row: dict[str, Any]) -> dict[str, list[str]]:
-    categories = ("numbers", "currency", "dates", "negation", "names", "acronyms")
+    categories = (
+        "numbers",
+        "currency",
+        "amounts",
+        "dates",
+        "negation",
+        "names",
+        "acronyms",
+        "technical_terms",
+        "homophones",
+        "embedded_words",
+    )
     found: dict[str, list[str]] = {}
     nested = row.get("entities")
     if isinstance(nested, dict):
@@ -832,6 +1195,19 @@ def _extract_entity_labels(row: dict[str, Any]) -> dict[str, list[str]]:
     if isinstance(nouns, list) and all(isinstance(v, str) for v in nouns):
         found.setdefault("names", []).extend(nouns)
     return found
+
+
+def _extract_categories(row: dict[str, Any]) -> list[str]:
+    cats: list[str] = []
+    cat = row.get("category")
+    if isinstance(cat, str) and cat.strip():
+        cats.append(cat.strip())
+    tags = row.get("tags")
+    if isinstance(tags, list):
+        for tag in tags:
+            if isinstance(tag, str) and tag.strip() and tag.strip() not in cats:
+                cats.append(tag.strip())
+    return cats
 
 
 def _validate_manifest(rows: object) -> list[dict[str, Any]]:
@@ -873,6 +1249,9 @@ class _VirtualClockController:
         self._submitted_count = 0
         self._call_done_t: dict[tuple[int, int, bool], float] = {}
         self._partial_done_t: dict[int, float] = {}
+        self._submit_t: dict[tuple[int, int, bool], float] = {}
+        self._call_timing: dict[tuple[int, int, bool], tuple[float, float, float, float, float]] = {}
+        self._partial_timing: dict[int, tuple[float, float, float, float, float]] = {}
         self._job_keys: dict[int, tuple[int, int, bool]] = {}
         self.ranges: list[tuple[int, int, bool]] = []  # What the session asked for, also when it withdrew it later.
 
@@ -899,11 +1278,31 @@ class _VirtualClockController:
                 return self._call_done_t.get((start_sample, end_sample, True))
             return self._partial_done_t.get(end_sample)
 
-    def _finished(self, key: tuple[int, int, bool], done_t: float) -> None:
+    def call_timing(
+        self, start_sample: int, end_sample: int, final: bool
+    ) -> tuple[float, float, float, float, float] | None:
+        """Return (submit_t, start_t, done_t, queue_wait_ms, engine_time_ms) if recorded."""
+        with self._cond:
+            if final:
+                return self._call_timing.get((start_sample, end_sample, True))
+            return self._partial_timing.get(end_sample)
+
+    def _finished(
+        self,
+        key: tuple[int, int, bool],
+        done_t: float,
+        *,
+        submit_t: float,
+        start_t: float,
+        dt: float,
+    ) -> None:
         self._virtual_free = done_t
         self._call_done_t[key] = done_t
+        timing = (submit_t, start_t, done_t, max(0.0, (start_t - submit_t) * 1000.0), dt * 1000.0)
+        self._call_timing[key] = timing
         if not key[2]:
             self._partial_done_t[key[1]] = done_t
+            self._partial_timing[key[1]] = timing
 
     def wrap_engine_factory(self, base_factory: Callable[[], Any]) -> Callable[[], Any]:
         ctrl = self
@@ -923,6 +1322,7 @@ class _VirtualClockController:
                     req_t = req_end / SAMPLE_RATE
                     key = (request.start_sample, req_end, bool(request.final))
                     with ctrl._cond:
+                        submit_t = ctrl._submit_t.get(key, req_t)
                         ctrl._measuring = True
                         ctrl._cond.notify_all()
                     t0 = time.perf_counter()
@@ -931,17 +1331,17 @@ class _VirtualClockController:
                     except BaseException:
                         dt = time.perf_counter() - t0
                         with ctrl._cond:
-                            start_t = max(req_t, ctrl._virtual_free)
+                            start_t = max(submit_t, ctrl._virtual_free)
                             done_t = start_t + dt
-                            ctrl._finished(key, done_t)
+                            ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
                             ctrl._measuring = False
                             ctrl._cond.notify_all()
                         raise
                     dt = time.perf_counter() - t0
                     with ctrl._cond:
-                        start_t = max(req_t, ctrl._virtual_free)
+                        start_t = max(submit_t, ctrl._virtual_free)
                         done_t = start_t + dt
-                        ctrl._finished(key, done_t)
+                        ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
                         ctrl._measuring = False
                         hold: dict[str, Any] = {
                             "key": key,
@@ -970,6 +1370,144 @@ class _VirtualClockController:
 
                 def close(self) -> None:
                     inner.close()
+
+            if hasattr(inner, "open"):
+                class _TimedIncrementalEngine(_TimedEngine):
+                    def open(self, request: Any) -> Any:
+                        with ctrl._cond:
+                            ctrl._measuring = True
+                            ctrl._cond.notify_all()
+                        t_open = time.perf_counter()
+                        try:
+                            inner_dec = inner.open(request)
+                        except BaseException:
+                            with ctrl._cond:
+                                ctrl._measuring = False
+                                ctrl._cond.notify_all()
+                            raise
+                        open_dt = time.perf_counter() - t_open
+                        start_sample = int(request.start_sample)
+                        pushed_samples = len(request.pcm) // 2
+                        # Accumulates (key_final, dt_so_far) when a final request does push(delta) then finish().
+                        pending_final: tuple[tuple[int, int, bool], float] | None = None
+
+                        def _hold_and_finish(key: tuple[int, int, bool], submit_t: float, dt: float) -> None:
+                            with ctrl._cond:
+                                start_t = max(submit_t, ctrl._virtual_free)
+                                done_t = start_t + dt
+                                ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
+                                ctrl._measuring = False
+                                hold: dict[str, Any] = {
+                                    "key": key,
+                                    "done_t": done_t,
+                                    "released": False,
+                                    "withdrawn": False,
+                                    "counted_deliver": False,
+                                }
+                                ctrl._holding = hold
+                                ctrl._cond.notify_all()
+                                while (
+                                    not hold["released"]
+                                    and not hold["withdrawn"]
+                                    and not ctrl._feeder_done
+                                    and not ctrl._stopped
+                                    and ctrl._audio_t < done_t
+                                ):
+                                    if request.cancelled():
+                                        hold["withdrawn"] = True
+                                        break
+                                    ctrl._cond.wait(timeout=0.02)
+                                if ctrl._holding is hold:
+                                    ctrl._holding = None
+                                ctrl._cond.notify_all()
+
+                        class _TimedDecoder:
+                            def push(self, pcm: bytes) -> Any:
+                                nonlocal pushed_samples, open_dt, pending_final
+                                pushed_samples += len(pcm) // 2
+                                end_sample = start_sample + pushed_samples
+                                req_t = end_sample / SAMPLE_RATE
+                                partial_key = (start_sample, end_sample, False)
+                                final_key = (start_sample, end_sample, True)
+                                with ctrl._cond:
+                                    is_final_delta = (
+                                        final_key in ctrl._submit_t
+                                        and partial_key not in ctrl._submit_t
+                                    )
+                                    submit_t = ctrl._submit_t.get(
+                                        final_key if is_final_delta else partial_key,
+                                        req_t,
+                                    )
+                                    ctrl._measuring = True
+                                    ctrl._cond.notify_all()
+                                t0 = time.perf_counter()
+                                try:
+                                    res = inner_dec.push(pcm)
+                                except BaseException:
+                                    dt = (time.perf_counter() - t0) + open_dt
+                                    open_dt = 0.0
+                                    pending_final = None
+                                    err_key = final_key if is_final_delta else partial_key
+                                    with ctrl._cond:
+                                        start_t = max(submit_t, ctrl._virtual_free)
+                                        done_t = start_t + dt
+                                        ctrl._finished(err_key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
+                                        ctrl._measuring = False
+                                        ctrl._cond.notify_all()
+                                    raise
+                                dt = (time.perf_counter() - t0) + open_dt
+                                open_dt = 0.0
+                                if is_final_delta:
+                                    # Final delta push is part of the same request as finish():
+                                    # keep _measuring=True and do NOT hold or record a separate partial.
+                                    prev_dt = pending_final[1] if pending_final is not None else 0.0
+                                    pending_final = (final_key, prev_dt + dt)
+                                    return res
+                                _hold_and_finish(partial_key, submit_t, dt)
+                                return res
+
+                            def finish(self) -> Any:
+                                nonlocal open_dt, pending_final
+                                end_sample = start_sample + pushed_samples
+                                req_t = end_sample / SAMPLE_RATE
+                                key = (start_sample, end_sample, True)
+                                prior_dt = open_dt
+                                open_dt = 0.0
+                                if pending_final is not None:
+                                    prior_dt += pending_final[1]
+                                    pending_final = None
+                                with ctrl._cond:
+                                    submit_t = ctrl._submit_t.get(key, req_t)
+                                    ctrl._measuring = True
+                                    ctrl._cond.notify_all()
+                                t0 = time.perf_counter()
+                                try:
+                                    res = inner_dec.finish()
+                                except BaseException:
+                                    dt = prior_dt + (time.perf_counter() - t0)
+                                    with ctrl._cond:
+                                        start_t = max(submit_t, ctrl._virtual_free)
+                                        done_t = start_t + dt
+                                        ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
+                                        ctrl._measuring = False
+                                        ctrl._cond.notify_all()
+                                    raise
+                                dt = prior_dt + (time.perf_counter() - t0)
+                                _hold_and_finish(key, submit_t, dt)
+                                return res
+
+                            def close(self) -> None:
+                                nonlocal pending_final
+                                if pending_final is not None:
+                                    pending_final = None
+                                    with ctrl._cond:
+                                        ctrl._measuring = False
+                                        ctrl._cond.notify_all()
+                                inner_dec.close()
+
+                        return _TimedDecoder()
+
+                return _TimedIncrementalEngine()
 
             return _TimedEngine()
 
@@ -1003,8 +1541,12 @@ class _VirtualClockController:
 
         ctrl = self
 
+        has_on_timing = "on_timing" in inspect.signature(EngineHost.submit).parameters
+
         class _VirtualHost(EngineHost):
-            def submit(self, request: Any, *, owner: Any, done: Any) -> int:
+            def submit(
+                self, request: Any, *, owner: Any, done: Any, on_timing: Any = None
+            ) -> int:
                 req_key = (
                     request.start_sample,
                     request.start_sample + len(request.pcm) // 2,
@@ -1022,9 +1564,15 @@ class _VirtualClockController:
 
                 with ctrl._cond:
                     ctrl._submitted_count += 1
+                    ctrl._submit_t[req_key] = max(ctrl._audio_t, req_key[1] / SAMPLE_RATE)
                     if ctrl._holding is None:
                         ctrl._measuring = True
-                host_job = super().submit(request, owner=owner, done=_wrapped_done)
+                if has_on_timing:
+                    host_job = super().submit(
+                        request, owner=owner, done=_wrapped_done, on_timing=on_timing
+                    )
+                else:
+                    host_job = super().submit(request, owner=owner, done=_wrapped_done)
                 with ctrl._cond:
                     ctrl._job_keys[host_job] = req_key
                     ctrl.ranges.append(req_key)
@@ -1074,20 +1622,166 @@ class _VirtualClockController:
                 self._cond.wait(timeout=0.05)
 
 
+class _RealtimeTimingRecorder:
+    """Record per-request submit/queue/engine timings during real-time (pace=1) runs."""
+
+    def __init__(self, now_fn: Callable[[], float], t_start: float) -> None:
+        self._now = now_fn
+        self._t_start = t_start
+        self._lock = threading.Lock()
+        self._submit_t: dict[tuple[int, int, bool], float] = {}
+        self._call_timing: dict[tuple[int, int, bool], tuple[float, float, float, float, float]] = {}
+        self._partial_timing: dict[int, tuple[float, float, float, float, float]] = {}
+
+    def record_submit(self, key: tuple[int, int, bool]) -> None:
+        ts = self._now() - self._t_start
+        with self._lock:
+            self._submit_t[key] = ts
+
+    def record_run(self, key: tuple[int, int, bool], start_t: float, dt: float) -> None:
+        done_t = start_t + dt
+        with self._lock:
+            submit_t = self._submit_t.get(key, start_t)
+            timing = (submit_t, start_t, done_t, max(0.0, (start_t - submit_t) * 1000.0), dt * 1000.0)
+            self._call_timing[key] = timing
+            if not key[2]:
+                self._partial_timing[key[1]] = timing
+
+    def call_timing(
+        self, start_sample: int, end_sample: int, final: bool
+    ) -> tuple[float, float, float, float, float] | None:
+        with self._lock:
+            if final:
+                return self._call_timing.get((start_sample, end_sample, True))
+            return self._partial_timing.get(end_sample)
+
+    def wrap_engine_factory(self, base_factory: Callable[[], Any]) -> Callable[[], Any]:
+        rec = self
+
+        def _make() -> Any:
+            inner = base_factory()
+
+            class _TimedRealtimeEngine:
+                info = inner.info
+
+                def run(self, request: Any) -> Any:
+                    req_end = request.start_sample + len(request.pcm) // 2
+                    key = (request.start_sample, req_end, bool(request.final))
+                    start_t = rec._now() - rec._t_start
+                    t0 = time.perf_counter()
+                    try:
+                        return inner.run(request)
+                    finally:
+                        dt = time.perf_counter() - t0
+                        rec.record_run(key, start_t, dt)
+
+                def close(self) -> None:
+                    inner.close()
+
+            if hasattr(inner, "open"):
+                class _TimedRealtimeIncrementalEngine(_TimedRealtimeEngine):
+                    def open(self, request: Any) -> Any:
+                        open_start_t: float | None = rec._now() - rec._t_start
+                        t_open = time.perf_counter()
+                        inner_dec = inner.open(request)
+                        open_dt = time.perf_counter() - t_open
+                        start_sample = int(request.start_sample)
+                        pushed_samples = len(request.pcm) // 2
+                        pending_final: tuple[float, float] | None = None  # (start_t, dt_so_far)
+
+                        class _TimedRtDecoder:
+                            def push(self, pcm: bytes) -> Any:
+                                nonlocal pushed_samples, open_start_t, open_dt, pending_final
+                                pushed_samples += len(pcm) // 2
+                                end_sample = start_sample + pushed_samples
+                                partial_key = (start_sample, end_sample, False)
+                                final_key = (start_sample, end_sample, True)
+                                with rec._lock:
+                                    is_final_delta = (
+                                        final_key in rec._submit_t
+                                        and partial_key not in rec._submit_t
+                                    )
+                                start_t = open_start_t if open_start_t is not None else (rec._now() - rec._t_start)
+                                open_start_t = None
+                                prior_open = open_dt
+                                open_dt = 0.0
+                                t0 = time.perf_counter()
+                                try:
+                                    return inner_dec.push(pcm)
+                                finally:
+                                    dt = prior_open + (time.perf_counter() - t0)
+                                    if is_final_delta:
+                                        if pending_final is None:
+                                            pending_final = (start_t, dt)
+                                        else:
+                                            pending_final = (pending_final[0], pending_final[1] + dt)
+                                    else:
+                                        rec.record_run(partial_key, start_t, dt)
+
+                            def finish(self) -> Any:
+                                nonlocal open_start_t, open_dt, pending_final
+                                key = (start_sample, start_sample + pushed_samples, True)
+                                if pending_final is not None:
+                                    start_t, prior_dt = pending_final
+                                    pending_final = None
+                                else:
+                                    start_t = open_start_t if open_start_t is not None else (rec._now() - rec._t_start)
+                                    prior_dt = open_dt
+                                open_start_t = None
+                                open_dt = 0.0
+                                t0 = time.perf_counter()
+                                try:
+                                    return inner_dec.finish()
+                                finally:
+                                    rec.record_run(key, start_t, prior_dt + (time.perf_counter() - t0))
+
+                            def close(self) -> None:
+                                nonlocal pending_final
+                                pending_final = None
+                                inner_dec.close()
+
+                        return _TimedRtDecoder()
+
+                return _TimedRealtimeIncrementalEngine()
+
+            return _TimedRealtimeEngine()
+
+        return _make
+
+
 def _recording_host(
-    engine_factory: Callable[[], Any], ranges: list[tuple[int, int, bool]]
+    engine_factory: Callable[[], Any],
+    ranges: list[tuple[int, int, bool]],
+    timing_recorder: _RealtimeTimingRecorder | None = None,
 ) -> Any:
     """The host that a session makes for itself, with a note of each request."""
     from local_voice_runtime.host import EngineHost
 
+    has_on_timing = "on_timing" in inspect.signature(EngineHost.submit).parameters
+
     class _RecordingHost(EngineHost):
-        def submit(self, request: Any, *, owner: Any, done: Any) -> int:
-            job = super().submit(request, owner=owner, done=done)
+        def submit(
+            self, request: Any, *, owner: Any, done: Any, on_timing: Any = None
+        ) -> int:
             end = request.start_sample + len(request.pcm) // 2
-            ranges.append((request.start_sample, end, bool(request.final)))
+            req_key = (request.start_sample, end, bool(request.final))
+            if timing_recorder is not None:
+                timing_recorder.record_submit(req_key)
+            if has_on_timing:
+                job = super().submit(
+                    request, owner=owner, done=done, on_timing=on_timing
+                )
+            else:
+                job = super().submit(request, owner=owner, done=done)
+            ranges.append(req_key)
             return job
 
-    return _RecordingHost(engine_factory)
+    wrapped = (
+        timing_recorder.wrap_engine_factory(engine_factory)
+        if timing_recorder is not None
+        else engine_factory
+    )
+    return _RecordingHost(wrapped)
 
 
 def run_live_manifest(
@@ -1100,6 +1794,7 @@ def run_live_manifest(
     session_cls: type[Any] | None = None,
     clock: Callable[[], float] | None = None,
     decode_ranges: bool = False,
+    review_terms: Path | None = None,
 ) -> dict[str, Any]:
     """Run live streaming evaluation over a manifest, returning grouped aggregates only.
 
@@ -1109,13 +1804,28 @@ def run_live_manifest(
         raise ValueError("Expected pace to be 0 (virtual clock) or 1 (real-time)")
 
     try:
-        raw_text = manifest_path.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = manifest_path.read_bytes()
+        raw_text = raw_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
         raise OSError("Failed to read manifest file") from None
+    manifest_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     try:
         rows = _validate_manifest(json.loads(raw_text))
     except ValueError as exc:
         raise ValueError(str(exc)) from None
+
+    loaded_review_terms: tuple[Any, ...] | None = None
+    review_fn: Any = None
+    if review_terms is not None:
+        from local_voice_runtime.review import (
+            ReviewRequest,
+            glossary_reviewer,
+            load_review_terms,
+            validate_review,
+        )
+
+        loaded_review_terms = load_review_terms(review_terms)
+        review_fn = (glossary_reviewer(loaded_review_terms), ReviewRequest, validate_review)
 
     live_session_cls: type[Any] | None = None
     if session_cls is None:
@@ -1153,6 +1863,33 @@ def run_live_manifest(
             "prefix_errors",
         )
     }
+    pooled_breakdown: dict[str, dict[str, list[float]]] = {
+        "first_partial": {
+            "detector_wait_ms": [],
+            "queue_wait_ms": [],
+            "engine_time_ms": [],
+        },
+        "final": {
+            "detector_wait_ms": [],
+            "queue_wait_ms": [],
+            "engine_time_ms": [],
+            "endpoint_wait_ms": [],
+        },
+    }
+    pooled_embedded = [0, 0]
+    all_category_buckets: dict[str, dict[str, Any]] = {}
+    pooled_review_counts: dict[str, int] = {
+        "corrected_words": 0,
+        "missed_words": 0,
+        "damaged_words": 0,
+        "correct_words_reviewed": 0,
+        "errors_before": 0,
+        "errors_after": 0,
+    }
+    pooled_review_edits = 0
+    pooled_review_ref_tokens = 0
+    pooled_review_before_err = 0
+    pooled_review_after_err = 0
 
     for key, items in grouped.items():
         language, device, noise, model_label, sample_origin = key
@@ -1184,6 +1921,7 @@ def run_live_manifest(
                     "last_voiced": last_voiced,
                     "reference": row["reference"],
                     "entities": _extract_entity_labels(row),
+                    "categories": _extract_categories(row),
                 }
             )
             stream_parts.append(clip_pcm)
@@ -1209,6 +1947,7 @@ def run_live_manifest(
         )
         use_virtual_driver = pace == 0 and clock is None and own_host
         controller: _VirtualClockController | None = None
+        rt_timing: _RealtimeTimingRecorder | None = None
         bench_host: Any = None
         ranges: list[tuple[int, int, bool]] | None = None
         partials_without_time = 0
@@ -1227,7 +1966,8 @@ def run_live_manifest(
             ranges = controller.ranges
         elif own_host:
             ranges = []
-            session_engine = bench_host = _recording_host(engine_factory, ranges)
+            rt_timing = _RealtimeTimingRecorder(now_fn, t_start)
+            session_engine = bench_host = _recording_host(engine_factory, ranges, rt_timing)
 
         endpoint_tail_s_ev = (
             0.0
@@ -1396,10 +2136,23 @@ def run_live_manifest(
         )
         endpoint_final_ms: list[float] = []
         speech_end_final_ms: list[float] = []
+        fp_detector_wait_ms: list[float] = []
+        fp_queue_wait_ms: list[float] = []
+        fp_engine_time_ms: list[float] = []
+        fin_detector_wait_ms: list[float] = []
+        fin_queue_wait_ms: list[float] = []
+        fin_engine_time_ms: list[float] = []
+        fin_endpoint_wait_ms: list[float] = []
         stable_utterances = 0
         stable_revised = 0
+        timing_source: Any = controller if controller is not None else rt_timing
 
         pre_roll_samples = round(opts.pre_roll_ms * SAMPLE_RATE / 1000.0)
+        stream_first_voiced = (
+            _first_voiced_sample(full_pcm, vad=vad, max_sample=pre_roll_samples)
+            if own_host
+            else pre_roll_samples
+        )
         endpoint_tail_s = (
             0.0
             if opts.speculate_ms == 0
@@ -1407,40 +2160,55 @@ def run_live_manifest(
         )
 
         for commit_t, commit in speech_commits:
-            onset_s = (
-                min(commit.end_sample, commit.start_sample + pre_roll_samples)
-                / SAMPLE_RATE
-            )
+            if own_host and commit.start_sample == 0:
+                # At sample 0 there is no pre-roll before the stream start; use actual first voiced sample.
+                onset_s = min(commit.end_sample, stream_first_voiced) / SAMPLE_RATE
+            else:
+                onset_s = (
+                    min(commit.end_sample, commit.start_sample + pre_roll_samples)
+                    / SAMPLE_RATE
+                )
             final_first = _first_token(commit.text, language)
             utter_partials = partials_by_index.get(commit.index, [])
             in_time = [
-                (max(0.0, (p_time - onset_s) * 1000.0), p.stable + p.pending)
+                (max(0.0, (p_time - onset_s) * 1000.0), p.stable + p.pending, p)
                 for p_time, p in utter_partials
                 if p_time <= commit_t
             ]
             coverage["partials_after_final"] += len(utter_partials) - len(in_time)
             if final_first is not None:
-                previews = [(ms, text) for ms, text in in_time if text.strip()]
+                previews = [(ms, text, p) for ms, text, p in in_time if text.strip()]
                 coverage["utterances"] += 1
                 coverage["with_partial" if previews else "without_partial"] += 1
                 if previews:
                     first_any_partial_ms.append(previews[0][0])
-                    matched = next(
+                    matched_entry = next(
                         (
-                            ms
-                            for ms, text in previews
+                            (ms, p)
+                            for ms, text, p in previews
                             if _first_token(text, language) == final_first
                         ),
                         None,
                     )
-                    if matched is None:
+                    if matched_entry is None:
                         coverage["first_word_never_matched"] += 1
+                        bd_partial = previews[0][2]
                     else:
-                        first_partial_ms.append(matched)
+                        first_partial_ms.append(matched_entry[0])
+                        bd_partial = matched_entry[1]
+                    if timing_source is not None:
+                        pt = timing_source.call_timing(
+                            bd_partial.start_sample, bd_partial.end_sample, False
+                        )
+                        if pt is not None:
+                            p_submit_t, _p_start_t, _p_done_t, p_queue_ms, p_eng_ms = pt
+                            fp_detector_wait_ms.append(max(0.0, (p_submit_t - onset_s) * 1000.0))
+                            fp_queue_wait_ms.append(p_queue_ms)
+                            fp_engine_time_ms.append(p_eng_ms)
                 final_tokens = _tokenize_normalized(commit.text, language)
                 prefix_errors.extend(
                     prefix_error(_tokenize_normalized(text, language), final_tokens)
-                    for _, text in previews
+                    for _, text, _ in previews
                 )
 
             # Endpoint: audio time when endpoint_ms of silence completed.
@@ -1468,23 +2236,64 @@ def run_live_manifest(
                 )
             speech_end_final_ms.append(max(0.0, (commit_t - speech_end_s) * 1000.0))
 
+            if timing_source is not None:
+                ft = timing_source.call_timing(commit.start_sample, commit.end_sample, True)
+                if ft is not None:
+                    f_submit_t, _f_start_t, f_done_t, f_queue_ms, f_eng_ms = ft
+                    fin_detector_wait_ms.append(max(0.0, (f_submit_t - speech_end_s) * 1000.0))
+                    fin_queue_wait_ms.append(f_queue_ms)
+                    fin_engine_time_ms.append(f_eng_ms)
+                    fin_endpoint_wait_ms.append(max(0.0, (commit_t - f_done_t) * 1000.0))
+
             had_stable = any(p.stable for _, p in utter_partials)
             if had_stable:
                 stable_utterances += 1
                 if commit.revised:
                     stable_revised += 1
 
-        # Entity recall across all clips in the group.
-        entity_totals: dict[str, list[int]] = {}
-        for span in clip_spans:
-            # Attribute speech commits overlapping this clip for per-clip entity recall.
-            clip_hyp = join_transcript(
-                c.text
-                for _, c in speech_commits
-                if c.text
-                and c.start_sample < span["end"]
-                and c.end_sample > span["start"]
+        # Entity recall, embedded-word scoring, and category slices across clips.
+        # Partition hypothesis tokens across clips via alignment so a single commit spanning
+        # multiple clips (e.g. under ContinuousVad) is never double-counted per category.
+        clip_raw_refs = [_tokenize_raw(span["reference"], language) for span in clip_spans]
+        clip_norm_refs = [_tokenize_normalized(span["reference"], language) for span in clip_spans]
+        any_multi_clip_commit = any(
+            sum(1 for span in clip_spans if c.start_sample < span["end"] and c.end_sample > span["start"]) > 1
+            for _, c in speech_commits
+            if c.text
+        )
+        if any_multi_clip_commit and len(clip_spans) > 1:
+            partitioned_raw_hyps = _partition_hyp_tokens_by_clips(
+                clip_raw_refs, _tokenize_raw(full_hyp, language)
             )
+            partitioned_norm_hyps = _partition_hyp_tokens_by_clips(
+                clip_norm_refs, _tokenize_normalized(full_hyp, language)
+            )
+        else:
+            partitioned_raw_hyps = None
+            partitioned_norm_hyps = None
+
+        entity_totals: dict[str, list[int]] = {}
+        group_embedded_correct = 0
+        group_embedded_total = 0
+        group_category_buckets: dict[str, dict[str, Any]] = {}
+        for clip_idx, span in enumerate(clip_spans):
+            # Attribute speech commits overlapping this clip for per-clip entity recall.
+            if partitioned_norm_hyps is not None:
+                clip_raw_hyp = partitioned_raw_hyps[clip_idx]  # type: ignore[index]
+                clip_norm_hyp = partitioned_norm_hyps[clip_idx]
+                # Preserve original unnormalized tokens (e.g. 三点, 二十五, twenty five) for entity recall.
+                clip_hyp = join_transcript(clip_raw_hyp)
+            else:
+                clip_hyp = join_transcript(
+                    c.text
+                    for _, c in speech_commits
+                    if c.text
+                    and c.start_sample < span["end"]
+                    and c.end_sample > span["start"]
+                )
+                clip_raw_hyp = _tokenize_raw(clip_hyp, language)
+                clip_norm_hyp = _tokenize_normalized(clip_hyp, language)
+
             for cat, labels in span["entities"].items():
                 if not labels:
                     continue
@@ -1492,6 +2301,28 @@ def run_live_manifest(
                 bucket = entity_totals.setdefault(cat, [0, 0])
                 bucket[0] += hits
                 bucket[1] += total
+
+            if language in ("zh-en", "mixed"):
+                emb_c, emb_t = _score_embedded_words_clip(
+                    span["reference"],
+                    clip_hyp,
+                    span["entities"].get("embedded_words"),
+                )
+                group_embedded_correct += emb_c
+                group_embedded_total += emb_t
+
+            if span["categories"]:
+                c_raw = asdict(_score_tokens(clip_raw_refs[clip_idx], clip_raw_hyp))
+                c_norm = asdict(_score_tokens(clip_norm_refs[clip_idx], clip_norm_hyp))
+                for cat_name in span["categories"]:
+                    for target_map in (group_category_buckets, all_category_buckets):
+                        slot = target_map.setdefault(
+                            cat_name, {"clips": 0, "languages": set(), "raw": [], "normalized": []}
+                        )
+                        slot["clips"] += 1
+                        slot["languages"].add(language)
+                        slot["raw"].append(c_raw)
+                        slot["normalized"].append(c_norm)
 
         entity_recall = {
             cat: {
@@ -1501,6 +2332,48 @@ def run_live_manifest(
             }
             for cat, (hits, total) in sorted(entity_totals.items())
         }
+
+        group_by_category = {}
+        for cat_name, slot in sorted(group_category_buckets.items()):
+            agg_raw = _aggregate_error_rates(slot["raw"])
+            agg_norm = _aggregate_error_rates(slot["normalized"])
+            group_by_category[cat_name] = {
+                "clips": slot["clips"],
+                "raw": agg_raw,
+                "normalized": agg_norm,
+                "format_error_delta": round(agg_raw["rate"] - agg_norm["rate"], 6),
+            }
+
+        review_summary: dict[str, Any] | None = None
+        if review_fn is not None and loaded_review_terms is not None:
+            reviewer_obj, req_cls, validate_fn = review_fn
+            reviewed_texts: list[str] = []
+            group_applied_edits = 0
+            for _, c in speech_commits:
+                if not c.text:
+                    continue
+                outcome = validate_fn(
+                    c.text,
+                    reviewer_obj(req_cls(c.text)),
+                    terms=loaded_review_terms,
+                )
+                reviewed_texts.append(outcome.text)
+                group_applied_edits += len(outcome.edits)
+            full_reviewed_hyp = join_transcript(reviewed_texts)
+            ref_toks = _tokenize_normalized(full_ref, language)
+            bef_toks = _tokenize_normalized(full_hyp, language)
+            aft_toks = _tokenize_normalized(full_reviewed_hyp, language)
+            rev_counts = _word_level_review_counts(ref_toks, bef_toks, aft_toks)
+            after_score = _score_tokens(ref_toks, aft_toks)
+            review_summary = _summarize_review_counts(
+                rev_counts, group_applied_edits, norm_score.rate, after_score.rate
+            )
+            for k in pooled_review_counts:
+                pooled_review_counts[k] += rev_counts[k]
+            pooled_review_edits += group_applied_edits
+            pooled_review_ref_tokens += len(ref_toks)
+            pooled_review_before_err += rev_counts["errors_before"]
+            pooled_review_after_err += rev_counts["errors_after"]
 
         metric_name = (
             "wer" if language == "en" else ("cer" if language == "zh" else "mer")
@@ -1539,6 +2412,19 @@ def run_live_manifest(
                 "first_any_partial": summarize_samples(first_any_partial_ms),
                 "endpoint_to_final": summarize_samples(endpoint_final_ms),
                 "speech_end_to_final": summarize_samples(speech_end_final_ms),
+                "breakdown": {
+                    "first_partial": {
+                        "detector_wait_ms": summarize_samples(fp_detector_wait_ms),
+                        "queue_wait_ms": summarize_samples(fp_queue_wait_ms),
+                        "engine_time_ms": summarize_samples(fp_engine_time_ms),
+                    },
+                    "final": {
+                        "detector_wait_ms": summarize_samples(fin_detector_wait_ms),
+                        "queue_wait_ms": summarize_samples(fin_queue_wait_ms),
+                        "engine_time_ms": summarize_samples(fin_engine_time_ms),
+                        "endpoint_wait_ms": summarize_samples(fin_endpoint_wait_ms),
+                    },
+                },
             },
             "partial_coverage": coverage,
             "partial_prefix_error": _summarize_prefix_errors(prefix_errors),
@@ -1551,8 +2437,18 @@ def run_live_manifest(
                 else None,
             },
         }
+        if language in ("zh-en", "mixed"):
+            entry["embedded_words"] = _summarize_embedded(
+                group_embedded_correct, group_embedded_total
+            )
+            pooled_embedded[0] += group_embedded_correct
+            pooled_embedded[1] += group_embedded_total
         if entity_recall:
             entry["entity_recall"] = entity_recall
+        if group_by_category:
+            entry["by_category"] = group_by_category
+        if review_summary is not None:
+            entry["review"] = review_summary
         results.append(entry)
         group_ranges.append(ranges)
         pooled["first_partial"] += first_partial_ms
@@ -1560,28 +2456,103 @@ def run_live_manifest(
         pooled["endpoint_to_final"] += endpoint_final_ms
         pooled["speech_end_to_final"] += speech_end_final_ms
         pooled["prefix_errors"] += prefix_errors
+        pooled_breakdown["first_partial"]["detector_wait_ms"] += fp_detector_wait_ms
+        pooled_breakdown["first_partial"]["queue_wait_ms"] += fp_queue_wait_ms
+        pooled_breakdown["first_partial"]["engine_time_ms"] += fp_engine_time_ms
+        pooled_breakdown["final"]["detector_wait_ms"] += fin_detector_wait_ms
+        pooled_breakdown["final"]["queue_wait_ms"] += fin_queue_wait_ms
+        pooled_breakdown["final"]["engine_time_ms"] += fin_engine_time_ms
+        pooled_breakdown["final"]["endpoint_wait_ms"] += fin_endpoint_wait_ms
 
     prefix_all = pooled.pop("prefix_errors")
-    summary = {
-        "latency_ms": {name: summarize_samples(vals) for name, vals in pooled.items()},
+    pooled_latency: dict[str, Any] = {
+        name: summarize_samples(vals) for name, vals in pooled.items()
+    }
+    pooled_latency["breakdown"] = {
+        phase: {comp: summarize_samples(vals) for comp, vals in parts.items()}
+        for phase, parts in pooled_breakdown.items()
+    }
+    summary: dict[str, Any] = {
+        "latency_ms": pooled_latency,
         "partial_coverage": _add_up([grp["partial_coverage"] for grp in results]),
         "partial_prefix_error": _summarize_prefix_errors(prefix_all),
         "decode_audio": _add_up([grp["decode_audio"] for grp in results]),
+        "embedded_words": _summarize_embedded(pooled_embedded[0], pooled_embedded[1]),
     }
+    if review_fn is not None:
+        rate_b = (
+            pooled_review_before_err / pooled_review_ref_tokens
+            if pooled_review_ref_tokens > 0
+            else 0.0
+        )
+        rate_a = (
+            pooled_review_after_err / pooled_review_ref_tokens
+            if pooled_review_ref_tokens > 0
+            else 0.0
+        )
+        summary["review"] = _summarize_review_counts(
+            pooled_review_counts, pooled_review_edits, rate_b, rate_a
+        )
     if decode_ranges:
         for grp, ranges in zip(results, group_ranges):
             if ranges is not None:
                 grp["decode_audio"]["ranges"] = [list(item) for item in ranges]
 
-    return {
+    by_language_type: dict[str, dict[str, Any]] = {}
+    for bucket_name, langs in (
+        ("single_language", ("en", "zh")),
+        ("mixed_language", ("zh-en", "mixed")),
+    ):
+        bucket_groups = [g for g in results if g["language"] in langs]
+        agg_raw = _aggregate_error_rates([g["raw"] for g in bucket_groups])
+        agg_norm = _aggregate_error_rates([g["normalized"] for g in bucket_groups])
+        present_langs = sorted({g["language"] for g in bucket_groups})
+        bucket_entry: dict[str, Any] = {
+            "groups": len(bucket_groups),
+            "clips": sum(int(g["clips"]) for g in bucket_groups),
+            "utterances": sum(int(g["utterances"]) for g in bucket_groups),
+            "languages": present_langs,
+            "raw": agg_raw,
+            "normalized": agg_norm,
+            "format_error_delta": round(agg_raw["rate"] - agg_norm["rate"], 6),
+        }
+        if len(present_langs) > 1:
+            bucket_entry["unit_note"] = (
+                "micro-averaged across language-native units (English words + Chinese characters)"
+            )
+        by_language_type[bucket_name] = bucket_entry
+
+    by_category: dict[str, dict[str, Any]] = {}
+    for cat_name, slot in sorted(all_category_buckets.items()):
+        agg_raw = _aggregate_error_rates(slot["raw"])
+        agg_norm = _aggregate_error_rates(slot["normalized"])
+        cat_langs = sorted(slot["languages"])
+        cat_entry: dict[str, Any] = {
+            "clips": slot["clips"],
+            "languages": cat_langs,
+            "raw": agg_raw,
+            "normalized": agg_norm,
+            "format_error_delta": round(agg_raw["rate"] - agg_norm["rate"], 6),
+        }
+        if len(cat_langs) > 1:
+            cat_entry["unit_note"] = (
+                "micro-averaged across language-native units (English words + Chinese characters)"
+            )
+        by_category[cat_name] = cat_entry
+
+    report_out: dict[str, Any] = {
         "normalizer": NORMALIZER,
         "tokenizer_version": TOKENIZER_VERSION,
+        "manifest_sha256": manifest_sha256,
         "pace": pace,
         "clock_mode": "real-time" if pace == 1 else "virtual",
         "groups": results,
+        "by_language_type": by_language_type,
+        "by_category": by_category,
         "pooled": summary,
         "process_max_rss_kib": _max_rss_kib(),
     }
+    return report_out
 
 
 def _format_human(report: dict[str, Any]) -> str:
@@ -1626,7 +2597,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--engine",
         default="auto",
-        help="Engine name (auto, qwen-mlx, faster-whisper, pocketsphinx)",
+        help="Engine name (auto, qwen-mlx, faster-whisper, sherpa-onnx, pocketsphinx)",
     )
     parser.add_argument(
         "--model", default=None, help="Explicit model name or local path"
@@ -1661,6 +2632,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Add [start_sample, end_sample, final] of each engine request to the JSON report",
     )
     parser.add_argument(
+        "--review-terms",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Optional review terms JSON file to score post-utterance review impact",
+    )
+    parser.add_argument(
         "--json", action="store_true", dest="as_json", help="Print JSON report"
     )
     args = parser.parse_args(argv)
@@ -1670,14 +2648,16 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     engine_factory = select_engine(args.engine, model=args.model)
     vad = ContinuousVad() if args.continuous else select_vad(args.vad)
-    report = run_live_manifest(
-        args.manifest,
-        engine_factory=engine_factory,
-        vad=vad,
-        options=LiveOptions(partial_full_s=args.partial_full_s),
-        pace=args.pace,
-        decode_ranges=args.decode_ranges,
-    )
+    run_kwargs: dict[str, Any] = {
+        "engine_factory": engine_factory,
+        "vad": vad,
+        "options": LiveOptions(partial_full_s=args.partial_full_s),
+        "pace": args.pace,
+        "decode_ranges": args.decode_ranges,
+    }
+    if args.review_terms is not None:
+        run_kwargs["review_terms"] = args.review_terms
+    report = run_live_manifest(args.manifest, **run_kwargs)
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

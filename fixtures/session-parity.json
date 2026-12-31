@@ -1,0 +1,316 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "attach-mid-partial",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "revision": 0, "startSample": 0, "endSample": 8000, "text": "read", "isFinal": false, "stableText": ""}},
+        {"do": "attach", "view": "a"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 1, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 1, "undeliveredCount": 0},
+      "views": {"a": [[1, "snapshot"], [2, "commit"]]}
+    },
+    {
+      "id": "double-attach-detach",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a"},
+        {"do": "attach", "view": "a"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "detach", "view": "a", "expect": true},
+        {"do": "detach", "view": "a", "expect": false}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0},
+      "views": {"a": [[0, "snapshot"], [1, "commit"]]}
+    },
+    {
+      "id": "two-views-one-leaves",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a"},
+        {"do": "attach", "view": "b"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "revision": 0, "startSample": 0, "endSample": 8000, "text": "read", "isFinal": false, "stableText": ""}},
+        {"do": "detach", "view": "a", "expect": true},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 1, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 1, "undeliveredCount": 0},
+      "views": {"a": [[0, "snapshot"], [1, "partial"]], "b": [[0, "snapshot"], [1, "partial"], [2, "commit"]]}
+    },
+    {
+      "id": "headless",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0}
+    },
+    {
+      "id": "refuse-then-retry",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 32000}},
+        {"do": "sink", "answer": "refuse"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 1, "startSample": 16000, "endSample": 32000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "sink", "answer": "accept"},
+        {"do": "retry"}
+      ],
+      "delivered": [[0, "doc", "ready"], [1, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 2000, "attachedViews": 1, "undeliveredCount": 0}
+    },
+    {
+      "id": "failing-destination",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 32000}},
+        {"do": "sink", "answer": "throw"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "sink", "answer": "accept"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 1, "startSample": 16000, "endSample": 32000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [],
+      "revised": [],
+      "undelivered": [0, 1],
+      "status": {"state": "recording", "elapsedMs": 2000, "attachedViews": 0, "undeliveredCount": 2}
+    },
+    {
+      "id": "failed-view",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a", "throws": true},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0}
+    },
+    {
+      "id": "suspend-resume",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "suspend"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "resume"}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 1, "undeliveredCount": 0},
+      "views": {"a": [[0, "snapshot"], [1, "state"], [2, "commit"], [3, "state"]]}
+    },
+    {
+      "id": "replayed-commit",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 1,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 32000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 1, "startSample": 16000, "endSample": 32000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[1, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 2000, "attachedViews": 0, "undeliveredCount": 0}
+    },
+    {
+      "id": "locked-before-review",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "lock", "index": 0},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "road map", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "road map"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0},
+      "review": true,
+      "display": "road map"
+    },
+    {
+      "id": "locked-after-review",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "road map", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "lock", "index": 0},
+        {"do": "undo", "index": 0}
+      ],
+      "delivered": [[0, "doc", "road map"]],
+      "revised": [[0, "doc", "roadmap"]],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0},
+      "review": true,
+      "display": "roadmap"
+    },
+    {
+      "id": "headless-revise",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "road map", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "undo", "index": 0},
+        {"do": "redo", "index": 0}
+      ],
+      "delivered": [[0, "doc", "road map"]],
+      "revised": [[0, "doc", "roadmap"], [0, "doc", "road map"], [0, "doc", "roadmap"]],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0},
+      "review": true,
+      "display": "roadmap"
+    },
+    {
+      "id": "undelivered-fix",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "sink", "answer": "refuse"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "road map", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [],
+      "revised": [],
+      "undelivered": [0],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 1},
+      "review": true,
+      "display": "roadmap"
+    },
+    {
+      "id": "reviewed-destination",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "road map", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "roadmap"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 0, "undeliveredCount": 0},
+      "review": true,
+      "display": "roadmap",
+      "deliverWhen": "reviewed"
+    },
+    {
+      "id": "suspend-during-recoverable",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "error", "recordingId": "r", "reason": "engine-failed", "detail": "RuntimeError", "recoverable": true, "retryFromSample": 0, "retryHint": "Call resume()"}},
+        {"do": "suspend"},
+        {"do": "resume"},
+        {"do": "resume"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 1, "undeliveredCount": 0},
+      "statuses": [["recording", 0], ["recoverable", 0], ["suspended", 0], ["recording", 0]],
+      "views": {"a": [[0, "snapshot"], [1, "state"], [2, "problem"], [3, "state"], [4, "state"], [5, "commit"]]}
+    },
+    {
+      "id": "status-on-delivery-failure",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 32000}},
+        {"do": "sink", "answer": "refuse"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 1, "startSample": 16000, "endSample": 32000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "sink", "answer": "accept"},
+        {"do": "retry"}
+      ],
+      "delivered": [[0, "doc", "ready"], [1, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 2000, "attachedViews": 0, "undeliveredCount": 0},
+      "statuses": [["recording", 0], ["recording", 1], ["recording", 2], ["recording", 1], ["recording", 0]]
+    }
+  ],
+  "levels": [
+    {
+      "peak": 0,
+      "level": 0
+    },
+    {
+      "peak": 1,
+      "level": 0
+    },
+    {
+      "peak": 32,
+      "level": 0
+    },
+    {
+      "peak": 328,
+      "level": 0.333475
+    },
+    {
+      "peak": 4096,
+      "level": 0.69897
+    },
+    {
+      "peak": 16384,
+      "level": 0.899657
+    },
+    {
+      "peak": 32767,
+      "level": 0.999996
+    }
+  ]
+}

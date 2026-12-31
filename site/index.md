@@ -1,10 +1,10 @@
 # Open Local Voice Runtime
 
-> MIT-licensed open-source offline voice runtime v0.3.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) that adds windowed partial text, fast finals, named gaps, an optional guarded post-utterance review layer, and a crash-safe journal to local engines, an independent Python 3.10+ WAV/PCM decoder (local_voice.py with PocketSphinx default or pluggable Recognizer protocol), a zero-dependency Node 24+ TypeScript/ESM unified disconnect-safe receiver, PCM normalizer, display layer, and review layer (@phil8-li/open-local-voice-runtime), and a zero-dependency English WER / Chinese CER edit-distance evaluator (bench_wer_cer.py).
+> MIT-licensed open-source offline voice runtime v0.4.0 by Phil Li (Haoyang Li, phil8-li) shipping a live runtime (local_voice_runtime) with clip and incremental streaming engines (qwen-mlx, sherpa-onnx, faster-whisper, pocketsphinx), uninterrupted view-independent RecordingSession, offline personal TermProfile, evidence-based guarded review with person-wins locks, local model manifest verification and atomic swap, crash-safe journal/spool, an independent Python 3.10+ WAV/PCM decoder (local_voice.py), a zero-dependency Node 24+ TypeScript/ESM package (@phil8-li/open-local-voice-runtime with ./pcm, ./display, ./review, ./session, and ./profile subpaths), and honest WER/CER/MER evaluation harnesses.
 
 - **Author:** [Phil Li (Haoyang Li)](https://www.haoyangli.com) (`phil8-li`)
 - **License:** MIT
-- **Version:** v0.3.0 (active 0.x release)
+- **Version:** v0.4.0 (active 0.x release)
 - **Live Site:** https://phil8-li.github.io/open-local-voice-runtime/
 - **Repository:** https://github.com/phil8-li/open-local-voice-runtime
 - **npm Package:** `@phil8-li/open-local-voice-runtime` (Node 24+ ESM, 0 runtime dependencies)
@@ -18,7 +18,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 | Metric | Verified value |
 | --- | --- |
-| Automated tests | 726 total (560 Python `unittest` + 166 Node 24 TypeScript) |
+| Automated tests | 908 total (692 Python `unittest` + 216 Node 24 TypeScript) |
 | Runtime npm dependencies | 0 (compiled ESM in `dist/index.js`) |
 | Audio contract | Mono 16000 Hz signed 16-bit LE PCM (32,000 bytes/s) |
 | Maximum whole WAV clip | 300 seconds (4,800,000 frames / 9,600,000 bytes) |
@@ -29,12 +29,14 @@ A speaker cancels dictation and starts again. A late final from the first record
 
 ## Capabilities
 
-- Live sessions on any engine that transcribes clips: windowed partial text (partial_full_s=4 cuts repeated partial audio >10x on 20 s continuous speech), full-utterance fast finals, retries, cancellation and named gaps
-- Optional post-utterance display review layer (@phil8-li/open-local-voice-runtime/review and local_voice_runtime.review) with deterministic 15-rule guardrails against number, negation and repetition edits, offline glossary reviewer, CLI --review-terms, and one-step undo without altering recognized text
+- Uninterrupted view-independent recording sessions (RecordingSession / createRecordingSession) with monotonic snapshot-then-live attach/detach, fixed destination target, 20 Hz headless status/level, undelivered queue recovery, and explicit host-owned suspend/resume
+- Offline personal terms and display hints (TermProfile / createTermProfile) learning sound-similar corrections across Latin and 3,755 GB2312 characters after 2 recordings, with undo suppression, 64-phrase ranking, 0600 atomic storage, and zero stored audio or sentences
+- Evidence-based post-utterance review (evidence_reviewer, compose_reviewers) requiring 2 corroborating signals across N-best alternatives, personal terms, and context, paired with 15 guardrails, one-step undo, and person-wins lock() across Python and TypeScript
+- Offline local model readiness and atomic version swap (local_voice_runtime.models) verifying SHA-256 manifests without loading weights or network access, verified inside Linux unshare -rn blocked-network namespaces
+- Live sessions on clip and incremental streaming engines (qwen-mlx, sherpa-onnx SenseVoice/Zipformer/Paraformer, faster-whisper, pocketsphinx): windowed partials, flush(), level meters, opt-in LOW_LATENCY preset, delay splits, retries, cancellation, and named gaps
 - Unified disconnect-safe TypeScript transcript receiver (createTranscriptReceiver) supporting both segmentIndex and segmentId streams, omitted recordingId, preserved finals across reconnects, and explicit segment-overflow errors
 - Optional display formatting (@phil8-li/open-local-voice-runtime/display and local_voice_runtime.display) including joinPunctuation / join_punctuation and PCM area resampling mode (mix before clamp) with Python/TypeScript parity
 - Crash-safe journal that stores each commit before the host sees it, and an optional audio spool; both off by default
-- Local engines for Mandarin, English and mixed speech (Qwen3-ASR on Apple silicon, faster-whisper on any processor) that never download a model by themselves
 - Exact resampling from 8 to 192 kHz with the same integer filter in Python and TypeScript (@phil8-li/open-local-voice-runtime/pcm)
 - Offline Python WAV and raw PCM decoder (transcribe, decode, DecodeSession, local-voice CLI) validating mono 16 kHz signed 16-bit LE PCM up to 5 minutes (9,600,000 bytes)
 - Cross-chunk odd-byte sample carry in decode() and DecodeSession so 16-bit samples split across arbitrary chunk boundaries decode without corruption
@@ -44,7 +46,7 @@ A speaker cancels dictation and starts again. A late final from the first record
 - Recording-isolated session manager (createVoiceSession) and concurrent router (createRecordingRouter) that keep late finals of cancelled recording A out of recording B
 - Bounded circular FIFO queues with explicit backpressure recovery (drain / drainEvents), unblocked end/error control events, and privacy-safe text-free stats()
 - One teardown for each session: onReleaseDevice() runs once, before onTerminal(), after completion, cancel, revoke and error, and never hides the first exception
-- Zero-dependency English WER and Chinese CER Levenshtein alignment harness (bench_wer_cer.py) with synthetic throughput benchmarks and local licensed manifest evaluation
+- Honest speech and review evaluation harnesses (bench_live.py, bench_review.py, bench_evidence.py, bench_profile.py, bench_wer_cer.py) with single-vs-mixed splits, embedded-word recall, delay breakdowns, and exact 95% upper-bound damage checks
 
 ## Quickstart
 
