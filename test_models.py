@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 from unittest.mock import patch
 
@@ -366,14 +367,14 @@ class ManifestTests(unittest.TestCase):
         real_blob = blobs / "abcdef123456"
         real_blob.write_bytes(b"real-weight-bytes")
 
-        src = self.tmp / "hf_snapshot"
+        src = self.tmp / "cache_snapshot"
         src.mkdir()
         (src / "model.bin").symlink_to(real_blob)
         (src / "config.json").write_bytes(b"{}")
 
         m = create_manifest(
             src,
-            id="hf-linked",
+            id="linked-model",
             revision="r1",
             engine="demo",
             format="onnx",
@@ -694,7 +695,7 @@ class ReadinessAndActivationTests(unittest.TestCase):
         if sys.platform == "win32":
             self.skipTest("Symlink creation requires elevated privileges on Windows")
         blob = self.tmp / "blob.bin"
-        blob.write_bytes(b"huggingface-cache-blob")
+        blob.write_bytes(b"content-addressed-cache-blob")
         src = self.tmp / "src-symlink"
         src.mkdir()
         (src / "model.bin").symlink_to(blob)
@@ -704,7 +705,7 @@ class ReadinessAndActivationTests(unittest.TestCase):
         store_dir = model_path(self.root, "linked-asr", deep=True)
         stored_file = store_dir / "model.bin"
         self.assertFalse(stored_file.is_symlink())
-        self.assertEqual(stored_file.read_bytes(), b"huggingface-cache-blob")
+        self.assertEqual(stored_file.read_bytes(), b"content-addressed-cache-blob")
 
         # Deleting the original blob does not break the activated model
         blob.unlink()
@@ -809,11 +810,11 @@ class ReadinessAndActivationTests(unittest.TestCase):
         activate_model(self.root, src3, m3)
 
         # Create an orphan staging directory for demo-asr and one for another model
-        orphan_mine = self.root / "staging" / "demo-asr.orphan123"
+        orphan_mine = self.root / "staging" / "demo-asr+orphan123"
         orphan_mine.mkdir(parents=True)
         (orphan_mine / "part.bin").write_bytes(b"junk")
 
-        orphan_other = self.root / "staging" / "other-model.orphan456"
+        orphan_other = self.root / "staging" / "other-model+orphan456"
         orphan_other.mkdir(parents=True)
         (orphan_other / "part.bin").write_bytes(b"other")
 
@@ -835,6 +836,139 @@ class ReadinessAndActivationTests(unittest.TestCase):
         self.assertEqual(st.state, "ready")
         self.assertEqual(st.revision, "v3")
         self.assertTrue(st.hash_verified)
+
+    def test_remove_unused_refuses_store_cleanup_on_corrupt_or_unreadable_pointer(self) -> None:
+        src1, m1 = self._build_source("ru-err-v1", {"model.bin": b"v1-data"}, revision="v1")
+        src2, m2 = self._build_source("ru-err-v2", {"model.bin": b"v2-data"}, revision="v2")
+        activate_model(self.root, src1, m1)
+        activate_model(self.root, src2, m2)
+        store_dir = self.root / "store" / "demo-asr"
+        self.assertEqual(len(list(store_dir.iterdir())), 2)
+
+        pointer = self.root / "active" / "demo-asr.json"
+        orig_pointer = pointer.read_bytes()
+
+        # 1. Corrupt pointer + keep=0 MUST refuse and preserve all store revisions
+        pointer.write_bytes(b"{corrupt")
+        with self.assertRaises(ModelError) as ctx:
+            remove_unused(self.root, "demo-asr", keep=0)
+        self.assertEqual(ctx.exception.code, "source-corrupt")
+        self.assertEqual(len(list(store_dir.iterdir())), 2)
+
+        # 2. Incompatible pointer version + keep=0 MUST refuse and preserve all store revisions
+        pointer.write_bytes(json.dumps({"version": 2, "manifest": "0" * 64}).encode("utf-8"))
+        with self.assertRaises(ModelError) as ctx:
+            remove_unused(self.root, "demo-asr", keep=0)
+        self.assertEqual(ctx.exception.code, "incompatible")
+        self.assertEqual(len(list(store_dir.iterdir())), 2)
+
+        # 3. Transient unreadable pointer (EACCES/EIO) + keep=0 MUST refuse and preserve all store revisions
+        pointer.write_bytes(orig_pointer)
+        real_open = os.open
+
+        def deny_pointer_open(path: str, flags: int, *args: object) -> int:
+            if str(path).endswith("demo-asr.json"):
+                raise OSError(errno.EIO, "transient read error", str(path))
+            return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+        with patch("os.open", side_effect=deny_pointer_open):
+            with self.assertRaises(ModelError) as ctx:
+                remove_unused(self.root, "demo-asr", keep=0)
+            self.assertEqual(ctx.exception.code, "source-corrupt")
+        self.assertEqual(len(list(store_dir.iterdir())), 2)
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v2")
+
+    def test_dotted_model_ids_do_not_collide_in_staging_or_pointer_cleanup(self) -> None:
+        src_small, m_small = self._build_source("dot-small", {"model.bin": b"small-v1"}, model_id="small", revision="v1")
+        src_en, m_en = self._build_source("dot-small-en", {"model.bin": b"small-en-v1"}, model_id="small.en", revision="v1")
+
+        # Pre-populate active staging and temp pointer for "small.en"
+        en_staging = self.root / "staging" / "small.en+inprogress123"
+        en_staging.mkdir(parents=True)
+        (en_staging / "model.bin").write_bytes(b"in-flight")
+        en_tmp_ptr = self.root / "active" / ".small.en+inprogress123.tmp"
+        en_tmp_ptr.parent.mkdir(parents=True, exist_ok=True)
+        en_tmp_ptr.write_bytes(b"{}")
+
+        # Activating and cleaning "small" MUST NOT touch "small.en"'s staging dir or temp pointer!
+        activate_model(self.root, src_small, m_small)
+        remove_unused(self.root, "small", keep=1)
+        self.assertTrue(en_staging.exists())
+        self.assertTrue(en_tmp_ptr.exists())
+
+        # Activating "small.en" cleans up its own staging & temp pointer cleanly
+        activate_model(self.root, src_en, m_en)
+        self.assertFalse(en_staging.exists())
+        self.assertFalse(en_tmp_ptr.exists())
+        self.assertEqual(model_readiness(self.root, "small", deep=True).state, "ready")
+        self.assertEqual(model_readiness(self.root, "small.en", deep=True).state, "ready")
+
+    def test_dir_fsync_enospc_eio_fails_pre_switch_and_einval_is_tolerated(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Directory fsync is POSIX-only")
+        src1, m1 = self._build_source("fsync-v1", {"model.bin": b"v1-data"}, revision="v1")
+        src2, m2 = self._build_source("fsync-v2", {"model.bin": b"v2-data"}, revision="v2")
+        activate_model(self.root, src1, m1)
+        v1_path = model_path(self.root, "demo-asr", deep=True)
+
+        real_fsync = os.fsync
+
+        def is_dir_fd(fd: int) -> bool:
+            return stat.S_ISDIR(os.fstat(fd).st_mode)
+
+        # Pre-switch directory ENOSPC -> fails with no-space and preserves v1
+        def dir_enospc(fd: int) -> None:
+            if is_dir_fd(fd):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real_fsync(fd)
+
+        with patch("os.fsync", side_effect=dir_enospc):
+            with self.assertRaises(ModelError) as ctx:
+                activate_model(self.root, src2, m2, fsync=True)
+            self.assertEqual(ctx.exception.code, "no-space")
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v1")
+        self.assertEqual(model_path(self.root, "demo-asr", deep=True), v1_path)
+
+        # Pre-switch directory EIO -> fails with io-failed and preserves v1
+        def dir_eio(fd: int) -> None:
+            if is_dir_fd(fd):
+                raise OSError(errno.EIO, "Input/output error")
+            real_fsync(fd)
+
+        with patch("os.fsync", side_effect=dir_eio):
+            with self.assertRaises(ModelError) as ctx:
+                activate_model(self.root, src2, m2, fsync=True)
+            self.assertEqual(ctx.exception.code, "io-failed")
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v1")
+
+        # Unsupported directory fsync (EINVAL) -> tolerated and succeeds
+        def dir_einval(fd: int) -> None:
+            if is_dir_fd(fd):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            real_fsync(fd)
+
+        with patch("os.fsync", side_effect=dir_einval):
+            res = activate_model(self.root, src2, m2, fsync=True)
+            self.assertEqual(res.state, "ready")
+            self.assertEqual(res.revision, "v2")
+
+        # Post-switch active-dir fsync EIO does not falsely report failure after pointer switched
+        src3, m3 = self._build_source("fsync-v3", {"model.bin": b"v3-data"}, revision="v3")
+        dir_calls = {"n": 0}
+
+        def post_switch_dir_eio(fd: int) -> None:
+            if is_dir_fd(fd):
+                dir_calls["n"] += 1
+                # 1=staging_dir, 2=store_model_dir, 3=active_dir (post-switch)
+                if dir_calls["n"] >= 3:
+                    raise OSError(errno.EIO, "post-switch active dir fsync failed")
+            real_fsync(fd)
+
+        with patch("os.fsync", side_effect=post_switch_dir_eio):
+            res3 = activate_model(self.root, src3, m3, fsync=True)
+            self.assertEqual(res3.state, "ready")
+            self.assertEqual(res3.revision, "v3")
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v3")
 
 
 class CrashAndConcurrencyTests(unittest.TestCase):
@@ -1035,6 +1169,9 @@ class PrivacyAndOfflineProofTests(unittest.TestCase):
             texts = [str(obj), repr(obj)]
             if isinstance(obj, ModelError):
                 texts.extend([obj.detail, obj.hint])
+                # Also verify formatted exception output (including __cause__/__context__) never leaks paths!
+                self.assertIsNone(obj.__cause__)
+                texts.append("".join(traceback.format_exception(type(obj), obj, obj.__traceback__)))
             elif isinstance(obj, ModelReadiness):
                 texts.extend([obj.detail, obj.hint])
             for t in texts:
@@ -1102,7 +1239,7 @@ class PrivacyAndOfflineProofTests(unittest.TestCase):
     def test_full_offline_flow_zero_socket_calls(self) -> None:
         """F1 & F5: create_manifest -> activate -> readiness(deep=True) -> LiveSession -> ReviewController with 0 network calls."""
         root = self.tmp / "offline-root"
-        vocab_bytes = json.dumps({"2": "cooper", "3": "netties"}).encode("utf-8")
+        vocab_bytes = json.dumps({"2": "alpha", "3": "beta"}).encode("utf-8")
         src = _write_model_dir(self.tmp / "offline-src", {"vocab.json": vocab_bytes})
 
         def forbid_network(*args: object, **kwargs: object) -> None:
@@ -1190,19 +1327,19 @@ class PrivacyAndOfflineProofTests(unittest.TestCase):
             speech_commits = [e for e in events if isinstance(e, Commit) and e.kind == "speech"]
             self.assertGreaterEqual(len(partials), 1)
             self.assertEqual(len(speech_commits), 1)
-            self.assertEqual(speech_commits[0].text, "cooper netties")
+            self.assertEqual(speech_commits[0].text, "alpha beta")
 
             # Run ReviewController completely offline
             snapshots: list[object] = []
-            reviewer = glossary_reviewer([ReviewTerm("cooper netties", "Kubernetes", "term")])
+            reviewer = glossary_reviewer([ReviewTerm("alpha beta", "AlphaBeta", "term")])
             controller = ReviewController(reviewer, on_change=snapshots.append)
             try:
                 controller.commit("0", speech_commits[0].text)
                 self.assertTrue(controller.wait(timeout=5.0))
                 final_snap = controller.snapshot("0")
                 self.assertEqual(final_snap.state, "reviewed")
-                self.assertEqual(final_snap.display_text, "Kubernetes")
-                self.assertEqual(final_snap.raw_text, "cooper netties")
+                self.assertEqual(final_snap.display_text, "AlphaBeta")
+                self.assertEqual(final_snap.raw_text, "alpha beta")
             finally:
                 controller.close()
 
@@ -1210,11 +1347,14 @@ class PrivacyAndOfflineProofTests(unittest.TestCase):
         """F1 & F5: run full offline stack inside Linux unshare -rn (zero network interfaces)."""
         if not sys.platform.startswith("linux"):
             self.skipTest("unshare -rn is Linux-only")
-        probe = subprocess.run(
-            ["unshare", "-rn", sys.executable, "-c", "print('ok')"],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            probe = subprocess.run(
+                ["unshare", "-rn", sys.executable, "-c", "print('ok')"],
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError:
+            self.skipTest("unshare executable is not installed")
         if probe.returncode != 0:
             self.skipTest(f"unshare -rn unavailable in this environment: {probe.stderr.strip()}")
 
@@ -1244,7 +1384,7 @@ with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
     src = tmp / "src"
     src.mkdir()
-    (src / "vocab.json").write_bytes(json.dumps({{"2": "cooper", "3": "netties"}}).encode("utf-8"))
+    (src / "vocab.json").write_bytes(json.dumps({{"2": "alpha", "3": "beta"}}).encode("utf-8"))
     root = tmp / "store"
 
     m = create_manifest(src, id="netns-asr", revision="v1", engine="offline", format="json-vocab", license="MIT", min_memory_mb=64)
@@ -1290,14 +1430,14 @@ with tempfile.TemporaryDirectory() as td:
     partials = [e for e in events if isinstance(e, Partial)]
     assert len(partials) >= 1
     commits = [e for e in events if isinstance(e, Commit) and e.kind == "speech"]
-    assert len(commits) == 1 and commits[0].text == "cooper netties"
+    assert len(commits) == 1 and commits[0].text == "alpha beta"
 
-    ctrl = ReviewController(glossary_reviewer([ReviewTerm("cooper netties", "Kubernetes", "term")]))
+    ctrl = ReviewController(glossary_reviewer([ReviewTerm("alpha beta", "AlphaBeta", "term")]))
     try:
         ctrl.commit("0", commits[0].text)
         assert ctrl.wait(timeout=5.0)
         snap = ctrl.snapshot("0")
-        assert snap.state == "reviewed" and snap.display_text == "Kubernetes"
+        assert snap.state == "reviewed" and snap.display_text == "AlphaBeta"
     finally:
         ctrl.close()
 

@@ -73,6 +73,18 @@ _NO_SPACE_ERRNOS = frozenset(
     for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None))
     if code is not None
 )
+_UNSUPPORTED_DIR_FSYNC_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EINVAL,
+        errno.EBADF,
+        errno.EROFS,
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "ENOSYS", None),
+    )
+    if code is not None
+)
 
 
 class ModelError(RuntimeError):
@@ -482,8 +494,8 @@ def parse_manifest(data: bytes | str) -> ModelManifest:
             raise ModelError("manifest-invalid", "manifest exceeds 1 MiB limit")
         try:
             text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ModelError("manifest-invalid", "manifest is not valid UTF-8") from error
+        except UnicodeDecodeError:
+            raise ModelError("manifest-invalid", "manifest is not valid UTF-8") from None
     elif isinstance(data, str):
         if len(data) > MAX_MANIFEST_BYTES or len(data.encode("utf-8", errors="surrogatepass")) > MAX_MANIFEST_BYTES:
             raise ModelError("manifest-invalid", "manifest exceeds 1 MiB limit")
@@ -493,8 +505,8 @@ def parse_manifest(data: bytes | str) -> ModelManifest:
 
     try:
         obj = _JSON_DECODE(text)
-    except (ValueError, RecursionError) as error:
-        raise ModelError("manifest-invalid", "manifest is not valid JSON") from error
+    except (ValueError, RecursionError):
+        raise ModelError("manifest-invalid", "manifest is not valid JSON") from None
 
     if type(obj) is not dict:
         raise ModelError("manifest-invalid", "manifest root must be a JSON object")
@@ -707,10 +719,10 @@ def create_manifest(
     root_path = Path(folder)
     try:
         st_root = os.stat(root_path)
-    except FileNotFoundError as error:
-        raise ModelError("source-incomplete", "source folder does not exist") from error
+    except FileNotFoundError:
+        raise ModelError("source-incomplete", "source folder does not exist") from None
     except OSError as error:
-        raise _os_error_to_model_error(error, "create-manifest") from error
+        raise _os_error_to_model_error(error, "create-manifest") from None
     if not stat.S_ISDIR(st_root.st_mode):
         raise ModelError("source-incomplete", "source folder is not a directory")
 
@@ -724,15 +736,15 @@ def create_manifest(
         try:
             children = sorted(os.scandir(current), key=lambda e: e.name)
         except OSError as error:
-            raise _os_error_to_model_error(error, "create-manifest") from error
+            raise _os_error_to_model_error(error, "create-manifest") from None
         for entry in children:
             rel_path = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
             try:
                 st = os.stat(entry.path)
-            except FileNotFoundError as error:
-                raise ModelError("source-incomplete", "broken symlink or missing source file") from error
+            except FileNotFoundError:
+                raise ModelError("source-incomplete", "broken symlink or missing source file") from None
             except OSError as error:
-                raise _os_error_to_model_error(error, "create-manifest") from error
+                raise _os_error_to_model_error(error, "create-manifest") from None
 
             if stat.S_ISDIR(st.st_mode):
                 dir_key = (st.st_dev, st.st_ino)
@@ -751,17 +763,17 @@ def create_manifest(
                 valid_rel = _validate_rel_path(rel_path)
                 try:
                     fd = os.open(entry.path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
-                except FileNotFoundError as error:
-                    raise ModelError("source-incomplete", "source file disappeared while scanning") from error
+                except FileNotFoundError:
+                    raise ModelError("source-incomplete", "source file disappeared while scanning") from None
                 except OSError as error:
-                    raise _os_error_to_model_error(error, "create-manifest") from error
+                    raise _os_error_to_model_error(error, "create-manifest") from None
                 try:
                     fst = os.fstat(fd)
                     if not stat.S_ISREG(fst.st_mode):
                         raise ModelError("source-corrupt", "source entry is not a regular file")
                     size, digest = _hash_open_fd(fd)
                 except OSError as error:
-                    raise _os_error_to_model_error(error, "create-manifest") from error
+                    raise _os_error_to_model_error(error, "create-manifest") from None
                 finally:
                     os.close(fd)
                 entries.append(ModelFile(path=valid_rel, size=size, sha256=digest))
@@ -791,17 +803,20 @@ def _ensure_private_dir(directory: Path) -> None:
     os.makedirs(directory, mode=0o700, exist_ok=True)
 
 
-def _fsync_dir_best_effort(directory: Path) -> None:
+def _fsync_dir(directory: Path, *, required: bool = True, context: str = "dir-fsync") -> None:
     if sys.platform == "win32":
         return
+    dfd: int | None = None
     try:
         dfd = os.open(str(directory), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
+        os.fsync(dfd)
+    except OSError as error:
+        if error.errno in _UNSUPPORTED_DIR_FSYNC_ERRNOS or not required:
+            return
+        raise _os_error_to_model_error(error, context) from None
+    finally:
+        if dfd is not None:
             os.close(dfd)
-    except OSError:
-        pass
 
 
 def _lock_fd(fd: int) -> None:
@@ -810,12 +825,12 @@ def _lock_fd(fd: int) -> None:
         os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError as error:
+        except OSError:
             raise ModelError(
                 "busy",
                 "model lock is held by another operation",
                 hint="Wait for the other operation to finish and retry.",
-            ) from error
+            ) from None
         finally:
             os.lseek(fd, pos, os.SEEK_SET)
     else:
@@ -827,8 +842,8 @@ def _lock_fd(fd: int) -> None:
                     "busy",
                     "model lock is held by another operation",
                     hint="Wait for the other operation to finish and retry.",
-                ) from error
-            raise _os_error_to_model_error(error, "lock") from error
+                ) from None
+            raise _os_error_to_model_error(error, "lock") from None
 
 
 def _unlock_fd(fd: int) -> None:
@@ -872,7 +887,7 @@ class _ModelLock:
         try:
             _ensure_private_dir(self._locks_dir)
         except OSError as error:
-            raise _os_error_to_model_error(error, "lock") from error
+            raise _os_error_to_model_error(error, "lock") from None
 
         fd = -1
         for _ in range(64):
@@ -883,7 +898,7 @@ class _ModelLock:
                     0o600,
                 )
             except OSError as error:
-                raise _os_error_to_model_error(error, "lock") from error
+                raise _os_error_to_model_error(error, "lock") from None
             try:
                 _lock_fd(fd)
                 if _same_file(fd, self._path):
@@ -1402,7 +1417,7 @@ def _clean_orphan_staging(root: Path, model_id: str) -> int:
     removed = 0
     staging_root = root / "staging"
     if staging_root.is_dir():
-        prefix = f"{model_id}."
+        prefix = f"{model_id}+"
         try:
             entries = list(staging_root.iterdir())
         except OSError:
@@ -1420,7 +1435,7 @@ def _clean_orphan_staging(root: Path, model_id: str) -> int:
 
     active_dir = root / "active"
     if active_dir.is_dir():
-        tmp_prefix = f".{model_id}."
+        tmp_prefix = f".{model_id}+"
         try:
             active_entries = list(active_dir.iterdir())
         except OSError:
@@ -1445,14 +1460,14 @@ def _copy_and_verify_file(
     src_path = source_root.joinpath(*mf.path.split("/"))
     try:
         src_fd = os.open(str(src_path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
-    except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as error:
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         raise ModelError(
             "source-incomplete",
             f"missing source file (index {index})",
             hint="Re-download all files listed in the manifest and retry.",
-        ) from error
+        ) from None
     except OSError as error:
-        raise _os_error_to_model_error(error, "source-open") from error
+        raise _os_error_to_model_error(error, "source-open") from None
 
     dst_path = staging_dir.joinpath(*mf.path.split("/"))
     dst_fd: int | None = None
@@ -1485,7 +1500,7 @@ def _copy_and_verify_file(
                 0o600,
             )
         except OSError as error:
-            raise _os_error_to_model_error(error, "staging-create") from error
+            raise _os_error_to_model_error(error, "staging-create") from None
 
         copied = 0
         try:
@@ -1510,7 +1525,7 @@ def _copy_and_verify_file(
             if fsync:
                 os.fsync(dst_fd)
         except OSError as error:
-            raise _os_error_to_model_error(error, "staging-write") from error
+            raise _os_error_to_model_error(error, "staging-write") from None
     finally:
         if dst_fd is not None:
             os.close(dst_fd)
@@ -1520,11 +1535,11 @@ def _copy_and_verify_file(
     try:
         vfd = _open_store_file_nofollow(staging_dir, mf.path)
     except OSError as error:
-        raise _os_error_to_model_error(error, "staging-verify") from error
+        raise _os_error_to_model_error(error, "staging-verify") from None
     try:
         verified_bytes, digest = _hash_open_fd(vfd)
     except OSError as error:
-        raise _os_error_to_model_error(error, "staging-verify") from error
+        raise _os_error_to_model_error(error, "staging-verify") from None
     finally:
         os.close(vfd)
 
@@ -1557,7 +1572,7 @@ def _write_pointer_atomic(root: Path, model_id: str, manifest_sha: str, *, fsync
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
-    tmp_ptr = active_dir / f".{model_id}.{secrets.token_hex(8)}.tmp"
+    tmp_ptr = active_dir / f".{model_id}+{secrets.token_hex(8)}.tmp"
     active_ptr = active_dir / f"{model_id}.json"
 
     fd: int | None = None
@@ -1573,8 +1588,6 @@ def _write_pointer_atomic(root: Path, model_id: str, manifest_sha: str, *, fsync
         os.close(fd)
         fd = None
         os.replace(tmp_ptr, active_ptr)
-        if fsync:
-            _fsync_dir_best_effort(active_dir)
     except OSError as error:
         if fd is not None:
             os.close(fd)
@@ -1582,7 +1595,7 @@ def _write_pointer_atomic(root: Path, model_id: str, manifest_sha: str, *, fsync
             tmp_ptr.unlink()
         except OSError:
             pass
-        raise _os_error_to_model_error(error, "pointer-update") from error
+        raise _os_error_to_model_error(error, "pointer-update") from None
     except BaseException:
         if fd is not None:
             os.close(fd)
@@ -1591,6 +1604,8 @@ def _write_pointer_atomic(root: Path, model_id: str, manifest_sha: str, *, fsync
         except OSError:
             pass
         raise
+    if fsync:
+        _fsync_dir(active_dir, required=False, context="active-dir-fsync")
 
 
 def activate_model(
@@ -1635,14 +1650,14 @@ def activate_model(
     source_path = Path(source)
     try:
         st_source = os.stat(source_path)
-    except FileNotFoundError as error:
+    except FileNotFoundError:
         raise ModelError(
             "source-incomplete",
             "source directory does not exist",
             hint="Download the model files before calling activate_model().",
-        ) from error
+        ) from None
     except OSError as error:
-        raise _os_error_to_model_error(error, "source-stat") from error
+        raise _os_error_to_model_error(error, "source-stat") from None
     if not stat.S_ISDIR(st_source.st_mode):
         raise ModelError("source-incomplete", "source is not a directory")
 
@@ -1655,7 +1670,7 @@ def activate_model(
         _ensure_private_dir(staging_root)
         _ensure_private_dir(root_path / "active")
     except OSError as error:
-        raise _os_error_to_model_error(error, "prepare-root") from error
+        raise _os_error_to_model_error(error, "prepare-root") from None
 
     with _ModelLock(root_path, parsed.id):
         _clean_orphan_staging(root_path, parsed.id)
@@ -1683,7 +1698,7 @@ def activate_model(
         try:
             usage = shutil.disk_usage(staging_root)
         except OSError as error:
-            raise _os_error_to_model_error(error, "disk-usage") from error
+            raise _os_error_to_model_error(error, "disk-usage") from None
         if usage.free < required_bytes:
             raise ModelError(
                 "no-space",
@@ -1691,11 +1706,11 @@ def activate_model(
                 hint="Free disk space and retry activation.",
             )
 
-        staging_dir = staging_root / f"{parsed.id}.{secrets.token_hex(12)}"
+        staging_dir = staging_root / f"{parsed.id}+{secrets.token_hex(12)}"
         try:
             os.makedirs(staging_dir, mode=0o700, exist_ok=False)
         except OSError as error:
-            raise _os_error_to_model_error(error, "staging-mkdir") from error
+            raise _os_error_to_model_error(error, "staging-mkdir") from None
 
         staged_moved = False
         try:
@@ -1714,7 +1729,7 @@ def activate_model(
                 if fsync:
                     os.fsync(mfd)
             except OSError as error:
-                raise _os_error_to_model_error(error, "manifest-write") from error
+                raise _os_error_to_model_error(error, "manifest-write") from None
             finally:
                 if mfd is not None:
                     os.close(mfd)
@@ -1725,30 +1740,31 @@ def activate_model(
                     parent = staging_dir.joinpath(*mf.path.split("/")).parent
                     while parent != staging_dir and parent not in fsynced_dirs:
                         fsynced_dirs.add(parent)
-                        _fsync_dir_best_effort(parent)
+                        _fsync_dir(parent, required=True, context="staging-dir-fsync")
                         parent = parent.parent
-                _fsync_dir_best_effort(staging_dir)
+                _fsync_dir(staging_dir, required=True, context="staging-dir-fsync")
 
             # Move completed, verified staging directory into store/<id>/<manifest_sha>
             trash_dir: Path | None = None
             try:
                 if target_store.exists() or _is_symlink_path(target_store):
-                    trash_dir = staging_root / f"{parsed.id}.replace.{secrets.token_hex(8)}"
+                    trash_dir = staging_root / f"{parsed.id}+replace+{secrets.token_hex(8)}"
                     os.rename(target_store, trash_dir)
                 os.rename(staging_dir, target_store)
                 staged_moved = True
-                if fsync:
-                    _fsync_dir_best_effort(store_model_dir)
             except OSError as error:
                 if not staged_moved and trash_dir is not None and trash_dir.exists() and not target_store.exists():
                     try:
                         os.rename(trash_dir, target_store)
                     except OSError:
                         pass
-                raise _os_error_to_model_error(error, "store-promote") from error
+                raise _os_error_to_model_error(error, "store-promote") from None
             finally:
                 if staged_moved and trash_dir is not None and trash_dir.exists():
                     shutil.rmtree(trash_dir, ignore_errors=True)
+
+            if fsync:
+                _fsync_dir(store_model_dir, required=True, context="store-dir-fsync")
 
             # Only this final atomic replace switches the active model.
             _write_pointer_atomic(root_path, parsed.id, manifest_sha, fsync=fsync)
@@ -1777,7 +1793,8 @@ def remove_unused(root: str | Path, model_id: str, *, keep: int = 1) -> int:
     """Remove old inactive store revisions and orphan staging directories for ``model_id``.
 
     ``keep`` is the total number of store revisions to keep (newest first). The currently active
-    revision is never deleted, even when ``keep == 0``. Returns the number of removed directories.
+    revision is never deleted, even when ``keep == 0``. Refuses store deletion when the active
+    pointer is corrupt or incompatible. Returns the number of removed directories.
     """
     clean_id = _validate_model_id(model_id)
     if type(keep) is not int or keep < 0:
@@ -1788,8 +1805,21 @@ def remove_unused(root: str | Path, model_id: str, *, keep: int = 1) -> int:
         return 0
 
     with _ModelLock(root_path, clean_id):
+        ptr_state, active_sha, ptr_detail = _read_active_pointer(root_path, clean_id)
+        if ptr_state == "corrupt":
+            raise ModelError(
+                "source-corrupt",
+                f"active pointer is unreadable or corrupt ({ptr_detail}); refusing store cleanup",
+                hint="Inspect or re-activate the model before removing unused revisions.",
+            )
+        if ptr_state == "incompatible":
+            raise ModelError(
+                "incompatible",
+                f"active pointer is incompatible ({ptr_detail}); refusing store cleanup",
+                hint="Upgrade the runtime before removing unused revisions.",
+            )
+
         removed = _clean_orphan_staging(root_path, clean_id)
-        _, active_sha, _ = _read_active_pointer(root_path, clean_id)
 
         store_model_dir = root_path / "store" / clean_id
         if not store_model_dir.is_dir():
@@ -1800,7 +1830,7 @@ def remove_unused(root: str | Path, model_id: str, *, keep: int = 1) -> int:
         try:
             entries = list(store_model_dir.iterdir())
         except OSError as error:
-            raise _os_error_to_model_error(error, "list-store") from error
+            raise _os_error_to_model_error(error, "list-store") from None
 
         for entry in entries:
             if active_sha is not None and entry.name == active_sha:
@@ -1823,7 +1853,7 @@ def remove_unused(root: str | Path, model_id: str, *, keep: int = 1) -> int:
                     shutil.rmtree(entry)
                 removed += 1
             except OSError as error:
-                raise _os_error_to_model_error(error, "remove-unused") from error
+                raise _os_error_to_model_error(error, "remove-unused") from None
 
         return removed
 
