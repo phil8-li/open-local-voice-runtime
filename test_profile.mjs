@@ -218,6 +218,9 @@ test("failed async store.save does not poison queue and eraseAll still calls sto
   })
   assert.equal(saveCalls, 1)
 
+  // Synchronous createTermProfile rejects async store.load so mutations cannot race initialization
+  assert.throws(() => createTermProfile("async-race", { store }), /openTermProfile/)
+
   // Queue must recover cleanly so eraseAll ALWAYS runs store.erase!
   p.eraseAll()
   await p.flush()

@@ -349,6 +349,23 @@ class ProfileBehaviorTests(unittest.TestCase):
             self.assertNotIn("secret_profile_store_dir", formatted2)
             self.assertNotIn(str(self.tmp), formatted2)
 
+        # FileProfileStore.erase propagates real temp-cleanup I/O error instead of silently ignoring
+        tmp_leftover = store_dir / f".{store._profile_digest('erase-err')}+abc.tmp"
+        tmp_leftover.write_text("{}", encoding="utf-8")
+        with patch.object(Path, "unlink", side_effect=OSError(5, "io error")):
+            with self.assertRaises(OSError):
+                store.erase("erase-err")
+        tmp_leftover.unlink()
+
+        # Missing gb2312 codec falls back gracefully instead of crashing with LookupError
+        import local_voice_runtime.profile as prof_mod
+
+        class _NoCodecStr(str):
+            def encode(self, *args: object, **kwargs: object) -> bytes:
+                raise LookupError("unknown encoding: gb2312")
+
+        self.assertIsNone(prof_mod._gb2312_pinyin(_NoCodecStr("数")))
+
     def test_profile_module_imports_no_engines_or_network_modules(self) -> None:
         code = (
             "import json, sys; "

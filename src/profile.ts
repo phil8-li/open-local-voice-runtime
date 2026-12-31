@@ -802,20 +802,15 @@ export function createTermProfile(profileId: string, options: TermProfileOptions
     return [imported, scrubbedContext]
   }
 
-  // Synchronous initial load if store.load returns a non-Promise string.
+  // Synchronous initial load only; async ProfileStore MUST use openTermProfile().
   if (store) {
     const loaded = store.load(profileId)
+    if (loaded !== null && typeof loaded === "object" && typeof (loaded as Promise<unknown>).then === "function") {
+      throw new Error("Use openTermProfile() with an asynchronous ProfileStore")
+    }
     if (typeof loaded === "string") {
       const [, scrubbed] = importInternal(loaded, true, false)
       if (scrubbed) persist()
-    } else if (loaded && typeof (loaded as Promise<unknown>).then === "function") {
-      enqueue(async () => {
-        const data = await loaded
-        if (typeof data === "string") {
-          const [, scrubbed] = importInternal(data, false, false)
-          if (scrubbed) await store.save(profileId, exportData())
-        }
-      })
     }
   }
 

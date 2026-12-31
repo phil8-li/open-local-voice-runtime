@@ -188,6 +188,37 @@ _VALID_FORMATS: dict[str, tuple[object, ...]] = {
 }
 
 
+_UNSUPPORTED_DIR_FSYNC_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EINVAL,
+        errno.EBADF,
+        errno.EROFS,
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "ENOSYS", None),
+    )
+    if code is not None
+)
+
+
+def _fsync_dir_required(directory: Path) -> None:
+    if sys.platform == "win32":
+        return
+    dfd: int | None = None
+    try:
+        dfd = os.open(str(directory), os.O_RDONLY)
+        os.fsync(dfd)
+    except OSError as error:
+        if error.errno in _UNSUPPORTED_DIR_FSYNC_ERRNOS:
+            return
+        code = errno.ENOSPC if error.errno == errno.ENOSPC else errno.EIO
+        raise OSError(code, "Profile store directory sync failed") from None
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
 def _reject_non_json_constant(token: str) -> None:
     raise ValueError(f"Non-standard JSON constant: {token}")
 
@@ -336,15 +367,7 @@ class FileProfileStore:
             os.close(fd)
             fd = None
             os.replace(tmp, target)
-            if sys.platform != "win32":
-                try:
-                    dfd = os.open(str(self._dir), os.O_RDONLY)
-                    try:
-                        os.fsync(dfd)
-                    finally:
-                        os.close(dfd)
-                except OSError:
-                    pass
+            _fsync_dir_required(self._dir)
         except OSError as error:
             if fd is not None:
                 os.close(fd)
@@ -358,8 +381,10 @@ class FileProfileStore:
     def erase(self, profile_id: str) -> None:
         digest = self._profile_digest(profile_id)
         target = self._dir / f"{digest}.json"
+        mutated = False
         try:
             target.unlink()
+            mutated = True
         except FileNotFoundError:
             pass
         except OSError:
@@ -367,14 +392,20 @@ class FileProfileStore:
         if self._dir.is_dir():
             prefix = f".{digest}+"
             try:
-                for entry in self._dir.iterdir():
-                    if entry.name.startswith(prefix) and entry.name.endswith(".tmp"):
-                        try:
-                            entry.unlink()
-                        except OSError:
-                            pass
+                entries = list(self._dir.iterdir())
             except OSError:
-                pass
+                raise OSError(errno.EIO, "Profile store erase scan failed") from None
+            for entry in entries:
+                if entry.name.startswith(prefix) and entry.name.endswith(".tmp"):
+                    try:
+                        entry.unlink()
+                        mutated = True
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        raise OSError(errno.EIO, "Profile store temp cleanup failed") from None
+            if mutated:
+                _fsync_dir_required(self._dir)
 
 
 # --- D1: Zero-dependency phonetic and orthographic similarity gate ---
@@ -383,7 +414,7 @@ class FileProfileStore:
 def _gb2312_pinyin(ch: str) -> str | None:
     try:
         raw = ch.encode("gb2312")
-    except UnicodeEncodeError:
+    except (UnicodeEncodeError, LookupError):
         return None
     if len(raw) != 2:
         return None
