@@ -12,9 +12,11 @@ Exit code 1 means that a gate failed: a changed number or negation, or more than
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+import difflib
 import hashlib
 import json
+import math
 from pathlib import Path
 import platform
 import random
@@ -53,8 +55,67 @@ def _percentile(samples: list[float], share: float) -> float:
     return round(sorted(samples)[min(len(samples) - 1, int(len(samples) * share))], 4)
 
 
+def _align_dp_exact(r: Sequence[str], h: Sequence[str]) -> tuple[list[bool], int, int, int]:
+    """Exact Levenshtein alignment using 2-row rolling DP and 1-byte op table."""
+    rm, hn = len(r), len(h)
+    if rm == 0:
+        return [], 0, 0, hn
+    if hn == 0:
+        return [False] * rm, 0, rm, 0
+
+    base = rm + hn + 2
+    stride = hn + 1
+    op = bytearray((rm + 1) * stride)
+    prev = [j * base for j in range(stride)]
+    for j in range(1, stride):
+        op[j] = 3
+    for i in range(1, rm + 1):
+        ri = r[i - 1]
+        row_off = i * stride
+        cur = [0] * stride
+        cur[0] = i * base
+        op[row_off] = 2
+        for j in range(1, stride):
+            if ri == h[j - 1]:
+                best = prev[j - 1]
+                code = 0
+            else:
+                best = prev[j - 1] + base + 1
+                code = 1
+            del_cost = prev[j] + base
+            if del_cost < best:
+                best, code = del_cost, 2
+            ins_cost = cur[j - 1] + base
+            if ins_cost < best:
+                best, code = ins_cost, 3
+            cur[j] = best
+            op[row_off + j] = code
+        prev = cur
+
+    matched = [False] * rm
+    subs = dels = ins = 0
+    i, j = rm, hn
+    while i > 0 or j > 0:
+        code = op[i * stride + j]
+        if code == 0:
+            matched[i - 1] = True
+            i -= 1
+            j -= 1
+        elif code == 1:
+            subs += 1
+            i -= 1
+            j -= 1
+        elif code == 2:
+            dels += 1
+            i -= 1
+        else:
+            ins += 1
+            j -= 1
+    return matched, subs, dels, ins
+
+
 def _align_ref_matches(ref_tokens: list[str], hyp_tokens: list[str]) -> tuple[list[bool], int, int, int]:
-    """Return (per_ref_matched, subs, dels, ins) via optimal Levenshtein DP backtrace."""
+    """Return (per_ref_matched, subs, dels, ins) via fast memory-bounded Levenshtein alignment."""
     m, n = len(ref_tokens), len(hyp_tokens)
     if m == 0:
         return [], 0, 0, n
@@ -71,51 +132,65 @@ def _align_ref_matches(ref_tokens: list[str], hyp_tokens: list[str]) -> tuple[li
     r = ref_tokens[prefix : m - suffix]
     h = hyp_tokens[prefix : n - suffix]
     rm, hn = len(r), len(h)
-    base = rm + hn + 2
-    dp = [[0] * (hn + 1) for _ in range(rm + 1)]
-    op = [[0] * (hn + 1) for _ in range(rm + 1)]
-    for i in range(1, rm + 1):
-        dp[i][0] = i * base
-        op[i][0] = 2
-    for j in range(1, hn + 1):
-        dp[0][j] = j * base
-        op[0][j] = 3
-    for i in range(1, rm + 1):
-        ri = r[i - 1]
-        dp_i, dp_prev, op_i = dp[i], dp[i - 1], op[i]
-        for j in range(1, hn + 1):
-            if ri == h[j - 1]:
-                best, code = dp_prev[j - 1], 0
-            else:
-                best, code = dp_prev[j - 1] + base + 1, 1
-            if dp_prev[j] + base < best:
-                best, code = dp_prev[j] + base, 2
-            if dp_i[j - 1] + base < best:
-                best, code = dp_i[j - 1] + base, 3
-            dp_i[j], op_i[j] = best, code
+    if rm == 0 and hn == 0:
+        return [True] * m, 0, 0, 0
 
-    matched = [True] * m
-    for idx in range(prefix, m - suffix):
-        matched[idx] = False
+    if rm * hn <= 250_000:
+        mid_matched, subs, dels, ins = _align_dp_exact(r, h)
+        return [True] * prefix + mid_matched + [True] * suffix, subs, dels, ins
+
+    # For large transcripts, anchor on exact matching blocks (>= 3 tokens) and run exact DP
+    # on each mismatch gap so memory stays O(gap^2) and 10k-word inputs run in milliseconds.
+    matcher = difflib.SequenceMatcher(None, r, h, autojunk=False)
+    anchors = [blk for blk in matcher.get_matching_blocks() if blk.size >= 3]
+    mid_matched: list[bool] = []
     subs = dels = ins = 0
-    i, j = rm, hn
-    while i > 0 or j > 0:
-        code = op[i][j]
-        if code == 0:
-            matched[prefix + i - 1] = True
-            i -= 1
-            j -= 1
-        elif code == 1:
-            subs += 1
-            i -= 1
-            j -= 1
-        elif code == 2:
-            dels += 1
-            i -= 1
+    ri = hi = 0
+    for blk in anchors:
+        gm, gs, gd, gi = _align_dp_exact(r[ri : blk.a], h[hi : blk.b])
+        mid_matched.extend(gm)
+        subs += gs
+        dels += gd
+        ins += gi
+        mid_matched.extend([True] * blk.size)
+        ri = blk.a + blk.size
+        hi = blk.b + blk.size
+    gm, gs, gd, gi = _align_dp_exact(r[ri:], h[hi:])
+    mid_matched.extend(gm)
+    subs += gs
+    dels += gd
+    ins += gi
+    return [True] * prefix + mid_matched + [True] * suffix, subs, dels, ins
+
+
+def _binomial_upper_95(k: int, n: int) -> float | None:
+    """Exact Clopper-Pearson one-sided 95% upper confidence bound for k successes in n trials."""
+    if n <= 0:
+        return None
+    if k <= 0:
+        return 1.0 - (0.05 ** (1.0 / n))
+    if k >= n:
+        return 1.0
+    # Solve P(Binomial(n, p) <= k) == 0.05 via bisection in log space (monotone decreasing in p).
+    log_n_fact = math.lgamma(n + 1)
+
+    def cdf(p: float) -> float:
+        lp = math.log(p)
+        lq = math.log1p(-p)
+        total = 0.0
+        for i in range(k + 1):
+            log_comb = log_n_fact - math.lgamma(i + 1) - math.lgamma(n - i + 1)
+            total += math.exp(log_comb + i * lp + (n - i) * lq)
+        return total
+
+    lo, hi = k / n, 1.0
+    for _ in range(60):
+        mid = (lo + hi) * 0.5
+        if cdf(mid) > 0.05:
+            lo = mid
         else:
-            ins += 1
-            j -= 1
-    return matched, subs, dels, ins
+            hi = mid
+    return hi
 
 
 def _case_word_counts(reference: str, before: str, after: str) -> tuple[int, int, int, int, int, int]:
@@ -147,7 +222,7 @@ def compute_word_level_metrics(
     bootstrap_samples: int = 1000,
     seed: int = 20260401,
 ) -> dict[str, object]:
-    """Compute C8 word-level review metrics and 95% bootstrap CIs over cases/utterances."""
+    """Compute C8 word-level review metrics, exact 95% damage upper bound, and bootstrap CIs."""
     per_case = [_case_word_counts(ref, bef, aft) for ref, bef, aft in triples]
     corrected = sum(c[0] for c in per_case)
     missed = sum(c[1] for c in per_case)
@@ -160,10 +235,16 @@ def compute_word_level_metrics(
     damage_rate = round(damaged / correct_reviewed, 6) if correct_reviewed > 0 else None
     damage_rate_per_2000 = round((damaged / correct_reviewed) * 2000.0, 6) if correct_reviewed > 0 else None
 
+    exact_upper = _binomial_upper_95(damaged, correct_reviewed)
+    damage_rate_upper_95 = round(exact_upper, 6) if exact_upper is not None else None
+    damage_rate_per_2000_upper_95 = round(exact_upper * 2000.0, 6) if exact_upper is not None else None
+    meets_damage_gate_95 = bool(damage_rate_per_2000_upper_95 is not None and damage_rate_per_2000_upper_95 <= 1.0)
+
     err_rem_ci: dict[str, float] | None = None
     dmg_2000_ci: dict[str, float] | None = None
     n = len(per_case)
-    if n > 0 and bootstrap_samples > 0:
+    # Require >= 2 cases for bootstrap resampling; a single case cannot produce a valid interval.
+    if n >= 2 and bootstrap_samples > 0:
         rng = random.Random(seed)
         boot_err_rem: list[float] = []
         boot_dmg_2000: list[float] = []
@@ -188,6 +269,10 @@ def compute_word_level_metrics(
             boot_dmg_2000.sort()
             lo = boot_dmg_2000[int(0.025 * (len(boot_dmg_2000) - 1))]
             hi = boot_dmg_2000[int(0.975 * (len(boot_dmg_2000) - 1))]
+            # Never under-report the 95% upper bound below the exact binomial one-sided bound
+            # (bootstrap collapses to [0, 0] when damaged == 0).
+            if damage_rate_per_2000_upper_95 is not None:
+                hi = max(hi, damage_rate_per_2000_upper_95)
             dmg_2000_ci = {"low": round(lo, 6), "high": round(hi, 6)}
 
     return {
@@ -201,10 +286,14 @@ def compute_word_level_metrics(
         "errors_removed_rate": errors_removed_rate,
         "damage_rate": damage_rate,
         "damage_rate_per_2000": damage_rate_per_2000,
+        "damage_rate_upper_95": damage_rate_upper_95,
+        "damage_rate_per_2000_upper_95": damage_rate_per_2000_upper_95,
+        "meets_damage_gate_95": meets_damage_gate_95,
         "ci95": {
-            "bootstrap_samples": bootstrap_samples,
+            "bootstrap_samples": bootstrap_samples if n >= 2 else 0,
             "errors_removed_rate": err_rem_ci,
             "damage_rate_per_2000": dmg_2000_ci,
+            "damage_rate_per_2000_exact_upper_95": damage_rate_per_2000_upper_95,
         },
     }
 

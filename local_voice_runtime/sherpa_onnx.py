@@ -27,7 +27,8 @@ from .contracts import (
 )
 from .mlx_qwen import _NAME_TO_ISO, _normalize_iso, validate_phrases
 
-INSTALL_SHERPA = 'pip install "sherpa-onnx>=1.10,<3"'
+INSTALL_SHERPA = 'pip install "sherpa-onnx>=1.10,<3" numpy'
+INSTALL_NUMPY = 'pip install "numpy"'
 
 SHERPA_BILINGUAL_LANGUAGES: tuple[str, ...] = ("zh", "en")
 SHERPA_SENSEVOICE_LANGUAGES: tuple[str, ...] = ("zh", "en", "ja", "ko", "yue")
@@ -193,12 +194,96 @@ def _sherpa_language_code(language: str | None) -> str | None:
     return parts[0]
 
 
-def _format_hotwords(phrases: tuple[str, ...]) -> str | None:
+_HOTWORD_FORBIDDEN_CHARS = frozenset("#:@/\n\r\t")
+
+
+def _load_hotword_vocab(
+    tokens_path: Path, bpe_vocab_path: Path | None
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Load (allowed_non_ascii_chars, allowed_ascii_letters) from tokens.txt (+ optional bpe.vocab).
+
+    Only characters backed by the model's actual token table are passed to sherpa-onnx
+    hotwords, preventing native C++ OOV warnings from printing phrase text to stderr.
+    """
+    tok_symbols: set[str] = set()
+    try:
+        for line in tokens_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.strip().split()
+            if not parts:
+                continue
+            sym = parts[0]
+            if sym.startswith("<") or sym.startswith("#"):
+                continue
+            tok_symbols.add(sym)
+    except OSError:
+        return frozenset(), frozenset()
+
+    allowed_non_ascii = frozenset(s for s in tok_symbols if len(s) == 1 and not s.isascii())
+    tok_ascii_letters = {
+        ch.upper()
+        for s in tok_symbols
+        for ch in s.lstrip("\u2581")
+        if ch.isascii() and ch.isalpha()
+    }
+    if bpe_vocab_path is not None and bpe_vocab_path.is_file():
+        bpe_ascii_letters: set[str] = set()
+        try:
+            for line in bpe_vocab_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.strip().split()
+                if not parts:
+                    continue
+                sym = parts[0]
+                if sym.startswith("<") or sym.startswith("#"):
+                    continue
+                for ch in sym.lstrip("\u2581"):
+                    if ch.isascii() and ch.isalpha():
+                        bpe_ascii_letters.add(ch.upper())
+        except OSError:
+            pass
+        if bpe_ascii_letters:
+            tok_ascii_letters &= bpe_ascii_letters
+
+    return allowed_non_ascii, frozenset(tok_ascii_letters)
+
+
+def _format_hotwords(
+    phrases: tuple[str, ...],
+    vocab: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> str | None:
+    """Validate and filter phrases so sherpa-onnx never fails or prints OOV text to stderr.
+
+    Skips phrases containing sherpa-onnx hotword control syntax (``#``, ``:``, ``@``, ``/``)
+    or characters not representable in ``tokens.txt`` / ``bpe.vocab``.
+    """
     validated = validate_phrases(phrases)
     if not validated:
         return None
-    cleaned = [p.strip() for p in phrases if p.strip()]
-    return "\n".join(cleaned) if cleaned else None
+    allowed_non_ascii, allowed_ascii = vocab if vocab is not None else (None, None)
+    safe: list[str] = []
+    for raw in phrases:
+        cleaned = " ".join(raw.split())
+        if not cleaned:
+            continue
+        if any(ch in _HOTWORD_FORBIDDEN_CHARS for ch in raw):
+            continue
+        ok = True
+        for ch in cleaned:
+            if ch == " ":
+                continue
+            if ch.isascii():
+                if not ch.isalpha():
+                    ok = False
+                    break
+                if allowed_ascii is not None and ch.upper() not in allowed_ascii:
+                    ok = False
+                    break
+            else:
+                if allowed_non_ascii is not None and ch not in allowed_non_ascii:
+                    ok = False
+                    break
+        if ok:
+            safe.append(cleaned)
+    return "\n".join(safe) if safe else None
 
 
 def _extract_words(result_obj: Any, n_samples: int) -> tuple[TimedWord, ...]:
@@ -327,15 +412,23 @@ class SherpaOnnxEngine:
         language: str | None = None,
         num_threads: int = 2,
         hotwords_score: float = 1.5,
+        use_hotwords: bool = False,
     ) -> None:
         try:
-            import numpy as np
             import sherpa_onnx
         except ImportError:
             raise EngineError(
                 "engine-unavailable",
                 "sherpa-onnx-missing",
                 hint=INSTALL_SHERPA,
+            ) from None
+        try:
+            import numpy as np
+        except ImportError:
+            raise EngineError(
+                "engine-unavailable",
+                "numpy-missing",
+                hint=INSTALL_NUMPY,
             ) from None
 
         snapshot = resolve_sherpa_snapshot(str(model))
@@ -366,10 +459,21 @@ class SherpaOnnxEngine:
         self._language = lang_code
         self._num_threads = max(1, int(num_threads))
         self._hotwords_score = float(hotwords_score)
+        self._hotword_vocab: tuple[frozenset[str], frozenset[str]] | None = (
+            _load_hotword_vocab(meta["tokens"], meta.get("bpe_vocab"))
+            if meta["phrases"]
+            else None
+        )
         self._recognizer: Any = None
         self._hotwords_recognizer: Any = None
 
-        self._recognizer = self._build_recognizer(use_hotwords=False)
+        if use_hotwords and self._kind == "streaming-transducer":
+            # Build only the phrase-capable recognizer at startup so phrases do not
+            # load a second copy of the weights or stall the first partial.
+            self._hotwords_recognizer = self._build_recognizer(use_hotwords=True)
+            self._recognizer = self._hotwords_recognizer
+        else:
+            self._recognizer = self._build_recognizer(use_hotwords=False)
 
         raw_str = str(model)
         if raw_str in SHERPA_MODELS or raw_str in SHERPA_REPOS:
@@ -473,7 +577,11 @@ class SherpaOnnxEngine:
         if len(request.pcm) % 2 != 0:
             raise EngineError("invalid-audio", "odd-pcm-bytes")
         lang = self._validate_request_language(request.language)
-        hotwords = _format_hotwords(request.phrases) if self.info.phrases else None
+        hotwords = (
+            _format_hotwords(request.phrases, self._hotword_vocab)
+            if self.info.phrases
+            else None
+        )
         if request.phrases and not self.info.phrases:
             validate_phrases(request.phrases)
         recognizer = self._get_online_recognizer(hotwords)

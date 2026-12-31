@@ -340,6 +340,59 @@ class HonestBenchLiveTests(unittest.TestCase):
             self.assertEqual(report["by_category"]["cat_a"]["normalized"]["rate"], 0.0)
             self.assertEqual(report["by_category"]["cat_b"]["normalized"]["rate"], 0.0)
 
+    def test_merged_commit_preserves_unnormalized_number_recall(self) -> None:
+        """Merged commits spanning two clips must preserve Chinese/English number words for recall."""
+        class ZhMergedEngine:
+            info = EngineInfo("zh-merged")
+
+            def run(self, request):
+                return Recognition("三点出发二十五个人")
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_tone_wav(root / "a.wav", seconds=0.5)
+            _write_tone_wav(root / "b.wav", seconds=0.5)
+            manifest = root / "m.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "language": "zh",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "zh-merged",
+                            "wav": "a.wav",
+                            "reference": "三点出发",
+                            "numbers": ["三点"],
+                        },
+                        {
+                            "language": "zh",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "zh-merged",
+                            "wav": "b.wav",
+                            "reference": "二十五个人",
+                            "numbers": ["二十五"],
+                        },
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            report = run_live_manifest(
+                manifest,
+                engine_factory=ZhMergedEngine,
+                vad=ContinuousVad(),
+                pace=0,
+            )
+            recall = report["groups"][0]["entity_recall"]["numbers"]
+            self.assertEqual(recall["hits"], 2)
+            self.assertEqual(recall["total"], 2)
+            self.assertEqual(recall["recall"], 1.0)
+
     def test_incremental_wrapper_groups_final_delta_and_open_time_without_deadlock(self) -> None:
         """Final delta push + finish() must count as ONE request with cumulative engine time."""
         import inspect
@@ -476,6 +529,45 @@ class HonestBenchReviewC8Tests(unittest.TestCase):
         self.assertEqual(ci["bootstrap_samples"], 400)
         self.assertLessEqual(ci["errors_removed_rate"]["low"], ci["errors_removed_rate"]["high"])
         self.assertLessEqual(ci["damage_rate_per_2000"]["low"], ci["damage_rate_per_2000"]["high"])
+
+    def test_c8_zero_damage_exact_upper_bound_and_single_case_ci(self) -> None:
+        # 0 damaged out of 1,000 words: exact 95% upper bound is ~5.98/2000 (> 1.0), NOT 0.0!
+        sentence_50 = " ".join(f"word{i}" for i in range(50))
+        triples_1000 = [(sentence_50, sentence_50, sentence_50) for _ in range(20)]
+        r1000 = compute_word_level_metrics(triples_1000, bootstrap_samples=200, seed=7)
+        self.assertEqual(r1000["correct_words_reviewed"], 1000)
+        self.assertEqual(r1000["damaged_words"], 0)
+        self.assertGreater(r1000["damage_rate_per_2000_upper_95"], 5.9)
+        self.assertLess(r1000["damage_rate_per_2000_upper_95"], 6.1)
+        self.assertFalse(r1000["meets_damage_gate_95"])
+        self.assertGreater(r1000["ci95"]["damage_rate_per_2000"]["high"], 5.9)  # type: ignore[index]
+
+        # 0 damaged out of 6,000 words: exact 95% upper bound <= 1.0/2000 -> meets gate!
+        triples_6000 = [(sentence_50, sentence_50, sentence_50) for _ in range(120)]
+        r6000 = compute_word_level_metrics(triples_6000, bootstrap_samples=100, seed=7)
+        self.assertEqual(r6000["correct_words_reviewed"], 6000)
+        self.assertLessEqual(r6000["damage_rate_per_2000_upper_95"], 1.0)
+        self.assertTrue(r6000["meets_damage_gate_95"])
+
+        # Single case must report None for bootstrap CIs (never a fake zero-width interval).
+        r1 = compute_word_level_metrics([("hello world", "hello word", "hello world")], bootstrap_samples=100)
+        self.assertIsNone(r1["ci95"]["errors_removed_rate"])  # type: ignore[index]
+        self.assertIsNone(r1["ci95"]["damage_rate_per_2000"])  # type: ignore[index]
+        self.assertIsNotNone(r1["damage_rate_per_2000_upper_95"])
+
+    def test_c8_large_4000_word_alignment_stays_fast(self) -> None:
+        ref = " ".join(f"tok{i}" for i in range(4000))
+        words = ref.split()
+        before_words = list(words)
+        before_words[500] = "wrongalpha"
+        before_words[2500] = "wrongbeta"
+        t0 = time.perf_counter()
+        res = compute_word_level_metrics([(ref, " ".join(before_words), ref)], bootstrap_samples=10)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(res["corrected_words"], 2)
+        self.assertEqual(res["damaged_words"], 0)
+        self.assertEqual(res["correct_words_reviewed"], 3998)
 
     def test_bench_review_run_includes_word_level_and_passes(self) -> None:
         report = bench_review.run()

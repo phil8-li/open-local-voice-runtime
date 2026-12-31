@@ -175,7 +175,8 @@ def _make_fake_sherpa(*, transcript: str = "你好 world", lang: str = "<|zh|>",
 
 def _populate_zipformer_dir(folder: Path, *, with_fp32: bool = True, with_bpe: bool = True) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "tokens.txt").write_text("<blk> 0\n你 1\n", encoding="utf-8")
+    letters = "\n".join(f"{chr(c)} {i}" for i, c in enumerate(range(ord("A"), ord("Z") + 1), start=3))
+    (folder / "tokens.txt").write_text(f"<blk> 0\n你 1\n好 2\n{letters}\n测 30\n试 31\n", encoding="utf-8")
     (folder / "encoder-epoch-99-avg-1.int8.onnx").write_bytes(b"int8-enc")
     (folder / "decoder-epoch-99-avg-1.int8.onnx").write_bytes(b"int8-dec")
     (folder / "joiner-epoch-99-avg-1.int8.onnx").write_bytes(b"int8-joi")
@@ -184,7 +185,8 @@ def _populate_zipformer_dir(folder: Path, *, with_fp32: bool = True, with_bpe: b
         (folder / "decoder-epoch-99-avg-1.onnx").write_bytes(b"fp32-dec")
         (folder / "joiner-epoch-99-avg-1.onnx").write_bytes(b"fp32-joi")
     if with_bpe:
-        (folder / "bpe.vocab").write_text("hello 1\n", encoding="utf-8")
+        bpe_lines = "\n".join(f"{chr(c)}\t-1.0" for c in range(ord("A"), ord("Z") + 1))
+        (folder / "bpe.vocab").write_text(f"<blk>\t0.0\n{bpe_lines}\n", encoding="utf-8")
 
 
 def _populate_sense_voice_dir(folder: Path) -> None:
@@ -335,6 +337,53 @@ class SherpaOnnxAdapterTests(unittest.TestCase):
                     engine.run(RecognitionRequest(pcm=_pcm_seconds(0.2), start_sample=0))
                 self.assertEqual(eng_closed.exception.code, "engine-failed")
 
+    def test_hotword_filter_strips_syntax_and_oov_and_prebuilt_hotwords_loads_once(self) -> None:
+        fake_np = _make_fake_np()
+        fake_sh, state = _make_fake_sherpa(transcript="ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            zf = Path(tmp) / "zf_hw"
+            _populate_zipformer_dir(zf)
+            with mock.patch.dict(sys.modules, {"numpy": fake_np, "sherpa_onnx": fake_sh}):
+                # use_hotwords=True builds ONLY one modified_beam_search recognizer at startup.
+                engine = SherpaOnnxEngine(zf, use_hotwords=True)
+                self.assertEqual(len(state["transducer_calls"]), 1)  # type: ignore[arg-type]
+                self.assertEqual(state["transducer_calls"][0]["decoding_method"], "modified_beam_search")  # type: ignore[index]
+
+                tricky = (
+                    "C #1",
+                    "team #launch",
+                    "note :fast",
+                    "@handle",
+                    "a/b",
+                    "émigré Zoë",
+                    "こんにちは",
+                    "🚀",
+                    "don't",
+                    "123",
+                    "AlphaCluster",
+                    "测试",
+                )
+                dec = engine.open(RecognitionRequest(pcm=b"", start_sample=0, phrases=tricky))
+                dec.close()
+                # Still only 1 recognizer built, and ONLY safe in-vocab phrases passed!
+                self.assertEqual(len(state["transducer_calls"]), 1)  # type: ignore[arg-type]
+                self.assertEqual(state["streams"][-1].hotwords, "AlphaCluster\n测试")  # type: ignore[index]
+
+                # When ALL phrases are unsafe/OOV, hotwords is None (does not fail or pass garbage).
+                dec2 = engine.open(RecognitionRequest(pcm=b"", start_sample=0, phrases=("C #1", "🚀", "émigré")))
+                dec2.close()
+                self.assertIsNone(state["streams"][-1].hotwords)  # type: ignore[index]
+                engine.close()
+
+    def test_missing_numpy_gives_numpy_hint(self) -> None:
+        fake_sh, _ = _make_fake_sherpa()
+        with mock.patch.dict(sys.modules, {"sherpa_onnx": fake_sh, "numpy": None}):
+            with self.assertRaises(EngineError) as ctx:
+                SherpaOnnxEngine("sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20")
+            self.assertEqual(ctx.exception.detail, "numpy-missing")
+            self.assertIn("numpy", ctx.exception.hint)
+
     def test_streaming_paraformer_and_sense_voice_clip(self) -> None:
         fake_np = _make_fake_np()
         fake_sh, state = _make_fake_sherpa(transcript="今天天气很好", lang="<|zh|>")
@@ -472,7 +521,7 @@ class SherpaSelectionTests(unittest.TestCase):
 
             with (
                 mock.patch.object(eng_mod, "_is_apple_silicon", return_value=False),
-                mock.patch.object(eng_mod, "_has_module", side_effect=lambda m: m == "sherpa_onnx"),
+                mock.patch.object(eng_mod, "_has_module", side_effect=lambda m: m in ("sherpa_onnx", "numpy")),
                 mock.patch.object(eng_mod, "_resolve_sherpa_snapshot", side_effect=fake_resolve),
                 mock.patch.object(eng_mod, "_physical_memory_mb", return_value=4096),
             ):
@@ -486,7 +535,7 @@ class SherpaSelectionTests(unittest.TestCase):
                 )
                 sh_status = all_statuses[2]
                 self.assertTrue(sh_status.available)
-                self.assertEqual(sh_status.memory_mb, 450)
+                self.assertEqual(sh_status.memory_mb, 550)
 
                 # Explicit select_engine("sherpa-onnx") returns picklable factory.
                 fac = select_engine("sherpa-onnx", phrases=True)

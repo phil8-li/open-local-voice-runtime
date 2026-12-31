@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+import difflib
 import hashlib
 import inspect
 import json
@@ -604,15 +605,73 @@ def _score_tokens(
     )
 
 
+def _align_dp_exact(r: Sequence[str], h: Sequence[str]) -> tuple[list[bool], int, int, int]:
+    """Exact Levenshtein alignment using 2-row rolling DP and 1-byte op table."""
+    rm, hn = len(r), len(h)
+    if rm == 0:
+        return [], 0, 0, hn
+    if hn == 0:
+        return [False] * rm, 0, rm, 0
+
+    base = rm + hn + 2
+    stride = hn + 1
+    op = bytearray((rm + 1) * stride)
+    prev = [j * base for j in range(stride)]
+    for j in range(1, stride):
+        op[j] = 3
+    for i in range(1, rm + 1):
+        ri = r[i - 1]
+        row_off = i * stride
+        cur = [0] * stride
+        cur[0] = i * base
+        op[row_off] = 2
+        for j in range(1, stride):
+            if ri == h[j - 1]:
+                best = prev[j - 1]
+                code = 0
+            else:
+                best = prev[j - 1] + base + 1
+                code = 1
+            del_cost = prev[j] + base
+            if del_cost < best:
+                best, code = del_cost, 2
+            ins_cost = cur[j - 1] + base
+            if ins_cost < best:
+                best, code = ins_cost, 3
+            cur[j] = best
+            op[row_off + j] = code
+        prev = cur
+
+    matched = [False] * rm
+    subs = dels = ins = 0
+    i, j = rm, hn
+    while i > 0 or j > 0:
+        code = op[i * stride + j]
+        if code == 0:
+            matched[i - 1] = True
+            i -= 1
+            j -= 1
+        elif code == 1:
+            subs += 1
+            i -= 1
+            j -= 1
+        elif code == 2:
+            dels += 1
+            i -= 1
+        else:
+            ins += 1
+            j -= 1
+    return matched, subs, dels, ins
+
+
 def _align_ref_matches(ref_tokens: Sequence[str], hyp_tokens: Sequence[str]) -> tuple[list[bool], int, int, int]:
-    """Return (per_ref_matched, subs, dels, ins) via optimal Levenshtein DP backtrace."""
+    """Return (per_ref_matched, subs, dels, ins) via fast memory-bounded Levenshtein alignment."""
     m, n = len(ref_tokens), len(hyp_tokens)
     if m == 0:
         return [], 0, 0, n
     if n == 0:
         return [False] * m, 0, m, 0
 
-    # Strip exact prefix/suffix to keep DP fast on long utterances.
     prefix = 0
     while prefix < m and prefix < n and ref_tokens[prefix] == hyp_tokens[prefix]:
         prefix += 1
@@ -627,62 +686,33 @@ def _align_ref_matches(ref_tokens: Sequence[str], hyp_tokens: Sequence[str]) -> 
     r = ref_tokens[prefix : m - suffix]
     h = hyp_tokens[prefix : n - suffix]
     rm, hn = len(r), len(h)
+    if rm == 0 and hn == 0:
+        return [True] * m, 0, 0, 0
 
-    # Cost tuple encoded as (edits * (rm + hn + 2) + subs) to prefer fewer subs on ties.
-    base = rm + hn + 2
-    dp: list[list[int]] = [[0] * (hn + 1) for _ in range(rm + 1)]
-    op: list[list[int]] = [[0] * (hn + 1) for _ in range(rm + 1)]  # 0=eq, 1=sub, 2=del, 3=ins
-    for i in range(1, rm + 1):
-        dp[i][0] = i * base
-        op[i][0] = 2
-    for j in range(1, hn + 1):
-        dp[0][j] = j * base
-        op[0][j] = 3
-    for i in range(1, rm + 1):
-        ri = r[i - 1]
-        dp_i = dp[i]
-        dp_prev = dp[i - 1]
-        op_i = op[i]
-        for j in range(1, hn + 1):
-            if ri == h[j - 1]:
-                best = dp_prev[j - 1]
-                code = 0
-            else:
-                best = dp_prev[j - 1] + base + 1
-                code = 1
-            del_cost = dp_prev[j] + base
-            if del_cost < best:
-                best = del_cost
-                code = 2
-            ins_cost = dp_i[j - 1] + base
-            if ins_cost < best:
-                best = ins_cost
-                code = 3
-            dp_i[j] = best
-            op_i[j] = code
+    if rm * hn <= 250_000:
+        mid_matched, subs, dels, ins = _align_dp_exact(r, h)
+        return [True] * prefix + mid_matched + [True] * suffix, subs, dels, ins
 
-    matched = [True] * m
-    for idx in range(prefix, m - suffix):
-        matched[idx] = False
+    matcher = difflib.SequenceMatcher(None, r, h, autojunk=False)
+    anchors = [blk for blk in matcher.get_matching_blocks() if blk.size >= 3]
+    mid_matched: list[bool] = []
     subs = dels = ins = 0
-    i, j = rm, hn
-    while i > 0 or j > 0:
-        code = op[i][j]
-        if code == 0:
-            matched[prefix + i - 1] = True
-            i -= 1
-            j -= 1
-        elif code == 1:
-            subs += 1
-            i -= 1
-            j -= 1
-        elif code == 2:
-            dels += 1
-            i -= 1
-        else:
-            ins += 1
-            j -= 1
-    return matched, subs, dels, ins
+    ri = hi = 0
+    for blk in anchors:
+        gm, gs, gd, gi = _align_dp_exact(r[ri : blk.a], h[hi : blk.b])
+        mid_matched.extend(gm)
+        subs += gs
+        dels += gd
+        ins += gi
+        mid_matched.extend([True] * blk.size)
+        ri = blk.a + blk.size
+        hi = blk.b + blk.size
+    gm, gs, gd, gi = _align_dp_exact(r[ri:], h[hi:])
+    mid_matched.extend(gm)
+    subs += gs
+    dels += gd
+    ins += gi
+    return [True] * prefix + mid_matched + [True] * suffix, subs, dels, ins
 
 
 def _is_cjk_token(tok: str) -> bool:
@@ -2251,7 +2281,8 @@ def run_live_manifest(
             if partitioned_norm_hyps is not None:
                 clip_raw_hyp = partitioned_raw_hyps[clip_idx]  # type: ignore[index]
                 clip_norm_hyp = partitioned_norm_hyps[clip_idx]
-                clip_hyp = " ".join(clip_norm_hyp)
+                # Preserve original unnormalized tokens (e.g. 三点, 二十五, twenty five) for entity recall.
+                clip_hyp = join_transcript(clip_raw_hyp)
             else:
                 clip_hyp = join_transcript(
                     c.text
@@ -2286,9 +2317,10 @@ def run_live_manifest(
                 for cat_name in span["categories"]:
                     for target_map in (group_category_buckets, all_category_buckets):
                         slot = target_map.setdefault(
-                            cat_name, {"clips": 0, "raw": [], "normalized": []}
+                            cat_name, {"clips": 0, "languages": set(), "raw": [], "normalized": []}
                         )
                         slot["clips"] += 1
+                        slot["languages"].add(language)
                         slot["raw"].append(c_raw)
                         slot["normalized"].append(c_norm)
 
@@ -2474,26 +2506,39 @@ def run_live_manifest(
         bucket_groups = [g for g in results if g["language"] in langs]
         agg_raw = _aggregate_error_rates([g["raw"] for g in bucket_groups])
         agg_norm = _aggregate_error_rates([g["normalized"] for g in bucket_groups])
-        by_language_type[bucket_name] = {
+        present_langs = sorted({g["language"] for g in bucket_groups})
+        bucket_entry: dict[str, Any] = {
             "groups": len(bucket_groups),
             "clips": sum(int(g["clips"]) for g in bucket_groups),
             "utterances": sum(int(g["utterances"]) for g in bucket_groups),
-            "languages": sorted({g["language"] for g in bucket_groups}),
+            "languages": present_langs,
             "raw": agg_raw,
             "normalized": agg_norm,
             "format_error_delta": round(agg_raw["rate"] - agg_norm["rate"], 6),
         }
+        if len(present_langs) > 1:
+            bucket_entry["unit_note"] = (
+                "micro-averaged across language-native units (English words + Chinese characters)"
+            )
+        by_language_type[bucket_name] = bucket_entry
 
     by_category: dict[str, dict[str, Any]] = {}
     for cat_name, slot in sorted(all_category_buckets.items()):
         agg_raw = _aggregate_error_rates(slot["raw"])
         agg_norm = _aggregate_error_rates(slot["normalized"])
-        by_category[cat_name] = {
+        cat_langs = sorted(slot["languages"])
+        cat_entry: dict[str, Any] = {
             "clips": slot["clips"],
+            "languages": cat_langs,
             "raw": agg_raw,
             "normalized": agg_norm,
             "format_error_delta": round(agg_raw["rate"] - agg_norm["rate"], 6),
         }
+        if len(cat_langs) > 1:
+            cat_entry["unit_note"] = (
+                "micro-averaged across language-native units (English words + Chinese characters)"
+            )
+        by_category[cat_name] = cat_entry
 
     report_out: dict[str, Any] = {
         "normalizer": NORMALIZER,

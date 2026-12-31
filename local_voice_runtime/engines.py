@@ -38,6 +38,7 @@ from .mlx_qwen import (
 )
 from .sherpa_onnx import (
     DOWNLOAD_SHERPA_DEFAULT,
+    INSTALL_NUMPY,
     INSTALL_SHERPA,
     SHERPA_BILINGUAL_LANGUAGES,
     SHERPA_MODELS,
@@ -253,8 +254,8 @@ MODEL_MEMORY_MB: dict[str, int] = {
     "tiny.en": 280,
     # Compact sherpa-onnx INT8 models (conservative upper bounds <= 800 MiB;
     # updated with measured RSS from clean sequential benchmarks).
-    "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 450,
-    "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 450,
+    "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 550,
+    "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 550,
     "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17": 600,
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17": 600,
     "csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en": 550,
@@ -979,6 +980,16 @@ def _probe_sherpa(
             reason="sherpa-onnx not installed",
             install=INSTALL_SHERPA,
         )
+    if not _has_module("numpy"):
+        return EngineStatus(
+            name="sherpa-onnx",
+            available=False,
+            info=None,
+            model=None,
+            memory_mb=None,
+            reason="numpy not installed",
+            install=INSTALL_NUMPY,
+        )
 
     codes = language_codes(language)
     candidates = (model,) if model is not None else SHERPA_MODELS
@@ -1158,8 +1169,10 @@ def _build_faster_whisper(model: str, language: str | None = None) -> Engine:
     return _FasterWhisperEngine(model, language=language)
 
 
-def _build_sherpa(model: str, language: str | None = None) -> Engine:
-    return SherpaOnnxEngine(model, language=language)
+def _build_sherpa(
+    model: str, language: str | None = None, phrases: bool = False
+) -> Engine:
+    return SherpaOnnxEngine(model, language=language, use_hotwords=phrases)
 
 
 def _build_pocketsphinx() -> Engine:
@@ -1240,7 +1253,7 @@ def select_engine(
         status = _probe_sherpa(budget, model=model, language=language, phrases=phrases)
         if not status.available or status.model is None:
             raise EngineError("engine-unavailable", status.reason, hint=status.install)
-        return partial(_build_sherpa, status.model, language=language)
+        return partial(_build_sherpa, status.model, language=language, phrases=phrases)
 
     if name == "pocketsphinx":
         status = _probe_pocketsphinx(budget, language=language, phrases=phrases)
@@ -1259,7 +1272,7 @@ def select_engine(
 
     sherpa = _probe_sherpa(budget, model=model, language=language, phrases=phrases)
     if sherpa.available and sherpa.model is not None:
-        return partial(_build_sherpa, sherpa.model, language=language)
+        return partial(_build_sherpa, sherpa.model, language=language, phrases=phrases)
 
     ps = _probe_pocketsphinx(budget, language=language, phrases=phrases)
     if ps.available and model is None:
