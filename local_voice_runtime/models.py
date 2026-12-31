@@ -1678,6 +1678,9 @@ def activate_model(
 
         # Idempotent fast path: identical manifest already verified in store.
         if target_store.exists() and _verify_store_dir_exact(target_store, parsed, manifest_sha):
+            if fsync:
+                _fsync_dir(target_store, required=True, context="store-dir-fsync")
+                _fsync_dir(store_model_dir, required=True, context="store-dir-fsync")
             _write_pointer_atomic(root_path, parsed.id, manifest_sha, fsync=fsync)
             return ModelReadiness(
                 state="ready",

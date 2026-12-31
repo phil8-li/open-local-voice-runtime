@@ -929,6 +929,31 @@ class ReadinessAndActivationTests(unittest.TestCase):
         self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v1")
         self.assertEqual(model_path(self.root, "demo-asr", deep=True), v1_path)
 
+        # Pre-switch store-dir ENOSPC (after staging rename into store) -> fails with no-space,
+        # preserves v1, and retrying under the same persistent failure MUST NOT bypass via fast path!
+        store_dir_calls = {"n": 0}
+
+        def store_dir_enospc(fd: int) -> None:
+            if is_dir_fd(fd):
+                store_dir_calls["n"] += 1
+                # Attempt 1: 1=staging_dir (ok), 2=store_model_dir (ENOSPC).
+                # Attempt 2 (fast path): 3+=target_store/store_model_dir (still ENOSPC).
+                if store_dir_calls["n"] >= 2:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+            real_fsync(fd)
+
+        with patch("os.fsync", side_effect=store_dir_enospc):
+            with self.assertRaises(ModelError) as ctx:
+                activate_model(self.root, src2, m2, fsync=True)
+            self.assertEqual(ctx.exception.code, "no-space")
+            self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v1")
+            # Retry while store-dir fsync still fails MUST still raise no-space and keep v1!
+            with self.assertRaises(ModelError) as ctx2:
+                activate_model(self.root, src2, m2, fsync=True)
+            self.assertEqual(ctx2.exception.code, "no-space")
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v1")
+        self.assertEqual(model_path(self.root, "demo-asr", deep=True), v1_path)
+
         # Pre-switch directory EIO -> fails with io-failed and preserves v1
         def dir_eio(fd: int) -> None:
             if is_dir_fd(fd):
