@@ -432,6 +432,7 @@ class _FasterWhisperEngine:
             phrases=True,
             languages=("en",) if en_only else WHISPER_LANGUAGES,
             max_seconds=MAX_UTTERANCE_SECONDS,
+            alternatives=True,
         )
 
     def _max_new_tokens(self, n_samples: int, hotwords: str | None) -> int:
@@ -514,7 +515,89 @@ class _FasterWhisperEngine:
 
         detected = getattr(seg_info, "language", None) or lang_arg
         text = "".join(parts).strip()
-        return Recognition(text=text, words=tuple(words), language=detected)
+        alts: tuple[str, ...] = ()
+        want_alts = int(getattr(request, "alternatives", 0) or 0)
+        if request.final and want_alts > 0 and text and not request.cancelled():
+            alts = self._extract_alternatives(
+                samples,
+                language=detected,
+                hotwords=hotwords,
+                primary_text=text,
+                count=min(8, want_alts),
+                max_tokens=max_tokens,
+            )
+        return Recognition(
+            text=text, words=tuple(words), language=detected, alternatives=alts
+        )
+
+    def _extract_alternatives(
+        self,
+        samples: Any,
+        *,
+        language: str | None,
+        hotwords: str | None,
+        primary_text: str,
+        count: int,
+        max_tokens: int,
+    ) -> tuple[str, ...]:
+        """Decode N-best alternative readings via CTranslate2 beam search when opted in."""
+        fe = getattr(self._model, "feature_extractor", None)
+        encode_fn = getattr(self._model, "encode", None)
+        get_prompt = getattr(self._model, "get_prompt", None)
+        inner_model = getattr(self._model, "model", None)
+        if fe is None or not callable(encode_fn) or not callable(get_prompt) or inner_model is None:
+            return ()
+        try:
+            from faster_whisper.tokenizer import Tokenizer
+
+            features = fe(samples)
+            nb_max = int(getattr(fe, "nb_max_frames", 3000) or 3000)
+            if features.shape[-1] < nb_max:
+                features = self._np.pad(features, ((0, 0), (0, nb_max - features.shape[-1])))
+            else:
+                features = features[:, :nb_max]
+            encoder_output = encode_fn(features)
+            tok = Tokenizer(
+                self._model.hf_tokenizer,
+                bool(getattr(inner_model, "is_multilingual", True)),
+                task="transcribe",
+                language=language or "en",
+            )
+            prompt = get_prompt(
+                tok,
+                [],
+                without_timestamps=True,
+                prefix=None,
+                hotwords=hotwords,
+            )
+            beam = max(2, min(9, count + 1))
+            max_len = min(int(getattr(self._model, "max_length", 448) or 448), len(prompt) + max_tokens)
+            gen_results = inner_model.generate(
+                encoder_output,
+                [prompt],
+                beam_size=beam,
+                num_hypotheses=beam,
+                max_length=max_len,
+                return_scores=False,
+            )
+            if not gen_results:
+                return ()
+            ts_begin = int(tok.timestamp_begin)
+            seen = {primary_text}
+            out: list[str] = []
+            for seq in gen_results[0].sequences_ids:
+                cand = tok.decode([t for t in seq if t < ts_begin]).strip()
+                if not cand or cand in seen:
+                    continue
+                if len(cand.encode("utf-8")) > 65536:
+                    continue
+                seen.add(cand)
+                out.append(cand)
+                if len(out) >= count:
+                    break
+            return tuple(out)
+        except Exception:
+            return ()
 
     def close(self) -> None:
         self._model = None
@@ -902,6 +985,7 @@ def _probe_whisper(
                 phrases=True,
                 languages=("en",) if en_only else WHISPER_LANGUAGES,
                 max_seconds=MAX_UTTERANCE_SECONDS,
+                alternatives=True,
             )
             return EngineStatus(
                 name="faster-whisper",
