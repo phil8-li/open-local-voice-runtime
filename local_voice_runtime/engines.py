@@ -16,7 +16,7 @@ import platform
 import sys
 from typing import Any
 
-from local_voice import SegmentRecognizer, TimedWord
+from local_voice import SegmentRecognizer, TimedWord, VOICE_STREAM_MAX_TEXT_BYTES
 
 from .contracts import (
     Engine,
@@ -525,6 +525,7 @@ class _FasterWhisperEngine:
                 primary_text=text,
                 count=min(8, want_alts),
                 max_tokens=max_tokens,
+                cancelled=request.cancelled,
             )
         return Recognition(
             text=text, words=tuple(words), language=detected, alternatives=alts
@@ -539,6 +540,7 @@ class _FasterWhisperEngine:
         primary_text: str,
         count: int,
         max_tokens: int,
+        cancelled: Any = None,
     ) -> tuple[str, ...]:
         """Decode N-best alternative readings via CTranslate2 beam search when opted in."""
         fe = getattr(self._model, "feature_extractor", None)
@@ -547,7 +549,10 @@ class _FasterWhisperEngine:
         inner_model = getattr(self._model, "model", None)
         if fe is None or not callable(encode_fn) or not callable(get_prompt) or inner_model is None:
             return ()
+        is_cancelled = cancelled if callable(cancelled) else (lambda: False)
         try:
+            if is_cancelled():
+                return ()
             from faster_whisper.tokenizer import Tokenizer
 
             features = fe(samples)
@@ -556,7 +561,11 @@ class _FasterWhisperEngine:
                 features = self._np.pad(features, ((0, 0), (0, nb_max - features.shape[-1])))
             else:
                 features = features[:, :nb_max]
+            if is_cancelled():
+                return ()
             encoder_output = encode_fn(features)
+            if is_cancelled():
+                return ()
             tok = Tokenizer(
                 self._model.hf_tokenizer,
                 bool(getattr(inner_model, "is_multilingual", True)),
@@ -572,6 +581,8 @@ class _FasterWhisperEngine:
             )
             beam = max(2, min(9, count + 1))
             max_len = min(int(getattr(self._model, "max_length", 448) or 448), len(prompt) + max_tokens)
+            if is_cancelled():
+                return ()
             gen_results = inner_model.generate(
                 encoder_output,
                 [prompt],
@@ -580,16 +591,22 @@ class _FasterWhisperEngine:
                 max_length=max_len,
                 return_scores=False,
             )
-            if not gen_results:
+            if is_cancelled() or not gen_results:
                 return ()
             ts_begin = int(tok.timestamp_begin)
             seen = {primary_text}
             out: list[str] = []
             for seq in gen_results[0].sequences_ids:
+                if is_cancelled():
+                    return ()
                 cand = tok.decode([t for t in seq if t < ts_begin]).strip()
                 if not cand or cand in seen:
                     continue
-                if len(cand.encode("utf-8")) > 65536:
+                try:
+                    encoded = cand.encode("utf-8")
+                except UnicodeEncodeError:
+                    continue
+                if len(encoded) > VOICE_STREAM_MAX_TEXT_BYTES:
                     continue
                 seen.add(cand)
                 out.append(cand)

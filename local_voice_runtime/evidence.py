@@ -12,11 +12,11 @@ amounts, dates, identifiers, negations, and repetitions in code).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 import re
 from typing import Literal
 
-from .profile import ProfileTerm, are_similar_sounding, sound_key
+from .profile import ProfileTerm, _onsets_agree, are_similar_sounding, sound_key
 from .review import (
     ReviewEdit,
     ReviewKind,
@@ -125,14 +125,23 @@ def _build_context_index(parts: Iterable[str | None]) -> dict[tuple[str, ...], s
     return index
 
 
+def _onset_buckets(key: str) -> tuple[str, ...]:
+    """Return every onset bucket matching ``_onsets_agree`` (leading vowel 'a' matches 2nd char)."""
+    if not key:
+        return ()
+    if key[0] == "a" and len(key) > 1 and key[1] != "a":
+        return (key[0], key[1])
+    return (key[0],)
+
+
 def _maybe_similar(
     src: str,
     src_key: str,
     tgt: str,
     tgt_key: str,
 ) -> bool:
-    """Fast lossless pre-filter before calling ``are_similar_sounding``."""
-    if not src_key or not tgt_key or src_key[0] != tgt_key[0]:
+    """Fast lossless pre-filter matching ``profile._onsets_agree`` before ``are_similar_sounding``."""
+    if not _onsets_agree(src_key, tgt_key):
         return False
     kl = max(len(src_key), len(tgt_key))
     sl = max(len(src), len(tgt))
@@ -241,8 +250,7 @@ class _EvidenceReviewer:
                 existing[2].add(signal)  # type: ignore[attr-defined]
 
         # 1. Gather active personal terms (only when "terms" signal is enabled).
-        active_pair_terms: list[ReviewTerm] = []
-        # Bucket term targets by (onset_char, unit_len) -> [(target, target_low, target_key)]
+        # Bucket term targets by (onset_bucket, unit_len) -> [(target, target_low, target_key)]
         term_targets_by_bucket: dict[tuple[str, int], list[tuple[str, str, str]]] = {}
         explicit_sources: list[tuple[tuple[str, ...], str]] = []
         key_cache: dict[str, str] = {}
@@ -253,6 +261,19 @@ class _EvidenceReviewer:
                 k = sound_key(s)
                 key_cache[s] = k
             return k
+
+        def index_target(raw_target: str, seen_targets: set[str]) -> None:
+            t_low = raw_target.lower()
+            if t_low in seen_targets:
+                return
+            seen_targets.add(t_low)
+            t_len = len(_unit_matches(raw_target))
+            t_key = cached_key(raw_target)
+            if 1 <= t_len <= _MAX_SPAN_UNITS and t_key:
+                for b in _onset_buckets(t_key):
+                    term_targets_by_bucket.setdefault((b, t_len), []).append(
+                        (raw_target, t_low, t_key)
+                    )
 
         if "terms" in self._signals:
             seen_targets: set[str] = set()
@@ -268,39 +289,12 @@ class _EvidenceReviewer:
                         src_k = _unit_key(item.source)
                         if src_k:
                             explicit_sources.append((src_k, item.target))
-                            active_pair_terms.append(ReviewTerm(item.source, item.target, "homophone"))
-                    t_low = item.target.lower()
-                    if t_low not in seen_targets:
-                        seen_targets.add(t_low)
-                        t_len = len(_unit_matches(item.target))
-                        t_key = cached_key(item.target)
-                        if 1 <= t_len <= _MAX_SPAN_UNITS and t_key:
-                            term_targets_by_bucket.setdefault((t_key[0], t_len), []).append(
-                                (item.target, t_low, t_key)
-                            )
+                    index_target(item.target, seen_targets)
                 elif isinstance(item, str) and item.strip():
-                    cleaned = item.strip()
-                    t_low = cleaned.lower()
-                    if t_low not in seen_targets:
-                        seen_targets.add(t_low)
-                        t_len = len(_unit_matches(cleaned))
-                        t_key = cached_key(cleaned)
-                        if 1 <= t_len <= _MAX_SPAN_UNITS and t_key:
-                            term_targets_by_bucket.setdefault((t_key[0], t_len), []).append(
-                                (cleaned, t_low, t_key)
-                            )
+                    index_target(item.strip(), seen_targets)
             for req_term in request.terms:
                 if isinstance(req_term, str) and req_term.strip():
-                    cleaned = req_term.strip()
-                    t_low = cleaned.lower()
-                    if t_low not in seen_targets:
-                        seen_targets.add(t_low)
-                        t_len = len(_unit_matches(cleaned))
-                        t_key = cached_key(cleaned)
-                        if 1 <= t_len <= _MAX_SPAN_UNITS and t_key:
-                            term_targets_by_bucket.setdefault((t_key[0], t_len), []).append(
-                                (cleaned, t_low, t_key)
-                            )
+                    index_target(req_term.strip(), seen_targets)
 
         # 2. Signal A: alternatives (aligned via LCS diff against request.alternatives).
         if "alternatives" in self._signals:
@@ -343,14 +337,16 @@ class _EvidenceReviewer:
                         span_key = cached_key(span_txt)
                         if not span_key:
                             continue
-                        onset = span_key[0]
                         span_low = span_txt.lower()
-                        for target_len in range(max(1, w - 1), min(_MAX_SPAN_UNITS, w + 1) + 1):
-                            for target, t_low, t_key in term_targets_by_bucket.get((onset, target_len), ()):
-                                if t_low == span_low:
-                                    continue
-                                if _maybe_similar(span_txt, span_key, target, t_key):
-                                    add_candidate(c_start, c_end, target, "terms", 3)
+                        checked_targets: set[str] = set()
+                        for onset in _onset_buckets(span_key):
+                            for target_len in range(max(1, w - 1), min(_MAX_SPAN_UNITS, w + 1) + 1):
+                                for target, t_low, t_key in term_targets_by_bucket.get((onset, target_len), ()):
+                                    if t_low == span_low or t_low in checked_targets:
+                                        continue
+                                    checked_targets.add(t_low)
+                                    if _maybe_similar(span_txt, span_key, target, t_key):
+                                        add_candidate(c_start, c_end, target, "terms", 3)
 
         # 4. Signal C: host context (corroborates candidates where target is in context & source is NOT;
         #    also vetoes replacing a recognized span that is itself confirmed by host context!).
@@ -383,9 +379,10 @@ class _EvidenceReviewer:
                             break
                         tk = cached_key(tgt_surface)
                         if tk:
-                            ctx_buckets.setdefault((tk[0], len(tgt_key)), []).append(
-                                (tgt_key, tgt_surface, tk)
-                            )
+                            for b in _onset_buckets(tk):
+                                ctx_buckets.setdefault((b, len(tgt_key)), []).append(
+                                    (tgt_key, tgt_surface, tk)
+                                )
                     for i in range(n_units):
                         for w in range(1, min(_MAX_SPAN_UNITS, n_units - i) + 1):
                             src_key = tuple(lows[i : i + w])
@@ -397,13 +394,15 @@ class _EvidenceReviewer:
                             span_key = cached_key(span_txt)
                             if not span_key:
                                 continue
-                            onset = span_key[0]
-                            for tlen in range(max(1, w - 1), min(_MAX_SPAN_UNITS, w + 1) + 1):
-                                for tgt_key, tgt_surface, tk in ctx_buckets.get((onset, tlen), ()):
-                                    if tgt_key == src_key:
-                                        continue
-                                    if _maybe_similar(span_txt, span_key, tgt_surface, tk):
-                                        add_candidate(c_start, c_end, tgt_surface, "context", 1)
+                            checked_ctx: set[tuple[str, ...]] = set()
+                            for onset in _onset_buckets(span_key):
+                                for tlen in range(max(1, w - 1), min(_MAX_SPAN_UNITS, w + 1) + 1):
+                                    for tgt_key, tgt_surface, tk in ctx_buckets.get((onset, tlen), ()):
+                                        if tgt_key == src_key or tgt_key in checked_ctx:
+                                            continue
+                                        checked_ctx.add(tgt_key)
+                                        if _maybe_similar(span_txt, span_key, tgt_surface, tk):
+                                            add_candidate(c_start, c_end, tgt_surface, "context", 1)
 
         # 5. Select winners: require >= min_signals AND unique strict best target (ties propose nothing).
         ranked: list[tuple[int, int, int, ReviewEdit]] = []
@@ -442,14 +441,18 @@ class _EvidenceReviewer:
             chosen.append(edit)
         chosen.sort(key=lambda e: e.start)
 
-        # Validate through validate_review so numbers/dates/amounts/negations/repetitions
-        # are ALWAYS protected by code even when called directly outside ReviewController.
-        outcome = validate_review(text, chosen, terms=active_pair_terms)
+        # Validate strictly without any terms= bypass so every proposed edit agrees with
+        # ReviewController and preserves word-after-number and cross-script rules.
+        outcome = validate_review(text, chosen)
         return list(outcome.edits)
 
 
+def _overlaps_edit(a: ReviewEdit, b: ReviewEdit) -> bool:
+    return (a.start < b.end and b.start < a.end) or (a.start == a.end == b.start == b.end)
+
+
 class _ComposedReviewer:
-    """Run multiple reviewers in priority order, dropping later edits that overlap earlier ones."""
+    """Run multiple reviewers in priority order, validating each before reserving spans."""
 
     def __init__(self, reviewers: tuple[Reviewer, ...]) -> None:
         self._reviewers = reviewers
@@ -464,23 +467,43 @@ class _ComposedReviewer:
                 raw_edits = reviewer(request)
             except Exception:
                 continue
-            for raw in raw_edits:
+            parsed: list[ReviewEdit] = []
+            try:
+                items = list(raw_edits)
+            except Exception:
+                continue
+            for raw in items:
                 if isinstance(raw, ReviewEdit):
                     edit = raw
-                elif isinstance(raw, dict):
+                elif isinstance(raw, Mapping):
                     try:
-                        edit = ReviewEdit(
-                            int(raw["start"]),
-                            int(raw["end"]),
-                            str(raw["before"]),
-                            str(raw["after"]),
-                            raw["kind"],  # type: ignore[arg-type]
-                        )
+                        start = raw["start"]
+                        end = raw["end"]
+                        before = raw["before"]
+                        after = raw["after"]
+                        kind = raw["kind"]
                     except Exception:
                         continue
+                    if (
+                        type(start) is not int
+                        or type(end) is not int
+                        or not isinstance(before, str)
+                        or not isinstance(after, str)
+                        or not isinstance(kind, str)
+                    ):
+                        continue
+                    edit = ReviewEdit(start, end, before, after, kind)  # type: ignore[arg-type]
                 else:
                     continue
-                if any(edit.start < prev.end and prev.start < edit.end for prev in accepted):
+                parsed.append(edit)
+            if not parsed:
+                continue
+            # Validate this reviewer's own proposals before reserving spans so an invalid
+            # edit from an earlier reviewer can never shadow a valid edit from a later one.
+            rev_terms = getattr(reviewer, "terms", ())
+            valid_edits = validate_review(request.text, parsed, terms=rev_terms).edits
+            for edit in valid_edits:
+                if any(_overlaps_edit(edit, prev) for prev in accepted):
                     continue
                 accepted.append(edit)
         accepted.sort(key=lambda e: e.start)

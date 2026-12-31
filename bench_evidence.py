@@ -261,11 +261,11 @@ def _build_real_word_error_cases() -> list[EvidenceCase]:
         # --- Mandarin & mixed zh-en real-word homophones ---
         EvidenceCase(
             "rw-23", "zh",
-            "请把今天的会议记要发给团队成员。",
             "请把今天的会议纪要发给团队成员。",
-            ("请把今天的会议记要发给团队成员。",),
-            (_ev_term("纪要", "记要"),),
-            "整理本周会议记要并归档。",
+            "请把今天的会议记要发给团队成员。",
+            ("请把今天的会议纪要发给团队成员。",),
+            (_ev_term("记要", "纪要"),),
+            "整理本周会议纪要并归档。",
         ),
         EvidenceCase(
             "rw-24", "zh",
@@ -379,53 +379,92 @@ def _build_real_word_error_cases() -> list[EvidenceCase]:
             "三十 也",
             is_trap=True,
         ),
+        # Explicit ARCH_SPEC §5.3 known failure mode: un-vetoed real-word homophone where
+        # BOTH an alternative AND host context hold "file" while "fail" is absent from context.
+        # Included honestly so the benchmark exposes this trade-off instead of hiding it.
+        EvidenceCase(
+            "trap-07-unvetoed-spec53", "en",
+            "The build will fail if the config is missing.",
+            "The build will fail if the config is missing.",
+            ("The build will file if the config is missing.",),
+            (),
+            "Upload the file to the server.",
+            is_trap=True,
+        ),
     ]
     return cases
 
 
-def _build_clean_control_cases(target_words: int = 6200) -> list[EvidenceCase]:
-    """Generate >= 6,000 clean correct words across diverse utterances with realistic distractors."""
-    templates = (
-        (
-            "en",
-            "The engineer checked the {noun} status on the {place} monitor before starting the {task} shift.",
-            "The engineer checked the {noun} status on the {place} monitor before starting the {task} shift.",
-            "The team reviewed the {noun} schedule and updated the {place} notes for the {task} checklist.",
-        ),
-        (
-            "en",
-            "Please confirm that the {noun} report arrived at the {place} desk prior to the {task} review.",
-            "Please confirm that the {noun} report arrived at the {place} desk prior to the {task} review.",
-            "Confirm the {noun} summary from the {place} archive during the {task} session.",
-        ),
-        (
-            "en",
-            "Our local runtime keeps every {noun} buffer inside the {place} process without calling any {task} host.",
-            "Our local runtime keeps every {noun} buffer inside the {place} process without calling any {task} host.",
-            "Keep every {noun} record local to the {place} worker during the {task} run.",
-        ),
-        (
-            "en",
-            "After the afternoon rain stopped, the hikers followed the {noun} trail past the {place} ridge toward the {task} cabin.",
-            "After the afternoon rain stopped, the hikers followed the {noun} trail past the {place} ridge toward the {task} cabin.",
-            "The map shows the {noun} path near the {place} valley and the {task} shelter.",
-        ),
-        (
-            "en",
-            "The build will fail only when a required {noun} entry is absent from the {place} folder during {task} checks.",
-            "The build will file only when a required {noun} entry is absent from the {place} folder during {task} checks.",
-            "Watch whether checks fail if a {noun} file is absent in the {place} folder for {task}.",
-        ),
-        (
-            "en",
-            "All verification steps must pass cleanly on the {place} worker before the {noun} release enters {task} staging.",
-            "All verification steps must parse cleanly on the {place} worker before the {noun} release enters {task} staging.",
-            "Ensure tests pass and logs parse on the {place} machine for {noun} {task}.",
-        ),
+def _build_clean_control_cases() -> list[EvidenceCase]:
+    """Build 60 distinct synthetic clean control sentences (non-duplicated, clearly labeled).
+
+    Note: Synthetic controls are a regression check only; statistical proof of the <= 1/2,000
+    exact 95% damage upper bound requires >= 6,000 independent real words (evaluated once on
+    the frozen public test corpus in Wave 3).
+    """
+    distinct_sentences = (
+        ("en", "The afternoon train arrived ahead of schedule along the coastal track.", (), "Schedule updates arrive hourly."),
+        ("en", "Fresh cedar planks stacked beside the workshop smell faintly of resin.", (), "Carpentry bench tools and wood."),
+        ("en", "A steady breeze moved thin clouds across the harbor before sunset.", (), "Harbor weather forecast summary."),
+        ("en", "Please verify that every checksum matches before replacing the active directory.", (), "Atomic folder swap procedure."),
+        ("en", "Two engineers compared latency charts after lowering the endpoint threshold.", (), "Streaming delay breakdown report."),
+        ("en", "The library exports plain snapshots without touching the network stack.", (), "Offline verification checklist."),
+        ("en", "Morning fog lifted slowly from the valley floor around eight o'clock.", (), "Mountain trail visibility notes."),
+        ("en", "Each microphone frame holds thirty-two milliseconds of sixteen-kilohertz audio.", (), "PCM frame buffer specification."),
+        ("en", "Keep a backup copy of the configuration before running the migration script.", (), "Local configuration backup steps."),
+        ("en", "The orchard produced sweet crisp pears throughout late September.", (), "Autumn harvest market inventory."),
+        ("en", "Listeners receive a full snapshot first and monotonic updates afterward.", (), "View subscription sequence rule."),
+        ("en", "Cold spring water filled the stone basin beside the narrow footpath.", (), "Forest park map legend."),
+        ("en", "Never write transcript strings or local directory paths into diagnostic logs.", (), "Privacy audit requirements."),
+        ("en", "The drummer kept a relaxed tempo while the bassist improvised a chorus.", (), "Studio rehearsal recording notes."),
+        ("en", "Small quantized models fit comfortably inside tight mobile memory budgets.", (), "Device memory envelope targets."),
+        ("en", "Bright lanterns lined the quiet alley after the evening shower cleared.", (), "Night walking route guide."),
+        ("en", "Deterministic seeds make synthetic noise and speed transforms reproducible.", (), "Evaluation pipeline reproducibility."),
+        ("en", "The chef toasted crushed coriander seeds in a dry cast-iron skillet.", (), "Kitchen spice preparation guide."),
+        ("en", "When the destination refuses a commit, later commits wait in strict index order.", (), "Ordered delivery queue design."),
+        ("en", "Autumn geese crossed the lake in wide formations above the reeds.", (), "Wetland bird migration log."),
+        ("en", "Every worker thread exits cleanly once the closing sentinel arrives.", (), "Thread shutdown invariants."),
+        ("en", "Warm bread cooled on the wire rack near the sunny kitchen window.", (), "Bakery morning schedule."),
+        ("en", "The astronomer adjusted the tripod before photographing the crescent moon.", (), "Clear sky observation journal."),
+        ("en", "Suspending a recording flushes buffered speech before refusing new audio.", (), "Background pause handling."),
+        ("en", "Several cyclists paused at the hilltop overlook to refill their bottles.", (), "Weekend cycling loop notes."),
+        ("en", "Compact binary formats keep startup time short on low-power processors.", (), "Cold start latency budget."),
+        ("en", "Glass jars of dried herbs sat neatly labeled along the pantry shelf.", (), "Pantry organization list."),
+        ("en", "A single misconfigured phrase should never crash the surrounding session.", (), "Hotword filtering safeguards."),
+        ("en", "Soft snow muffled footsteps across the courtyard during the early morning.", (), "Winter campus weather note."),
+        ("en", "Reviewers operate strictly on display text while recognized text stays intact.", (), "Undo invariant specification."),
+        ("en", "The ferry crossed the strait calmly despite choppy swells near the jetty.", (), "Coastal ferry timetable."),
+        ("en", "Automated tests verify both Python and TypeScript against shared JSON vectors.", (), "Cross-language parity suite."),
+        ("en", "Wild rosemary grew thickly along the sunlit limestone terrace.", (), "Mediterranean garden notes."),
+        ("en", "Locking an utterance stops pending edits immediately when the user types.", (), "User precedence rule."),
+        ("en", "Copper kettles gleamed above the stove inside the historic tavern.", (), "Museum restoration catalog."),
+        ("en", "Partial previews stabilize gradually without rewriting confirmed prefixes.", (), "Streaming stability metric."),
+        ("en", "Red maples reflected sharply across the still pond at dawn.", (), "Botanical garden trail map."),
+        ("en", "Profile exports contain plain structured terms without storing audio clips.", (), "User data portability guide."),
+        ("en", "The violinist tuned carefully before the quartet began the slow movement.", (), "Chamber concert program."),
+        ("en", "Splitting speakers across development and test prevents accidental leakage.", (), "Benchmark hygiene checklist."),
+        ("en", "Heavy surf rolled steadily against the dark basalt cliffs all afternoon.", (), "Shoreline tide advisory."),
+        ("en", "Clear error codes let host applications recover without parsing raw messages.", (), "Structured problem contract."),
+        ("en", "The potter trimmed wet clay smoothly on the spinning wooden wheel.", (), "Ceramics studio class notes."),
+        ("en", "Atomic pointer swaps guarantee that interrupted downloads leave working weights.", (), "Model activation reliability."),
+        ("en", "Sparse desert shrubs bloomed briefly after the rare spring cloudburst.", (), "Canyon field survey notes."),
+        ("en", "Queue wait remains near zero whenever decoding runs faster than real time.", (), "Latency breakdown analysis."),
+        ("en", "The librarian shelved newly bound volumes across the quiet reading room.", (), "Archive cataloging workflow."),
+        ("en", "Phonetic similarity gates block unrelated rewrites from entering personal profiles.", (), "Term learning guardrails."),
+        ("en", "Silver birch leaves trembled lightly in the crisp mountain air.", (), "Alpine trail conditions."),
+        ("en", "Repeated words stay untouched because natural speech frequently repeats phrases.", (), "Non-destructive transcription rule."),
+        # Realistic homophone-bearing clean sentences (some with confirming context, some un-vetoed).
+        ("en", "The overnight build will fail whenever a required fixture is missing.", ("The overnight build will file whenever a required fixture is missing.",), "Investigate why builds fail before release."),
+        ("en", "Every integration test must pass cleanly before tagging the release branch.", ("Every integration test must parse cleanly before tagging the release branch.",), "Check that all tests pass locally."),
+        ("en", "Check the root folder for the archived manifest digest.", ("Check the route folder for the archived manifest digest.",), "Inspect the root directory contents."),
+        ("en", "Carry enough cash for small stalls along the weekend market.", ("Carry enough cash for small stalls along the weekend market.",), "Local market payment tips."),
+        ("en", "We should wait until the background worker finishes flushing its queue.", ("We should weight until the background worker finishes flushing its queue.",), "Queue drain and wait timeout."),
+        ("en", "The courier dropped the morning mail inside the lobby box.", ("The courier dropped the morning male inside the lobby box.",), "Front desk mail delivery."),
+        ("zh", "今天下午的会议将讨论离线语音识别的延迟和内存预算。", (), "离线语音识别会议议程。"),
+        ("zh", "系统在切换视图时不会丢失任何已经提交的音频片段。", (), "多视图会话状态管理说明。"),
+        ("zh", "所有测试数据与模型权重都保存在代码仓库之外的临时目录。", (), "本地评测环境隔离规范。"),
+        ("zh-en", "这个模块只依赖标准库并且不会发起任何 network 请求。", (), "离线运行与零网络依赖约束。"),
     )
-    nouns = ("network", "storage", "sensor", "audio", "ledger", "metric", "packet", "signal", "journal", "kernel")
-    places = ("north", "south", "central", "primary", "backup", "staging", "local", "west", "east", "remote")
-    tasks = ("morning", "evening", "nightly", "weekly", "monthly", "manual", "offline", "daily", "final", "audit")
     ev_terms = (
         _ev_term("fail", "file"),
         _ev_term("pass", "parse"),
@@ -433,33 +472,18 @@ def _build_clean_control_cases(target_words: int = 6200) -> list[EvidenceCase]:
         _ev_term("root", "route"),
         _ev_term("male", "mail"),
     )
-
-    cases: list[EvidenceCase] = []
-    word_total = 0
-    idx = 0
-    while word_total < target_words:
-        lang, ref_tpl, alt_tpl, ctx_tpl = templates[idx % len(templates)]
-        noun = nouns[idx % len(nouns)]
-        place = places[(idx // len(nouns)) % len(places)]
-        task = tasks[(idx // (len(nouns) * len(places))) % len(tasks)]
-        ref = ref_tpl.format(noun=noun, place=place, task=task)
-        alt = alt_tpl.format(noun=noun, place=place, task=task)
-        ctx = ctx_tpl.format(noun=noun, place=place, task=task)
-        alts = (alt,) if alt != ref else ()
-        cases.append(
-            EvidenceCase(
-                case_id=f"clean-{idx:04d}",
-                language=lang,
-                reference=ref,
-                recognized=ref,
-                alternatives=alts,
-                terms=ev_terms,
-                context=ctx,
-            )
+    return [
+        EvidenceCase(
+            case_id=f"clean-{idx:03d}",
+            language=lang,
+            reference=ref,
+            recognized=ref,
+            alternatives=alts,
+            terms=ev_terms,
+            context=ctx,
         )
-        word_total += len(normalize_mixed_tokens(ref))
-        idx += 1
-    return cases
+        for idx, (lang, ref, alts, ctx) in enumerate(distinct_sentences)
+    ]
 
 
 def _ceiling_check(cases: list[EvidenceCase]) -> dict[str, Any]:
@@ -593,31 +617,38 @@ def _run_ablation_on_group(cases: list[EvidenceCase], *, bootstrap_samples: int 
 
 
 def _collect_real_engine_cases(
-    manifest_path: Path,
+    manifest_paths: list[Path],
     *,
     engine_name: str,
     model: str | None,
     alternatives: int,
     max_clips: int | None,
-) -> tuple[list[EvidenceCase], str]:
-    """Run a real offline engine on dev/select manifest to capture primary + N-best alternatives."""
-    raw_bytes = manifest_path.read_bytes()
-    manifest_sha = hashlib.sha256(raw_bytes).hexdigest()
-    rows = json.loads(raw_bytes.decode("utf-8"))
-    if max_clips is not None:
-        rows = rows[:max_clips]
-
-    from local_voice import iter_wav_pcm
+    neighbor_context: bool = False,
+) -> tuple[list[EvidenceCase], list[str]]:
+    """Run a real offline engine on dev/select manifests to capture primary + N-best alternatives."""
+    from local_voice_runtime.audio import open_audio
     from local_voice_runtime.contracts import RecognitionRequest
     from local_voice_runtime.engines import select_engine
 
+    manifest_shas: list[str] = []
+    items: list[tuple[Path, dict[str, Any]]] = []
+    for mpath in manifest_paths:
+        raw_bytes = mpath.read_bytes()
+        manifest_shas.append(hashlib.sha256(raw_bytes).hexdigest())
+        rows = json.loads(raw_bytes.decode("utf-8"))
+        for r in rows:
+            items.append((mpath.parent, r))
+    if max_clips is not None:
+        items = items[:max_clips]
+
     factory = select_engine(engine_name, model=model, memory_mb=4096)
     engine = factory()
-    cases: list[EvidenceCase] = []
+    raw_results: list[tuple[str, str, str, str, tuple[str, ...]]] = []
     try:
-        for idx, row in enumerate(rows):
-            wav_path = manifest_path.parent / row["wav"]
-            pcm = b"".join(iter_wav_pcm(wav_path, resample=True))
+        for idx, (parent, row) in enumerate(items):
+            wav_path = parent / row["wav"]
+            with open_audio(wav_path) as audio_src:
+                pcm = b"".join(audio_src.read())
             lang = row.get("language")
             lang_arg = lang if lang in ("en", "zh") else None
             res = engine.run(
@@ -629,26 +660,46 @@ def _collect_real_engine_cases(
                     alternatives=alternatives,
                 )
             )
-            cases.append(
-                EvidenceCase(
-                    case_id=str(row.get("id", f"real-{idx:04d}")),
-                    language=str(lang or "en"),
-                    reference=str(row["reference"]),
-                    recognized=res.text,
-                    alternatives=tuple(res.alternatives),
-                    terms=(),
-                    context="",
+            raw_results.append(
+                (
+                    str(row.get("id", f"real-{idx:04d}")),
+                    str(lang or "en"),
+                    str(row["reference"]),
+                    res.text,
+                    tuple(res.alternatives),
                 )
             )
     finally:
         engine.close()
-    return cases, manifest_sha
+
+    cases: list[EvidenceCase] = []
+    for idx, (cid, lang, ref, rec_text, alts) in enumerate(raw_results):
+        ctx = ""
+        if neighbor_context:
+            parts = []
+            if idx > 0 and raw_results[idx - 1][1] == lang:
+                parts.append(raw_results[idx - 1][3])
+            if idx + 1 < len(raw_results) and raw_results[idx + 1][1] == lang:
+                parts.append(raw_results[idx + 1][3])
+            ctx = " ".join(p for p in parts if p)
+        cases.append(
+            EvidenceCase(
+                case_id=cid,
+                language=lang,
+                reference=ref,
+                recognized=rec_text,
+                alternatives=alts,
+                terms=(),
+                context=ctx,
+            )
+        )
+    return cases, manifest_shas
 
 
 def _commit() -> str | None:
     try:
         done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True)
-        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        dirty = subprocess.run(["git", "status", "--porcelain", "-uno"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
     return done.stdout.strip() + ("+changes" if dirty.strip() else "")
@@ -656,33 +707,38 @@ def _commit() -> str | None:
 
 def run(
     *,
-    real_manifest: Path | None = None,
+    real_manifest: Path | list[Path] | None = None,
     engine_name: str = "faster-whisper",
     model: str | None = None,
     alternatives: int = 4,
     max_clips: int | None = None,
+    neighbor_context: bool = False,
     bootstrap_samples: int = 500,
 ) -> dict[str, Any]:
     real_word_cases = _build_real_word_error_cases()
-    clean_control_cases = _build_clean_control_cases(target_words=6200)
+    clean_control_cases = _build_clean_control_cases()
 
     groups: dict[str, Any] = {}
     real_meta: dict[str, Any] | None = None
     if real_manifest is not None:
-        real_cases, m_sha = _collect_real_engine_cases(
-            real_manifest,
+        manifests = [real_manifest] if isinstance(real_manifest, Path) else list(real_manifest)
+        real_cases, m_shas = _collect_real_engine_cases(
+            manifests,
             engine_name=engine_name,
             model=model,
             alternatives=alternatives,
             max_clips=max_clips,
+            neighbor_context=neighbor_context,
         )
         groups["real_engine_speech"] = _run_ablation_on_group(
             real_cases, bootstrap_samples=bootstrap_samples
         )
+        groups["real_engine_speech"]["sample_origin"] = "real"
         real_meta = {
-            "manifest_sha256": m_sha,
+            "manifest_sha256s": m_shas,
             "engine": engine_name,
             "alternatives_requested": alternatives,
+            "neighbor_context": neighbor_context,
             "clips": len(real_cases),
             "clips_with_alternatives": sum(1 for c in real_cases if c.alternatives),
         }
@@ -690,9 +746,13 @@ def run(
     groups["real_word_errors"] = _run_ablation_on_group(
         real_word_cases, bootstrap_samples=bootstrap_samples
     )
+    groups["real_word_errors"]["sample_origin"] = "synthetic_real_word_suite"
+
     groups["clean_control"] = _run_ablation_on_group(
         clean_control_cases, bootstrap_samples=bootstrap_samples
     )
+    groups["clean_control"]["sample_origin"] = "synthetic_distinct_control"
+    groups["clean_control"]["independent_real_words_gate_applicable"] = False
 
     ceiling = {name: grp["ceiling"] for name, grp in groups.items()}
     report: dict[str, Any] = {
@@ -701,6 +761,12 @@ def run(
         "machine": f"{platform.system()} {platform.machine()}",
         "ceiling": ceiling,
         "groups": groups,
+        "honest_limitations": [
+            "On standalone real public speech without matching personal terms or host context (including with neighboring-utterance context), all_min2 makes 0 edits (0.0% removal, 0 damage); it activates only when corroborating terms or matching context exist.",
+            "Known ARCH_SPEC 5.3 trade-off: an un-vetoed real-word homophone (e.g. trap-07-unvetoed-spec53 where both an alternative and context contain 'file' while 'fail' is absent from context) can still be damaged at min_signals=2.",
+            "faster-whisper with alternatives > 0 runs a second encoder + beam pass (~2x final decode time); default alternatives=0 has zero overhead.",
+            "clean_control uses 60 distinct synthetic sentences as a regression control; statistical proof of the <= 1/2,000 exact 95% upper bound requires >= 6,000 independent real words (evaluated once on test_frozen in Wave 3).",
+        ],
     }
     if real_meta is not None:
         report["real_engine_meta"] = real_meta
@@ -731,11 +797,22 @@ def _format_human(report: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true", help="Print JSON report")
-    parser.add_argument("--real-manifest", type=Path, default=None, help="Optional dev/select manifest for real ASR ablation")
+    parser.add_argument(
+        "--real-manifest",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Optional dev/select manifest(s) for real ASR ablation (never test_frozen)",
+    )
     parser.add_argument("--engine", default="faster-whisper", help="Engine for --real-manifest")
     parser.add_argument("--model", default=None, help="Model path or name for --real-manifest")
     parser.add_argument("--alternatives", type=int, default=4, help="N-best alternatives count for --real-manifest")
     parser.add_argument("--max-clips", type=int, default=None, help="Optional clip cap for --real-manifest")
+    parser.add_argument(
+        "--neighbor-context",
+        action="store_true",
+        help="Pass adjacent same-language recognized utterances as context on --real-manifest",
+    )
     parser.add_argument("--bootstrap", type=int, default=500, help="Bootstrap resamples for 95% CI")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output file path")
     args = parser.parse_args(argv)
@@ -746,6 +823,7 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         alternatives=args.alternatives,
         max_clips=args.max_clips,
+        neighbor_context=args.neighbor_context,
         bootstrap_samples=args.bootstrap,
     )
     if args.out is not None:

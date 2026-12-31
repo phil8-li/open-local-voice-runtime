@@ -181,18 +181,18 @@ class EvidenceReviewerTests(unittest.TestCase):
 
     def test_chinese_and_mixed_evidence_fix_and_sentence_start_casing(self) -> None:
         terms = (
-            _active_term("纪要", "记要", mode="evidence"),
+            _active_term("记要", "纪要", mode="evidence"),
             _active_term("fail", "file", mode="evidence"),
         )
         reviewer = evidence_reviewer(terms=lambda: terms, min_signals=2)
 
         req_zh = ReviewRequest(
-            text="请发送会议纪要给大家。",
-            alternatives=("请发送会议记要给大家。",),
-            context="今天整理会议记要",
+            text="请发送会议记要给大家。",
+            alternatives=("请发送会议纪要给大家。",),
+            context="今天整理会议纪要",
         )
         out_zh = validate_review(req_zh.text, reviewer(req_zh))
-        self.assertEqual(out_zh.text, "请发送会议记要给大家。")
+        self.assertEqual(out_zh.text, "请发送会议纪要给大家。")
 
         # Sentence-start capital preserved when target is lowercase.
         req_cap = ReviewRequest(
@@ -202,6 +202,68 @@ class EvidenceReviewerTests(unittest.TestCase):
         )
         out_cap = validate_review(req_cap.text, reviewer(req_cap))
         self.assertEqual(out_cap.text, "File is ready to download.")
+
+    def test_leading_vowel_onset_matches_profile_sound_gate(self) -> None:
+        """Onset pre-filter must match profile._onsets_agree (e.g. 'engine x' -> 'nginx')."""
+        terms = (_active_term(None, "nginx", mode="evidence"),)
+        reviewer = evidence_reviewer(terms=lambda: terms, min_signals=2)
+        req = ReviewRequest(
+            text="Check engine x now.",
+            context="Deploy nginx now.",
+        )
+        outcome = validate_review(req.text, reviewer(req))
+        self.assertEqual(outcome.text, "Check nginx now.")
+
+    def test_evidence_reviewer_agrees_with_review_controller_on_word_after_number(self) -> None:
+        """No terms= bypass: word after a number must not trigger review-rejected in ReviewController."""
+        terms = (_active_term("fail", "file", mode="evidence"),)
+        reviewer = evidence_reviewer(terms=lambda: terms, min_signals=2)
+        req = ReviewRequest(
+            text="Check 3 fail today.",
+            alternatives=("Check 3 file today.",),
+            context="Open the file today.",
+        )
+        self.assertEqual(list(reviewer(req)), [])
+        with ReviewController(reviewer, timeout_ms=1500) as ctrl:
+            ctrl.commit(
+                "u-num",
+                req.text,
+                alternatives=req.alternatives,
+                context=req.context,
+            )
+            self.assertTrue(ctrl.wait(2.0))
+            snap = ctrl.snapshot("u-num")
+            self.assertEqual(snap.state, "unchanged")
+            self.assertIsNone(snap.error)
+            self.assertEqual(snap.display_text, req.text)
+
+    def test_compose_reviewers_validates_before_reserving_and_handles_zero_width_and_mappings(self) -> None:
+        from types import MappingProxyType
+
+        # (a) Invalid edit from reviewer 1 must NOT shadow valid edit from reviewer 2.
+        def bad_rev1(_req: ReviewRequest):
+            return [MappingProxyType({"start": 0, "end": 18, "before": "Open the fail now.", "after": "999", "kind": "term"})]
+
+        def good_rev2(_req: ReviewRequest):
+            return [MappingProxyType({"start": 9, "end": 13, "before": "fail", "after": "file", "kind": "homophone"})]
+
+        composed = compose_reviewers(bad_rev1, good_rev2)
+        out = validate_review("Open the fail now.", composed(ReviewRequest("Open the fail now.")))
+        self.assertEqual(out.text, "Open the file now.")
+
+        # (b) Duplicate zero-width insertions must deduplicate cleanly (not cause overlap rejection).
+        def comma_rev(_req: ReviewRequest):
+            return [{"start": 5, "end": 5, "before": "", "after": ",", "kind": "punctuation"}]
+
+        composed_zw = compose_reviewers(comma_rev, comma_rev)
+        out_zw = validate_review("Hello world today.", composed_zw(ReviewRequest("Hello world today.")))
+        self.assertEqual(out_zw.text, "Hello, world today.")
+
+        # (c) Bool start/end must be rejected, not coerced via int().
+        def bool_rev(_req: ReviewRequest):
+            return [{"start": False, "end": True, "before": "H", "after": "h", "kind": "casing"}]
+
+        self.assertEqual(compose_reviewers(bool_rev)(ReviewRequest("Hello")), [])
 
     def test_controller_integration_with_alternatives_and_context(self) -> None:
         reviewer = evidence_reviewer(min_signals=2)
@@ -263,7 +325,9 @@ class BenchEvidenceSmokeTests(unittest.TestCase):
         self.assertIn("groups", report)
         self.assertIn("real_word_errors", report["groups"])
         self.assertIn("clean_control", report["groups"])
-        self.assertGreaterEqual(report["groups"]["clean_control"]["correct_words"], 6000)
+        self.assertIn("honest_limitations", report)
+        self.assertEqual(report["groups"]["clean_control"]["cases"], 60)
+        self.assertFalse(report["groups"]["clean_control"]["independent_real_words_gate_applicable"])
 
         ablation = report["groups"]["real_word_errors"]["ablation"]
         for cfg in (
@@ -281,10 +345,9 @@ class BenchEvidenceSmokeTests(unittest.TestCase):
             self.assertIn("damage_rate_per_2000_upper_95", ablation[cfg])
             self.assertIn("errors_removed_rate", ablation[cfg])
 
-        # Clean control at min_signals=2 must meet the <= 1/2000 damage gate!
+        # Clean control at min_signals=2 has 0 damaged words on all 60 distinct sentences.
         clean_min2 = report["groups"]["clean_control"]["ablation"]["all_min2"]
         self.assertEqual(clean_min2["damaged_words"], 0)
-        self.assertTrue(clean_min2["meets_damage_gate_95"])
 
         # Zero transcript sentences in JSON output.
         dumped = json.dumps(report, ensure_ascii=False)
@@ -336,7 +399,7 @@ class FasterWhisperAlternativesUnitTests(unittest.TestCase):
             def generate(self, enc, prompts, **kwargs):
                 self.generate_calls += 1
                 self.last_kwargs = kwargs
-                res = type("_Gen", (), {"sequences_ids": [[10], [20], [30], [20]]})()
+                res = type("_Gen", (), {"sequences_ids": [[10], [40], [50], [20], [30], [20]]})()
                 return [res]
 
         class _FakeModel:
@@ -365,7 +428,13 @@ class FasterWhisperAlternativesUnitTests(unittest.TestCase):
                 pass
 
             def decode(self, ids):
-                mapping = {10: "open the fail", 20: "open the file", 30: "open the foil"}
+                mapping = {
+                    10: "open the fail",
+                    20: "open the file",
+                    30: "open the foil",
+                    40: "x" * 33_000,  # exceeds VOICE_STREAM_MAX_TEXT_BYTES (32768)
+                    50: "bad \ud800 surrogate",  # lone surrogate must be skipped per candidate
+                }
                 return mapping.get(ids[0], "") if ids else ""
 
         fake_tok_mod = ModuleType("faster_whisper.tokenizer")
@@ -397,6 +466,22 @@ class FasterWhisperAlternativesUnitTests(unittest.TestCase):
             # Non-final partial never invokes beam generate() even if alternatives > 0.
             rp = inst.run(RecognitionRequest(pcm=pcm, start_sample=0, final=False, alternatives=2))
             self.assertEqual(rp.alternatives, ())
+            self.assertEqual(inst._model.model.generate_calls, 1)
+
+            # Cancelled mid-alternatives stops before generate().
+            calls = 0
+
+            def cancel_before_gen() -> bool:
+                nonlocal calls
+                calls += 1
+                return calls >= 6  # allow transcribe() + feature_extractor + encode, cancel before generate
+
+            rc = inst.run(
+                RecognitionRequest(
+                    pcm=pcm, start_sample=0, final=True, alternatives=2, cancelled=cancel_before_gen
+                )
+            )
+            self.assertEqual(rc.alternatives, ())
             self.assertEqual(inst._model.model.generate_calls, 1)
 
 
