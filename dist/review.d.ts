@@ -23,6 +23,8 @@ export type ReviewRequest = {
     readonly before?: string | undefined;
     readonly after?: string | undefined;
     readonly terms?: readonly string[] | undefined;
+    readonly alternatives?: readonly string[] | undefined;
+    readonly context?: string | undefined;
 };
 /**
  * A wrong text and its right form. No match after a text of `notAfter` or before one of `notBefore`. For `validateReview`, a fix
@@ -67,14 +69,13 @@ export type ReviewStats = Record<"committed" | "reviewed" | "unchanged" | "skipp
 /** Keeps the last 4096 utterances for undo. A result for replaced text, or after the time limit, is dropped and counted. */
 export type ReviewController = {
     /** Start the review of one final text. The same text again changes nothing; another text throws. */
-    commit(utteranceId: string, text: string, context?: {
-        before?: string | undefined;
-        after?: string | undefined;
-    }): ReviewSnapshot;
-    /** Replace the recognized text of one utterance and review it from the start. */
+    commit(utteranceId: string, text: string, context?: Omit<ReviewRequest, "text" | "terms">): ReviewSnapshot;
+    /** Replace unlocked text and discard the prior alternatives. A locked display stays unchanged. */
     supersede(utteranceId: string, text: string): ReviewSnapshot;
     /** Stop all reviews that still run, or one of them. An edit that is already shown stays: undo() removes it. */
     cancel(utteranceId?: string): void;
+    /** Keep the displayed text and prevent further review or undo, also before commit. */
+    lock(utteranceId: string): ReviewSnapshot;
     undo(utteranceId: string): ReviewSnapshot;
     redo(utteranceId: string): ReviewSnapshot;
     snapshot(utteranceId: string): ReviewSnapshot;

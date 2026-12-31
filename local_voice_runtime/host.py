@@ -7,7 +7,7 @@ thread, because GPU streams and some decoders are bound to the thread that made 
 
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import replace
 import multiprocessing
@@ -25,8 +25,12 @@ from .contracts import (
     EngineInfo,
     Recognition,
     RecognitionRequest,
+    StreamingDecoder,
 )
 
+MAX_DECODERS = 4
+_StreamKey = tuple[int, int]  # Owner serial and absolute start sample. The owner itself never crosses a pipe.
+_Timing = Callable[[float, float], None]
 RESTART_WINDOW_S = 600
 QUEUE_FULL = "queue-full"
 
@@ -57,18 +61,80 @@ def _load(factory: EngineFactory, warmup: bool) -> tuple[Any, Loaded]:
         return None, EngineError("engine-unavailable", type(error).__name__)
 
 
-def _run(engine: Any, request: RecognitionRequest) -> Result:
-    try:
-        return engine.run(request)
-    except BaseException as error:
-        return _failure(error)
+class _Poll:
+    """A decoder can keep its opening request. Make its poll follow the current job, not the first one."""
+
+    def __init__(self, request: RecognitionRequest) -> None:
+        self.stop = request.cancelled
+
+    def __call__(self) -> bool:
+        return self.stop()
+
+
+class _Decoders:
+    """Worker-only state. The dispatcher bounds the live keys and sends evictions in order."""
+
+    def __init__(self, engine: Any) -> None:
+        self.engine = engine
+        self.open: dict[_StreamKey, tuple[StreamingDecoder, _Poll, bytes]] = {}
+
+    def discard(self, key: _StreamKey) -> None:
+        entry = self.open.pop(key, None)
+        if entry is not None:
+            # An idle decoder closing after eviction must not poll the pipe for another job's messages.
+            decoder, poll, _ = entry
+            poll.stop = _never
+            _close_engine(decoder)
+
+    def close(self) -> None:
+        for key in list(self.open):
+            self.discard(key)
+        _close_engine(self.engine)
+
+    def run(self, key: _StreamKey | None, request: RecognitionRequest) -> Result:
+        try:
+            if key is None:
+                return self.engine.run(request)
+            entry = self.open.get(key)
+            # A forced cut can end before the last partial. Never finish a decoder past the requested end.
+            if entry is not None and not request.pcm.startswith(entry[2]):
+                self.discard(key)
+                entry = None
+            if request.final and (entry is None or not self.engine.info.streaming_final or request.alternatives):
+                # A decoder opened for partials has not been asked for alternative readings.
+                self.discard(key)
+                return self.engine.run(request)
+            if entry is None:
+                poll = _Poll(request)
+                decoder = self.engine.open(replace(request, pcm=b"", cancelled=poll))
+                previous = b""
+            else:
+                decoder, poll, previous = entry
+                poll.stop = request.cancelled
+            self.open[key] = decoder, poll, request.pcm
+            delta = request.pcm[len(previous):]
+            if not request.final:
+                return decoder.push(delta)
+            if delta:
+                decoder.push(delta)
+            return decoder.finish() if not poll() else EngineError("engine-failed", "preempted")
+        except BaseException as error:
+            if key is not None:
+                self.discard(key)
+            return _failure(error)
+        finally:
+            if key is not None:
+                if request.final or request.cancelled():
+                    self.discard(key)
+                elif key in self.open:
+                    self.open[key][1].stop = _never
 
 
 def _close_engine(engine: Any) -> None:
     try:
         engine.close()
     except BaseException:
-        pass  # The worker ends either way, and nobody waits for a result.
+        pass  # A failing close must not block cleanup of other decoders.
 
 
 class _Stop:
@@ -85,9 +151,14 @@ class _Stop:
 
 
 class _Job:
-    __slots__ = ("id", "request", "owner", "done", "stop")
+    __slots__ = ("id", "request", "owner", "done", "stop", "key", "queued", "on_timing")
 
-    def __init__(self, id: int, request: RecognitionRequest, owner: object, done: Callable[[Result], None]):
+    def __init__(
+        self, id: int, request: RecognitionRequest, owner: object, done: Callable[[Result], None],
+        on_timing: _Timing | None,
+    ) -> None:
+        self.key: _StreamKey | None = None
+        self.queued, self.on_timing = monotonic(), on_timing
         self.id, self.owner, self.done = id, owner, done
         self.stop = _Stop()
         self.request = replace(request, cancelled=self.stop)
@@ -103,7 +174,7 @@ class _Died(Exception):
 
 class _ThreadWorker:
     def __init__(self, factory: EngineFactory, warmup: bool) -> None:
-        self._inbox: SimpleQueue[RecognitionRequest | None] = SimpleQueue()
+        self._inbox: SimpleQueue[tuple[_StreamKey | None, RecognitionRequest | None] | None] = SimpleQueue()
         self._results: SimpleQueue[Any] = SimpleQueue()
         self._thread = threading.Thread(
             target=self._main, args=(factory, warmup), name="local-voice-engine", daemon=True
@@ -115,20 +186,28 @@ class _ThreadWorker:
         self._results.put(loaded)
         if engine is None:
             return
-        while (request := self._inbox.get()) is not None:
-            self._results.put(_run(engine, request))
-            del request
-        _close_engine(engine)
+        streams = _Decoders(engine)
+        while (message := self._inbox.get()) is not None:
+            key, request = message
+            if request is None:
+                streams.discard(key)
+            else:
+                self._results.put(streams.run(key, request))
+            del message, request
+        streams.close()
 
     def load(self) -> Loaded:
         return self._results.get()
 
     def run(self, job: _Job, timeout: float) -> Result:
-        self._inbox.put(job.request)
+        self._inbox.put((job.key, job.request))
         try:
             return self._results.get(timeout=timeout)
         except Empty:
             raise _Timeout from None
+
+    def discard(self, key: _StreamKey) -> None:
+        self._inbox.put((key, None))
 
     def wait_stalled(self) -> None:
         """A Python thread cannot be killed. Its late value must not reach the next request."""
@@ -172,13 +251,16 @@ def _child(connection: Any, factory: EngineFactory, warmup: bool) -> None:
     connection.send(loaded)
     if engine is None:
         return
+    streams = _Decoders(engine)
     withdrawn = -1
 
     def cancelled(job: int) -> bool:
         nonlocal withdrawn
         try:
             while connection.poll():
-                withdrawn = max(withdrawn, connection.recv())  # A late one for an earlier job changes nothing.
+                # Finals can overtake older partials. Only cancellation of this exact job matters.
+                if connection.recv() == job:
+                    withdrawn = job
         except (EOFError, OSError):
             return True  # The parent is gone.
         return withdrawn == job
@@ -187,18 +269,22 @@ def _child(connection: Any, factory: EngineFactory, warmup: bool) -> None:
         while (message := connection.recv()) is not None:
             if isinstance(message, int):
                 continue  # Withdrawn after it finished.
-            job, request = message
+            job, request, *keys = message
+            if job is None:
+                streams.discard(request)
+                continue
             request = replace(request, cancelled=lambda job=job: cancelled(job))
-            result = _run(engine, request)
+            result = streams.run(keys[0] if keys else None, request)
             try:
                 connection.send(result)
             except (BrokenPipeError, EOFError):
                 break
             except Exception as error:  # A result that cannot be pickled.
                 connection.send(_failure(error))
+            del request, message, result
     except (EOFError, OSError):
         pass
-    _close_engine(engine)
+    streams.close()
 
 
 class _ProcessWorker:
@@ -246,7 +332,7 @@ class _ProcessWorker:
         timer.start()
         try:
             with self._sending:
-                self._connection.send((job.id, replace(job.request, cancelled=_never)))
+                self._connection.send((job.id, replace(job.request, cancelled=_never), job.key))
             if job.request.cancelled():
                 self.withdraw(job)
             return self._connection.recv()
@@ -254,6 +340,13 @@ class _ProcessWorker:
             raise (_Timeout if late.is_set() else _Died) from None
         finally:
             timer.cancel()
+
+    def discard(self, key: _StreamKey) -> None:
+        try:
+            with self._sending:
+                self._connection.send((None, key))
+        except OSError:
+            pass  # A dead child has no live decoders.
 
     def withdraw(self, job: _Job) -> None:
         # Never wait here. When the request itself is still on its way, run() repeats this after the send.
@@ -342,6 +435,8 @@ class EngineHost:
         self._finals: deque[_Job] = deque()
         self._partials: deque[_Job] = deque()
         self._running: _Job | None = None
+        self._active: OrderedDict[_StreamKey, object] = OrderedDict()
+        self._discard: set[_StreamKey] = set()
         self._last = 0
         self._exhausted = False
         self._worker: _ThreadWorker | _ProcessWorker | None = None
@@ -374,10 +469,12 @@ class EngineHost:
         done(answer)
 
     def submit(
-        self, request: RecognitionRequest, *, owner: object, done: Callable[[Result], None]
+        self, request: RecognitionRequest, *, owner: object, done: Callable[[Result], None],
+        on_timing: _Timing | None = None,
     ) -> int:
         """Queue one request. `done` runs once, on a thread of the host or of another caller, and never for a
-        job that was withdrawn or replaced.
+        job that was withdrawn or replaced. For jobs that run, on_timing receives the queue and worker
+        durations in seconds before done runs.
 
         Finals go first, then first come, first served. A new partial replaces the queued partial of the
         same owner, and never a final. The host sets request.cancelled itself. Raises EngineError when it
@@ -398,9 +495,10 @@ class EngineHost:
                 if not request.final or not self._partials:
                     raise EngineError("engine-stalled", QUEUE_FULL)
                 evicted = self._partials.pop()
+                self._forget(evicted.owner, evicted.request.start_sample)
                 self._counts["preempted"] += 1
             self._last += 1
-            job = _Job(self._last, request, owner, done)
+            job = _Job(self._last, request, owner, done, on_timing)
             (self._finals if request.final else self._partials).append(job)
             running, worker = self._running, self._worker
             preempt = request.final and running is not None and not running.request.final
@@ -430,6 +528,11 @@ class EngineHost:
                 self._drop((self._finals, self._partials), lambda queued: queued.id == job, "withdrawn")
         if worker is not None:
             worker.withdraw(running)
+
+    def _release_owner(self, owner: object) -> None:
+        """An ending session may have an idle partial, with no job left to withdraw."""
+        with self._lock:
+            self._forget(owner)
 
     def stats(self) -> dict[str, int | float | str]:
         with self._lock:
@@ -479,10 +582,37 @@ class EngineHost:
             self._thread.start()
         self._work.notify()
 
+    def _forget(self, owner: object, start: int | None = None) -> None:
+        for key, current in self._active.items():
+            if current is owner and (start is None or key[1] == start):
+                self._discard.add(key)
+                self._work.notify()
+
+    def _stream(self, job: _Job) -> None:
+        job.key = None  # A job requeued after worker death has no decoder in the replacement.
+        if not isinstance(self._loaded, EngineInfo) or not self._loaded.streaming:
+            return
+        # Use the first job's unique serial, never id(owner): Python can reuse an address.
+        serial = next((key[0] for key, owner in self._active.items() if owner is job.owner), job.id)
+        key = serial, job.request.start_sample
+        if job.request.final:
+            if key in self._active:
+                job.key = key
+                del self._active[key]
+            return
+        job.key = key
+        self._active[key] = job.owner
+        self._active.move_to_end(key)
+        if len(self._active) > MAX_DECODERS:
+            oldest, _ = self._active.popitem(last=False)
+            self._discard.add(oldest)
+
     def _drop(self, queues: tuple[deque[_Job], ...], match: Callable[[_Job], bool], count: str) -> None:
         for queue in queues:
             for job in [job for job in queue if match(job)]:
                 queue.remove(job)
+                if count == "withdrawn":
+                    self._forget(job.owner, job.request.start_sample)
                 self._counts[count] += 1
 
     def _drain(self) -> list[_Job]:
@@ -511,15 +641,24 @@ class EngineHost:
             job = None
             with self._lock:
                 while self._state not in ("loading", "closed"):
-                    if self._state == "ready" and (self._finals or self._partials):
-                        job = (self._finals or self._partials).popleft()
-                        self._running = job
+                    if self._state == "ready" and (self._discard or self._finals or self._partials):
+                        for key in self._discard:
+                            self._active.pop(key, None)
+                        if self._finals or self._partials:
+                            job = (self._finals or self._partials).popleft()
+                            self._running = job
+                            self._stream(job)
                         break
                     self._work.wait()
-                if self._state == "closed" and job is None:
+                if self._state == "closed":
+                    self._active.clear()
                     break
+                discard, self._discard = self._discard, set()
+            for key in discard:
+                self._worker.discard(key)
             if job is None:
-                self._load()
+                if not discard:
+                    self._load()
             elif self._worker.alive():
                 self._run_job(job)
             else:  # Killed between two requests, for example by the system.
@@ -585,7 +724,10 @@ class EngineHost:
         jobs: list[_Job] = []
         with self._lock:
             self._running = None
-            self._busy += monotonic() - begin
+            elapsed = monotonic() - begin
+            self._busy += elapsed
+            if job.key is not None and (job.stop() or isinstance(result, EngineError)):
+                self._discard.add(job.key)
             self._counts["finals" if job.request.final else "partials"] += 1
             self._counts["timeouts"] += stopped is _Timeout
             if job.stop.withdrawn:
@@ -600,6 +742,12 @@ class EngineHost:
                     self._state = "stalled"
                     jobs = self._drain()
         if not job.stop.withdrawn:
+            if job.on_timing is not None:
+                try:
+                    job.on_timing(begin - job.queued, elapsed)
+                except Exception:
+                    with self._lock:
+                        self._counts["callback_errors"] += 1
             self._answer(job.done, result)
         for waiting in jobs:
             self._answer(waiting.done, EngineError("engine-stalled", "The last call still runs"))
@@ -616,6 +764,8 @@ class EngineHost:
         worker, self._worker = self._worker, None
         worker.kill()
         with self._lock:
+            self._active.clear()
+            self._discard.clear()
             if self._state == "closed":
                 return
             if self._restarts_left():
