@@ -1,0 +1,363 @@
+{
+  "version": 1,
+  "similar": [
+    { "source": "alpha beta", "target": "AlphaBeta", "keys": ["alfpt", "alfpt"], "accepted": true },
+    { "source": "delta echo", "target": "DeltaEcho", "keys": ["tltk", "tltk"], "accepted": true },
+    { "source": "micro kernal", "target": "MicroKernel", "keys": ["mkrkrnl", "mkrkrnl"], "accepted": true },
+    { "source": "hyper graph", "target": "HyperGraph", "keys": ["hprkrf", "hprkrf"], "accepted": true },
+    { "source": "vector store", "target": "VectorStore", "keys": ["fktrstr", "fktrstr"], "accepted": true },
+    { "source": "meta data", "target": "MetaData", "keys": ["mttt", "mttt"], "accepted": true },
+    { "source": "auto scale", "target": "AutoScale", "keys": ["atskl", "atskl"], "accepted": true },
+    { "source": "packet flow", "target": "PacketFlow", "keys": ["pktfl", "pktfl"], "accepted": true },
+    { "source": "tensor grid", "target": "TensorGrid", "keys": ["tnsrkrt", "tnsrkrt"], "accepted": true },
+    { "source": "stream sync", "target": "StreamSync", "keys": ["strmsnk", "strmsnk"], "accepted": true },
+    { "source": "cash miss", "target": "cache miss", "keys": ["ksms", "ksms"], "accepted": true },
+    { "source": "reed me", "target": "README", "keys": ["rtm", "rtm"], "accepted": true },
+    { "source": "fail", "target": "file", "keys": ["fl", "fl"], "accepted": true },
+    { "source": "语音系同", "target": "语音系统", "keys": ["ankstn", "ankstn"], "accepted": true },
+    { "source": "数剧库", "target": "数据库", "keys": ["sjk", "sjk"], "accepted": true },
+    { "source": "服雾器", "target": "服务器", "keys": ["fk", "fk"], "accepted": true },
+    { "source": "编艺器", "target": "编译器", "keys": ["pnk", "pnk"], "accepted": true },
+    { "source": "项木", "target": "项目", "keys": ["ksnm", "ksnm"], "accepted": true },
+    { "source": "接扣", "target": "接口", "keys": ["jk", "jk"], "accepted": true },
+    { "source": "测式", "target": "测试", "keys": ["ss", "ss"], "accepted": true },
+    { "source": "算发", "target": "算法", "keys": ["snf", "snf"], "accepted": true },
+    { "source": "扑 request", "target": "pull request", "keys": ["prkst", "plrkst"], "accepted": true },
+    { "source": "开元项目", "target": "开源项目", "keys": ["knksnm", "knksnm"], "accepted": true },
+    { "source": "apple", "target": "banana", "keys": ["apl", "pnn"], "accepted": false },
+    { "source": "server", "target": "garden", "keys": ["srfr", "krtn"], "accepted": false },
+    { "source": "morning", "target": "evening", "keys": ["mrnn", "afnn"], "accepted": false },
+    { "source": "commit", "target": "weather", "keys": ["kmt", "wtr"], "accepted": false },
+    { "source": "alpha beta", "target": "gamma delta", "keys": ["alfpt", "kmtlt"], "accepted": false },
+    { "source": "语音", "target": "水果", "keys": ["an", "sk"], "accepted": false },
+    { "source": "测试", "target": "公园", "keys": ["ss", "knn"], "accepted": false },
+    { "source": "服务器", "target": "咖啡馆", "keys": ["fk", "kfkn"], "accepted": false },
+    { "source": "扑 request", "target": "写 report", "keys": ["prkst", "ksrprt"], "accepted": false },
+    { "source": "day", "target": "date", "keys": ["t", "tt"], "accepted": false },
+    { "source": "won", "target": "one", "keys": ["wn", "an"], "accepted": false },
+    { "source": "too", "target": "two", "keys": ["t", "t"], "accepted": false },
+    { "source": "may", "target": "my", "keys": ["m", "m"], "accepted": false },
+    { "source": "can", "target": "can't", "keys": ["kn", "knt"], "accepted": false },
+    { "source": "not", "target": "knot", "keys": ["nt", "nt"], "accepted": false },
+    { "source": "三", "target": "山", "keys": ["sn", "sn"], "accepted": false },
+    { "source": "四", "target": "是", "keys": ["s", "s"], "accepted": false },
+    { "source": "$5", "target": "$6", "keys": ["5", "6"], "accepted": false },
+    { "source": "no", "target": "know", "keys": ["n", "n"], "accepted": false }
+  ],
+  "cases": [
+    {
+      "id": "two-recordings-promotion-and-same-recording-no-promote",
+      "profileId": "prof-promo",
+      "steps": [
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "deploy alpha beta cluster today",
+          "edited": "deploy AlphaBeta cluster today",
+          "now": 1000,
+          "returns": ["learned"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "restart alpha beta service now",
+          "edited": "restart AlphaBeta service now",
+          "now": 1050,
+          "returns": ["known"]
+        },
+        {
+          "do": "phrases",
+          "context": "deploy cluster",
+          "now": 1100,
+          "returns": []
+        },
+        {
+          "do": "learn",
+          "recordingId": "r2",
+          "recognized": "check alpha beta logs carefully",
+          "edited": "check AlphaBeta logs carefully",
+          "now": 2000,
+          "returns": ["promoted"]
+        }
+      ],
+      "export": {
+        "formats": {
+          "numberStyle": null,
+          "pauseParagraphs": null,
+          "punctuationStyle": null
+        },
+        "profileId": "prof-promo",
+        "terms": [
+          {
+            "confirmations": 2,
+            "context": ["carefully", "check", "cluster", "deploy", "logs", "now", "restart", "service"],
+            "lastUsed": 2000,
+            "manual": false,
+            "mode": "always",
+            "source": "alpha beta",
+            "status": "active",
+            "target": "AlphaBeta",
+            "undone": 0
+          }
+        ],
+        "version": 1
+      },
+      "phrases": { "context": "deploy", "now": 3000, "returns": ["AlphaBeta"] },
+      "reviewTerms": [["alpha beta", "AlphaBeta"]],
+      "displayHints": { "numberStyle": null, "punctuationStyle": null, "pauseParagraphs": null }
+    },
+    {
+      "id": "single-word-evidence-only-and-seen-downgrade",
+      "profileId": "prof-evidence",
+      "steps": [
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "open the fail carefully now",
+          "edited": "open the file carefully now",
+          "now": 100,
+          "returns": ["learned"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r2",
+          "recognized": "save the fail carefully now",
+          "edited": "save the file carefully now",
+          "now": 200,
+          "returns": ["promoted"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "launch delta echo pipeline now",
+          "edited": "launch DeltaEcho pipeline now",
+          "now": 300,
+          "returns": ["learned"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r2",
+          "recognized": "build delta echo pipeline now",
+          "edited": "build DeltaEcho pipeline now",
+          "now": 400,
+          "returns": ["promoted"]
+        },
+        {
+          "do": "seen",
+          "text": "we saw delta echo in accepted prose"
+        }
+      ],
+      "phrases": { "context": "pipeline", "now": 500, "returns": ["DeltaEcho", "file"] },
+      "reviewTerms": [],
+      "evidenceTargets": ["DeltaEcho", "file"],
+      "displayHints": { "numberStyle": null, "punctuationStyle": null, "pauseParagraphs": null }
+    },
+    {
+      "id": "undo-weakens-suppresses-and-recovers-after-two-recordings",
+      "profileId": "prof-undo",
+      "steps": [
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "run hyper graph query now",
+          "edited": "run HyperGraph query now",
+          "now": 100,
+          "returns": ["learned"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r2",
+          "recognized": "run hyper graph index now",
+          "edited": "run HyperGraph index now",
+          "now": 200,
+          "returns": ["promoted"]
+        },
+        {
+          "do": "undo",
+          "source": "hyper graph",
+          "target": "HyperGraph",
+          "expectStatus": "active",
+          "expectConfirmations": 1,
+          "expectUndone": 1
+        },
+        {
+          "do": "undo",
+          "source": "hyper graph",
+          "target": "HyperGraph",
+          "expectStatus": "suppressed",
+          "expectConfirmations": 0,
+          "expectUndone": 2
+        },
+        {
+          "do": "phrases",
+          "context": "query",
+          "now": 300,
+          "returns": []
+        },
+        {
+          "do": "learn",
+          "recordingId": "r3",
+          "recognized": "build hyper graph storage now",
+          "edited": "build HyperGraph storage now",
+          "now": 400,
+          "returns": ["suppressed"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r3",
+          "recognized": "check hyper graph storage now",
+          "edited": "check HyperGraph storage now",
+          "now": 450,
+          "returns": ["suppressed"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r4",
+          "recognized": "deploy hyper graph node now",
+          "edited": "deploy HyperGraph node now",
+          "now": 500,
+          "returns": ["promoted"]
+        }
+      ],
+      "phrases": { "context": "query", "now": 600, "returns": ["HyperGraph"] },
+      "reviewTerms": [["hyper graph", "HyperGraph"]],
+      "displayHints": { "numberStyle": null, "punctuationStyle": null, "pauseParagraphs": null }
+    },
+    {
+      "id": "context-ranking-manual-priority-and-recency",
+      "profileId": "prof-rank",
+      "steps": [
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "deploy vector store shard now",
+          "edited": "deploy VectorStore shard now",
+          "now": 100,
+          "returns": ["learned"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r2",
+          "recognized": "query vector store shard now",
+          "edited": "query VectorStore shard now",
+          "now": 200,
+          "returns": ["promoted"]
+        },
+        {
+          "do": "add",
+          "target": "ManualTerm",
+          "source": null,
+          "now": 150
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "inspect meta data table now",
+          "edited": "inspect MetaData table now",
+          "now": 300,
+          "returns": ["learned"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r2",
+          "recognized": "update meta data table now",
+          "edited": "update MetaData table now",
+          "now": 400,
+          "returns": ["promoted"]
+        }
+      ],
+      "phrases": { "context": "shard query", "now": 500, "returns": ["VectorStore", "ManualTerm", "MetaData"] },
+      "reviewTerms": [["meta data", "MetaData"], ["vector store", "VectorStore"]],
+      "displayHints": { "numberStyle": null, "punctuationStyle": null, "pauseParagraphs": null }
+    },
+    {
+      "id": "rewrite-rejection-and-protected-rejection",
+      "profileId": "prof-guards",
+      "steps": [
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "one two three four five six",
+          "edited": "seven eight nine ten eleven twelve",
+          "now": 100,
+          "returns": ["rewrite"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "we can ship the release today",
+          "edited": "we cannot ship the release today",
+          "now": 150,
+          "returns": ["protected"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "we won the match today now",
+          "edited": "we one the match today now",
+          "now": 160,
+          "returns": ["protected"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "the meeting is on the same line",
+          "edited": "the meeting is on the same line",
+          "now": 200,
+          "returns": ["no-change"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "we saw an apple on the desk",
+          "edited": "we saw an banana on the desk",
+          "now": 250,
+          "returns": ["not-similar"]
+        }
+      ],
+      "phrases": { "context": "", "now": 300, "returns": [] },
+      "reviewTerms": [],
+      "displayHints": { "numberStyle": null, "punctuationStyle": null, "pauseParagraphs": null }
+    },
+    {
+      "id": "format-preferences-two-recordings-and-conflict-reset",
+      "profileId": "prof-formats",
+      "steps": [
+        { "do": "observeFormat", "recordingId": "r1", "key": "numberStyle", "value": "digits" },
+        { "do": "observeFormat", "recordingId": "r1", "key": "numberStyle", "value": "digits" },
+        { "do": "observeFormat", "recordingId": "r2", "key": "numberStyle", "value": "words" },
+        { "do": "observeFormat", "recordingId": "r3", "key": "numberStyle", "value": "words" },
+        { "do": "observeFormat", "recordingId": "r1", "key": "punctuationStyle", "value": "light" },
+        { "do": "observeFormat", "recordingId": "r2", "key": "punctuationStyle", "value": "light" },
+        { "do": "observeFormat", "recordingId": "r1", "key": "pauseParagraphs", "value": true },
+        { "do": "observeFormat", "recordingId": "r2", "key": "pauseParagraphs", "value": true }
+      ],
+      "phrases": { "context": "", "now": 100, "returns": [] },
+      "reviewTerms": [],
+      "displayHints": { "numberStyle": "words", "punctuationStyle": "light", "pauseParagraphs": true }
+    },
+    {
+      "id": "erase-all-leaves-nothing-behind",
+      "profileId": "prof-erase",
+      "steps": [
+        { "do": "add", "target": "AlphaBeta", "source": "alpha beta", "now": 100 },
+        { "do": "observeFormat", "recordingId": "r1", "key": "numberStyle", "value": "digits" },
+        { "do": "observeFormat", "recordingId": "r2", "key": "numberStyle", "value": "digits" },
+        { "do": "eraseAll" }
+      ],
+      "export": {
+        "formats": {
+          "numberStyle": null,
+          "pauseParagraphs": null,
+          "punctuationStyle": null
+        },
+        "profileId": "prof-erase",
+        "terms": [],
+        "version": 1
+      },
+      "phrases": { "context": "", "now": 200, "returns": [] },
+      "reviewTerms": [],
+      "displayHints": { "numberStyle": null, "punctuationStyle": null, "pauseParagraphs": null }
+    }
+  ]
+}
