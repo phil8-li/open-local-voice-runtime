@@ -6,8 +6,12 @@ On-disk layout under ``root``::
 
     root/store/<model_id>/<manifest_sha256>/   immutable verified model files + manifest.json
     root/active/<model_id>.json                atomic JSON pointer {"version": 1, "manifest": "<sha256>"}
-    root/staging/<model_id>.<random>/          temporary staging directory (deleted on failure)
+    root/staging/<model_id>+<random>/          temporary staging directory (deleted on failure)
     root/locks/<model_id>.lock                 per-model non-blocking exclusive lock
+
+Integrity scope: SHA-256 verification detects file damage, truncation, and partial writes assuming
+only the host writes to ``root`` (an attacker with write access to ``root`` can alter the manifest
+and active pointer as well).
 """
 
 from __future__ import annotations
@@ -64,10 +68,15 @@ _WIN_RESERVED_NAMES = frozenset(
         "prn",
         "aux",
         "nul",
+        "conin$",
+        "conout$",
         *(f"com{i}" for i in range(1, 10)),
         *(f"lpt{i}" for i in range(1, 10)),
+        *(f"com{s}" for s in ("\u00b9", "\u00b2", "\u00b3")),
+        *(f"lpt{s}" for s in ("\u00b9", "\u00b2", "\u00b3")),
     }
 )
+_WIN_UNSAFE_CHARS = frozenset('<>|?*"')
 _NO_SPACE_ERRNOS = frozenset(
     code
     for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None))
@@ -265,18 +274,18 @@ def _validate_rel_path(value: object) -> str:
         raise ModelError("manifest-invalid", "file path exceeds 512 UTF-8 bytes")
     if value.startswith("/") or value.endswith("/"):
         raise ModelError("manifest-invalid", "file path must be relative without leading or trailing slash")
-    if "\\" in value or ":" in value:
-        raise ModelError("manifest-invalid", "file path must use POSIX slashes without backslashes or colons")
+    if "\\" in value or ":" in value or any(ch in _WIN_UNSAFE_CHARS for ch in value):
+        raise ModelError("manifest-invalid", "file path contains forbidden path characters")
     segments = value.split("/")
     for seg in segments:
         if not seg or seg in (".", ".."):
             raise ModelError("manifest-invalid", "file path contains empty or traversal segment")
         if seg.endswith(".") or seg.endswith(" "):
             raise ModelError("manifest-invalid", "file path segment must not end with a dot or space")
-        stem = seg.split(".", 1)[0].lower()
+        stem = seg.split(".", 1)[0].rstrip(" .").lower()
         if stem in _WIN_RESERVED_NAMES:
             raise ModelError("manifest-invalid", "file path contains a reserved device name")
-    if unicodedata.normalize("NFC", value).casefold() == "manifest.json":
+    if unicodedata.normalize("NFC", segments[0]).casefold() == "manifest.json":
         raise ModelError("manifest-invalid", "manifest.json is reserved and cannot be listed in files")
     return value
 
@@ -762,7 +771,10 @@ def create_manifest(
                     raise ModelError("manifest-invalid", f"source exceeds maximum of {MAX_MANIFEST_FILES} files")
                 valid_rel = _validate_rel_path(rel_path)
                 try:
-                    fd = os.open(entry.path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+                    fd = os.open(
+                        entry.path,
+                        os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+                    )
                 except FileNotFoundError:
                     raise ModelError("source-incomplete", "source file disappeared while scanning") from None
                 except OSError as error:
@@ -1027,11 +1039,61 @@ def _read_active_pointer(root: Path, model_id: str) -> tuple[str | None, str | N
     return (None, manifest_sha, "ok")
 
 
+def _count_unlisted_store_entries(store_dir: Path, expected_paths: frozenset[str]) -> int:
+    """Count unlisted files, symlinks, or non-regular entries inside ``store_dir``.
+
+    Skips root ``manifest.json`` and dot-prefixed metadata names (such as ``.DS_Store``).
+    """
+    expected_dirs: set[str] = set()
+    for p in expected_paths:
+        parts = p.split("/")
+        for depth in range(1, len(parts)):
+            expected_dirs.add("/".join(parts[:depth]))
+    known_paths = expected_paths | expected_dirs
+    extra = 0
+
+    def _scan(current: Path, rel_prefix: str) -> None:
+        nonlocal extra
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            extra += 1
+            return
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            if not rel_prefix and name == "manifest.json":
+                continue
+            try:
+                st = os.lstat(entry.path)
+            except OSError:
+                extra += 1
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                # Symlinks on manifest files/parent dirs are already counted by _verify_store_files.
+                if rel not in known_paths:
+                    extra += 1
+            elif stat.S_ISDIR(st.st_mode):
+                _scan(Path(entry.path), rel)
+            elif stat.S_ISREG(st.st_mode):
+                if rel not in expected_paths:
+                    extra += 1
+            else:
+                if rel not in known_paths:
+                    extra += 1
+
+    _scan(store_dir, "")
+    return extra
+
+
 def _verify_store_files(
     store_dir: Path,
     manifest: ModelManifest,
     *,
     deep: bool,
+    raise_io_errors: bool = False,
 ) -> tuple[int, int, int, int, int]:
     """Return ``(missing, truncated, oversized, hash_mismatch, invalid_or_io)``."""
     missing = 0
@@ -1047,10 +1109,9 @@ def _verify_store_files(
             missing += 1
             continue
         except OSError as error:
-            if error.errno in (errno.ELOOP, errno.EISDIR, errno.EINVAL):
-                invalid += 1
-            else:
-                invalid += 1
+            if raise_io_errors and error.errno not in (errno.ELOOP, errno.EISDIR, errno.EINVAL):
+                raise _os_error_to_model_error(error, "store-verify") from None
+            invalid += 1
             continue
 
         try:
@@ -1072,26 +1133,47 @@ def _verify_store_files(
                     oversized += 1
                 elif digest != mf.sha256:
                     hash_mismatch += 1
-        except OSError:
+        except OSError as error:
+            if raise_io_errors:
+                raise _os_error_to_model_error(error, "store-verify") from None
             invalid += 1
         finally:
             os.close(fd)
+
+    if deep:
+        expected_paths = frozenset(mf.path for mf in manifest.files)
+        invalid += _count_unlisted_store_entries(store_dir, expected_paths)
 
     return missing, truncated, oversized, hash_mismatch, invalid
 
 
 def _verify_store_dir_exact(store_dir: Path, manifest: ModelManifest, expected_manifest_sha: str) -> bool:
-    """Return True iff ``store_dir`` holds the exact manifest hash and all verified files."""
+    """Return True iff ``store_dir`` holds the exact manifest hash and all verified files.
+
+    Raises ``ModelError('io-failed', ...)`` on transient OS read errors instead of treating a
+    readable store as corrupt.
+    """
     try:
         st_dir = os.lstat(store_dir)
-        if not stat.S_ISDIR(st_dir.st_mode) or stat.S_ISLNK(st_dir.st_mode):
-            return False
-        raw_manifest = _read_regular_file_nofollow(store_dir / "manifest.json", MAX_MANIFEST_BYTES)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return False
+    except OSError as error:
+        raise _os_error_to_model_error(error, "store-verify") from None
+    if not stat.S_ISDIR(st_dir.st_mode) or stat.S_ISLNK(st_dir.st_mode):
+        return False
+    try:
+        raw_manifest = _read_regular_file_nofollow(store_dir / "manifest.json", MAX_MANIFEST_BYTES)
+    except FileNotFoundError:
+        return False
+    except ValueError:
+        return False
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EINVAL, errno.EISDIR, errno.ENOTDIR):
+            return False
+        raise _os_error_to_model_error(error, "store-verify") from None
     if hashlib.sha256(raw_manifest).hexdigest() != expected_manifest_sha:
         return False
-    counts = _verify_store_files(store_dir, manifest, deep=True)
+    counts = _verify_store_files(store_dir, manifest, deep=True, raise_io_errors=True)
     return sum(counts) == 0
 
 
@@ -1459,7 +1541,10 @@ def _copy_and_verify_file(
 ) -> None:
     src_path = source_root.joinpath(*mf.path.split("/"))
     try:
-        src_fd = os.open(str(src_path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        src_fd = os.open(
+            str(src_path),
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+        )
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         raise ModelError(
             "source-incomplete",
@@ -1467,6 +1552,12 @@ def _copy_and_verify_file(
             hint="Re-download all files listed in the manifest and retry.",
         ) from None
     except OSError as error:
+        if error.errno == errno.ENXIO:
+            raise ModelError(
+                "source-corrupt",
+                f"source entry is not a regular file (index {index})",
+                hint="Provide regular files matching the manifest and retry.",
+            ) from None
         raise _os_error_to_model_error(error, "source-open") from None
 
     dst_path = staging_dir.joinpath(*mf.path.split("/"))

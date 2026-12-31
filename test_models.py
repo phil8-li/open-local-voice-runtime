@@ -320,9 +320,18 @@ class ManifestTests(unittest.TestCase):
             "LPT1",
             "LPT9",
             "con.txt",
+            "con .txt",
+            "CONIN$",
+            "CONOUT$",
+            "com\u00b9.bin",
+            "lpt\u00b2.bin",
+            "a?b",
+            "a*b",
+            "a<b",
             "sub/nul.bin",
             "sub/Com5.tar.gz",
             "manifest.json",
+            "manifest.json/x",
             "MANIFEST.JSON",
             "Manifest.Json",
             "a" * (MAX_FILE_PATH_BYTES + 1),
@@ -650,6 +659,81 @@ class ReadinessAndActivationTests(unittest.TestCase):
         self.assertEqual(repaired.state, "ready")
         self.assertTrue(repaired.hash_verified)
         self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).state, "ready")
+
+    def test_deep_readiness_detects_unlisted_extra_files_and_ignores_dotfiles(self) -> None:
+        src, manifest = self._build_source("extra-src", {"model.bin": b"weights-ok"}, revision="v1")
+        activate_model(self.root, src, manifest)
+        store_dir = model_path(self.root, "demo-asr", deep=True)
+
+        # Dot-prefixed OS metadata (e.g. .DS_Store) does not break verified readiness
+        (store_dir / ".DS_Store").write_bytes(b"meta")
+        ok_dot = model_readiness(self.root, "demo-asr", deep=True)
+        self.assertEqual(ok_dot.state, "ready")
+        self.assertTrue(ok_dot.hash_verified)
+
+        # An unlisted file (e.g. extra.safetensors) MUST fail deep readiness as corrupt!
+        extra_file = store_dir / "extra.safetensors"
+        extra_file.write_bytes(b"unverified-weights")
+        bad_extra = model_readiness(self.root, "demo-asr", deep=True)
+        self.assertEqual(bad_extra.state, "corrupt")
+        self.assertFalse(bad_extra.hash_verified)
+        self.assertEqual(bad_extra.mismatched_count, 1)
+
+        # Re-activating from clean source replaces the polluted store dir cleanly
+        repaired = activate_model(self.root, src, manifest)
+        self.assertEqual(repaired.state, "ready")
+        self.assertTrue(repaired.hash_verified)
+        self.assertFalse((model_path(self.root, "demo-asr", deep=True) / "extra.safetensors").exists())
+
+    def test_fifo_in_source_fails_fast_without_hanging(self) -> None:
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("mkfifo is unavailable on this platform")
+        src1, m1 = self._build_source("fifo-v1", {"model.bin": b"good-v1"}, revision="v1")
+        activate_model(self.root, src1, m1)
+
+        fifo_dir = self.tmp / "fifo-src"
+        fifo_dir.mkdir()
+        os.mkfifo(fifo_dir / "model.bin")
+
+        # create_manifest rejects FIFO immediately without hanging
+        with self.assertRaises(ModelError) as ctx:
+            create_manifest(fifo_dir, id="demo-asr", revision="v2", engine="demo-engine", format="onnx")
+        self.assertEqual(ctx.exception.code, "source-corrupt")
+
+        # activate_model rejects FIFO immediately without hanging and keeps v1 intact
+        m2 = ModelManifest(
+            version=1,
+            id="demo-asr",
+            revision="v2",
+            engine="demo-engine",
+            format="onnx",
+            files=(ModelFile("model.bin", 7, _sha256_bytes(b"good-v1")),),
+        )
+        with self.assertRaises(ModelError) as ctx2:
+            activate_model(self.root, fifo_dir, m2)
+        self.assertEqual(ctx2.exception.code, "source-corrupt")
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).revision, "v1")
+
+    def test_transient_read_error_in_existing_store_does_not_replace_healthy_active_dir(self) -> None:
+        src, manifest = self._build_source("transient-src", {"model.bin": b"healthy"}, revision="v1")
+        activate_model(self.root, src, manifest)
+        store_dir = model_path(self.root, "demo-asr", deep=True)
+
+        real_open = os.open
+
+        def transient_store_eio(path: str, flags: int, *args: object) -> int:
+            if str(store_dir) in str(path) and str(path).endswith("model.bin"):
+                raise OSError(errno.EIO, "transient disk error", str(path))
+            return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+        with patch("os.open", side_effect=transient_store_eio):
+            with self.assertRaises(ModelError) as ctx:
+                activate_model(self.root, src, manifest)
+            self.assertEqual(ctx.exception.code, "io-failed")
+
+        # Active store directory was NOT moved aside or deleted
+        self.assertEqual(model_readiness(self.root, "demo-asr", deep=True).state, "ready")
+        self.assertEqual(model_path(self.root, "demo-asr", deep=True), store_dir)
 
     def test_multi_file_mismatched_counts_and_to_dict(self) -> None:
         src, manifest = self._build_source(
