@@ -36,6 +36,18 @@ from .mlx_qwen import (
     _normalize_iso,
     validate_phrases,
 )
+from .sherpa_onnx import (
+    DOWNLOAD_SHERPA_DEFAULT,
+    INSTALL_SHERPA,
+    SHERPA_BILINGUAL_LANGUAGES,
+    SHERPA_MODELS,
+    SHERPA_REPOS,
+    SHERPA_SENSEVOICE_LANGUAGES,
+    SherpaOnnxEngine,
+    _make_engine_info,
+    inspect_sherpa_model_dir,
+    resolve_sherpa_snapshot as _resolve_sherpa_snapshot,
+)
 
 # All 99 ISO language codes accepted by faster-whisper / WhisperTokenizer.
 WHISPER_LANGUAGES: tuple[str, ...] = (
@@ -239,6 +251,14 @@ MODEL_MEMORY_MB: dict[str, int] = {
     "base.en": 460,
     "tiny": 280,
     "tiny.en": 280,
+    # Compact sherpa-onnx INT8 models (conservative upper bounds <= 800 MiB;
+    # updated with measured RSS from clean sequential benchmarks).
+    "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 450,
+    "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 450,
+    "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17": 600,
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17": 600,
+    "csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en": 550,
+    "sherpa-onnx-streaming-paraformer-bilingual-zh-en": 550,
     "pocketsphinx": 160,
 }
 
@@ -693,6 +713,13 @@ def _model_memory_mb(model: str, default: int) -> int:
     for size, repo in WHISPER_REPOS.items():
         if model == repo:
             return MODEL_MEMORY_MB.get(size, default)
+    for short, repo in SHERPA_REPOS.items():
+        if model == repo or model == short:
+            return MODEL_MEMORY_MB.get(repo, MODEL_MEMORY_MB.get(short, default))
+    # Also match a local directory whose basename matches a known sherpa model.
+    base_name = Path(model).name
+    if base_name in MODEL_MEMORY_MB:
+        return MODEL_MEMORY_MB[base_name]
     return default
 
 
@@ -935,6 +962,127 @@ def _probe_whisper(
     )
 
 
+def _probe_sherpa(
+    budget_mb: int,
+    *,
+    model: str | None = None,
+    language: str | None = None,
+    phrases: bool = False,
+) -> EngineStatus:
+    if not _has_module("sherpa_onnx"):
+        return EngineStatus(
+            name="sherpa-onnx",
+            available=False,
+            info=None,
+            model=None,
+            memory_mb=None,
+            reason="sherpa-onnx not installed",
+            install=INSTALL_SHERPA,
+        )
+
+    codes = language_codes(language)
+    candidates = (model,) if model is not None else SHERPA_MODELS
+    cached_too_large: tuple[str, int] | None = None
+    last_mismatch_reason: str | None = None
+    default_mem = 600
+
+    for candidate in candidates:
+        snap = _resolve_sherpa_snapshot(candidate)
+        if snap is None:
+            continue
+        meta = inspect_sherpa_model_dir(snap)
+        if meta is None:
+            continue
+        supported_langs: tuple[str, ...] = meta["languages"]
+        if codes and not (codes & set(supported_langs)):
+            last_mismatch_reason = f"language {_whisper_language_code(language)} not supported"
+            continue
+        if phrases and not meta["phrases"]:
+            last_mismatch_reason = "phrases not supported by cached sherpa-onnx model"
+            continue
+        mem = _model_memory_mb(candidate, default_mem)
+        if mem <= budget_mb:
+            label = Path(candidate).name if Path(candidate).is_dir() else candidate
+            info = _make_engine_info(
+                name=f"sherpa-onnx:{label}",
+                word_times=meta["kind"] in ("streaming-transducer", "sense-voice"),
+                phrases=bool(meta["phrases"]),
+                languages=supported_langs,
+                max_seconds=MAX_UTTERANCE_SECONDS,
+                streaming=bool(meta["streaming"]),
+                streaming_final=bool(meta["streaming_final"]),
+            )
+            return EngineStatus(
+                name="sherpa-onnx",
+                available=True,
+                info=info,
+                model=candidate,
+                memory_mb=mem,
+                reason="cached locally",
+                install="",
+            )
+        if cached_too_large is None or mem < cached_too_large[1]:
+            cached_too_large = (candidate, mem)
+
+    if cached_too_large is not None:
+        cand_name, cand_mem = cached_too_large
+        hint = _budget_download_hint(
+            candidates,
+            budget_mb,
+            is_cached=lambda c: _resolve_sherpa_snapshot(c) is not None,
+            repo_of=lambda c: SHERPA_REPOS.get(c, c),
+            default_mem=default_mem,
+            fallback=DOWNLOAD_SHERPA_DEFAULT,
+        )
+        return EngineStatus(
+            name="sherpa-onnx",
+            available=False,
+            info=None,
+            model=cand_name,
+            memory_mb=cand_mem,
+            reason=f"cached model needs {cand_mem} MB (budget {budget_mb} MB)",
+            install=hint,
+        )
+
+    if last_mismatch_reason is not None:
+        return EngineStatus(
+            name="sherpa-onnx",
+            available=False,
+            info=None,
+            model=None,
+            memory_mb=None,
+            reason=last_mismatch_reason,
+            install=DOWNLOAD_SHERPA_DEFAULT,
+        )
+
+    if model is not None:
+        mem_req = _model_memory_mb(model, default_mem)
+        target_repo = SHERPA_REPOS.get(model, model)
+        hint = (
+            _download_hint(target_repo, fallback=DOWNLOAD_SHERPA_DEFAULT)
+            if mem_req <= budget_mb
+            else f"increase memory_mb to at least {mem_req}"
+        )
+    else:
+        hint = _budget_download_hint(
+            candidates,
+            budget_mb,
+            is_cached=lambda c: _resolve_sherpa_snapshot(c) is not None,
+            repo_of=lambda c: SHERPA_REPOS.get(c, c),
+            default_mem=default_mem,
+            fallback=DOWNLOAD_SHERPA_DEFAULT,
+        )
+    return EngineStatus(
+        name="sherpa-onnx",
+        available=False,
+        info=None,
+        model=None,
+        memory_mb=None,
+        reason="no cached sherpa-onnx model",
+        install=hint,
+    )
+
+
 def _probe_pocketsphinx(
     budget_mb: int,
     *,
@@ -1008,6 +1156,10 @@ def _build_faster_whisper(model: str, language: str | None = None) -> Engine:
     return _FasterWhisperEngine(model, language=language)
 
 
+def _build_sherpa(model: str, language: str | None = None) -> Engine:
+    return SherpaOnnxEngine(model, language=language)
+
+
 def _build_pocketsphinx() -> Engine:
     from local_voice import PocketSphinxRecognizer
 
@@ -1021,9 +1173,20 @@ def _build_pocketsphinx() -> Engine:
     return SegmentEngine(PocketSphinxRecognizer(), info)
 
 
-def probe_engines() -> tuple[EngineStatus, ...]:
-    """Probe local engines without loading models or using the network."""
+def probe_engines(*, include_optional: bool = False) -> tuple[EngineStatus, ...]:
+    """Probe local engines without loading models or using the network.
+
+    Pass ``include_optional=True`` to also include optional backends such as
+    ``sherpa-onnx``.
+    """
     budget = _default_memory_budget_mb()
+    if include_optional:
+        return (
+            _probe_qwen(budget),
+            _probe_whisper(budget),
+            _probe_sherpa(budget),
+            _probe_pocketsphinx(budget),
+        )
     return (
         _probe_qwen(budget),
         _probe_whisper(budget),
@@ -1044,9 +1207,9 @@ def select_engine(
     Never downloads models. Raises EngineError('engine-unavailable', ..., hint=...)
     when no matching engine is installed and cached within the memory budget.
     """
-    if name not in ("auto", "qwen-mlx", "faster-whisper", "pocketsphinx"):
+    if name not in ("auto", "qwen-mlx", "faster-whisper", "sherpa-onnx", "pocketsphinx"):
         raise ValueError(
-            "Expected engine name to be auto, qwen-mlx, faster-whisper, or pocketsphinx"
+            "Expected engine name to be auto, qwen-mlx, faster-whisper, sherpa-onnx, or pocketsphinx"
         )
     if memory_mb is not None and (type(memory_mb) is not int or memory_mb <= 0):
         raise ValueError("Expected memory_mb to be a positive integer")
@@ -1071,13 +1234,19 @@ def select_engine(
             raise EngineError("engine-unavailable", status.reason, hint=status.install)
         return partial(_build_faster_whisper, status.model, language=language)
 
+    if name == "sherpa-onnx":
+        status = _probe_sherpa(budget, model=model, language=language, phrases=phrases)
+        if not status.available or status.model is None:
+            raise EngineError("engine-unavailable", status.reason, hint=status.install)
+        return partial(_build_sherpa, status.model, language=language)
+
     if name == "pocketsphinx":
         status = _probe_pocketsphinx(budget, language=language, phrases=phrases)
         if not status.available:
             raise EngineError("engine-unavailable", status.reason, hint=status.install)
         return partial(_build_pocketsphinx)
 
-    # name == "auto": qwen-mlx -> faster-whisper -> pocketsphinx
+    # name == "auto": qwen-mlx -> faster-whisper -> sherpa-onnx -> pocketsphinx
     qwen = _probe_qwen(budget, model=model, language=language)
     if qwen.available and qwen.model is not None:
         return partial(_build_qwen_mlx, qwen.model)
@@ -1085,6 +1254,10 @@ def select_engine(
     whisper = _probe_whisper(budget, model=model, language=language)
     if whisper.available and whisper.model is not None:
         return partial(_build_faster_whisper, whisper.model, language=language)
+
+    sherpa = _probe_sherpa(budget, model=model, language=language, phrases=phrases)
+    if sherpa.available and sherpa.model is not None:
+        return partial(_build_sherpa, sherpa.model, language=language)
 
     ps = _probe_pocketsphinx(budget, language=language, phrases=phrases)
     if ps.available and model is None:
@@ -1111,7 +1284,7 @@ def select_engine(
 
     raise EngineError(
         "engine-unavailable",
-        f"no local engine fits (qwen-mlx: {qwen.reason}; faster-whisper: {whisper.reason}; pocketsphinx: {ps.reason})",
+        f"no local engine fits (qwen-mlx: {qwen.reason}; faster-whisper: {whisper.reason}; sherpa-onnx: {sherpa.reason}; pocketsphinx: {ps.reason})",
         hint=hint,
     )
 
@@ -1119,6 +1292,7 @@ def select_engine(
 __all__ = [
     "EngineStatus",
     "MODEL_MEMORY_MB",
+    "SHERPA_MODELS",
     "SegmentEngine",
     "probe_engines",
     "select_engine",

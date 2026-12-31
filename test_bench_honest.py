@@ -1,0 +1,354 @@
+"""Tests for Goal 1 honest benchmark extensions in bench_live.py and bench_review.py.
+
+Verifies B1 (single vs mixed separation), B2 (embedded words error rate), B3/B4 (expanded
+entities and category slices), A5 (delay breakdown), optional post-utterance review scoring,
+manifest SHA-256 freezing, C8 word-level metrics + bootstrap 95% CIs, and zero privacy leaks.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import struct
+import tempfile
+import time
+import unittest
+from unittest import mock
+import wave
+
+import bench_live
+import bench_review
+from bench_live import (
+    ContinuousVad,
+    _format_human,
+    _score_embedded_words_clip,
+    run_live_manifest,
+)
+from bench_review import compute_word_level_metrics
+from local_voice import SAMPLE_RATE
+from local_voice_runtime.contracts import (
+    Commit,
+    End,
+    EngineInfo,
+    LiveOptions,
+    Partial,
+    Recognition,
+)
+
+
+def _write_tone_wav(path: Path, seconds: float = 1.0, amp: int = 8000) -> None:
+    count = int(seconds * SAMPLE_RATE)
+    samples = [
+        int(amp * math.sin(2.0 * math.pi * 300.0 * i / SAMPLE_RATE))
+        for i in range(count)
+    ]
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(SAMPLE_RATE)
+        wav_file.writeframes(struct.pack(f"<{count}h", *samples))
+
+
+class EmbeddedWordsAlignmentTests(unittest.TestCase):
+    def test_auto_extracts_latin_in_cjk_and_aligns_accurately(self) -> None:
+        # CJK-dominant with 2 embedded English words: "deploy" (matched) and "Kubernetes" (substituted).
+        ref = "我们今天要 deploy 一个 Kubernetes 集群"
+        hyp = "我们今天要 deploy 一个 cooper 集群"
+        correct, total = _score_embedded_words_clip(ref, hyp)
+        self.assertEqual((correct, total), (1, 2))
+
+        # Exact match gives 2/2.
+        self.assertEqual(
+            _score_embedded_words_clip(ref, "我们今天要 deploy 一个 Kubernetes 集群"),
+            (2, 2),
+        )
+
+    def test_auto_extracts_cjk_in_latin_dominant_sentence(self) -> None:
+        ref = "Please review the 人工智能 paper today"
+        hyp = "Please review the 人工只能 paper today"
+        # 4 CJK chars: 人, 工, 智(wrong), 能 -> 3/4 correct.
+        correct, total = _score_embedded_words_clip(ref, hyp)
+        self.assertEqual((correct, total), (3, 4))
+
+    def test_explicit_embedded_words_override_auto_detection(self) -> None:
+        ref = "请检查这个 pull request 和 API 文档"
+        hyp = "请检查这个 pull request 和 爱皮 文档"
+        correct, total = _score_embedded_words_clip(
+            ref, hyp, explicit_embedded=["pull request", "API"]
+        )
+        self.assertEqual((correct, total), (1, 2))
+
+
+class HonestBenchLiveTests(unittest.TestCase):
+    def test_b1_b2_b3_b4_manifest_sha256_review_and_privacy(self) -> None:
+        canary_file = "secretvoicefile"
+        canary_word = "zanzibarcanary"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx in range(3):
+                _write_tone_wav(root / f"{canary_file}_{idx}.wav", seconds=1.0)
+
+            rows = [
+                {
+                    "language": "en",
+                    "device": "cpu",
+                    "noise": "quiet",
+                    "model": "fake",
+                    "wav": f"{canary_file}_0.wav",
+                    "reference": f"{canary_word} not twenty dollars on 2026-05-01 for Postgres",
+                    "category": "clean",
+                    "tags": ["technical_terms"],
+                    "numbers": ["20"],
+                    "amounts": ["$20"],
+                    "currency": ["$20"],
+                    "dates": ["2026-05-01"],
+                    "negation": ["not"],
+                    "technical_terms": ["Postgres"],
+                },
+                {
+                    "language": "zh",
+                    "device": "cpu",
+                    "noise": "quiet",
+                    "model": "fake",
+                    "wav": f"{canary_file}_1.wav",
+                    "reference": "今天不要忘记五十元",
+                    "category": "fast",
+                    "tags": ["homophones"],
+                    "numbers": ["50"],
+                    "amounts": ["50元"],
+                    "negation": ["不"],
+                    "homophones": ["忘记"],
+                },
+                {
+                    "language": "zh-en",
+                    "device": "cpu",
+                    "noise": "noisy",
+                    "model": "fake",
+                    "wav": f"{canary_file}_2.wav",
+                    "reference": "我们合并了 pull request 并部署了 Kubernetes",
+                    "category": "noise",
+                    "tags": ["technical_terms"],
+                    "embedded_words": ["pull request", "Kubernetes"],
+                },
+            ]
+            manifest = root / "frozen_manifest.json"
+            manifest_bytes = json.dumps(rows, ensure_ascii=False).encode("utf-8")
+            manifest.write_bytes(manifest_bytes)
+            expected_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+            terms_path = root / "terms.json"
+            terms_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "pairs": [
+                            {"source": "post grass", "target": "Postgres", "kind": "homophone"},
+                            {"source": "cooper netties", "target": "Kubernetes", "kind": "homophone"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            hyps_by_rec = {
+                "bench-en": f"{canary_word} not $20 on 2026-05-01 for post grass",
+                "bench-zh": "今天不要忘记五十元",
+                "bench-zh-en": "我们合并了 pull request 并部署了 cooper netties",
+            }
+
+            class MultiLangFakeSession:
+                def __init__(self, _e, *, vad=None, options, recording_id, on_event):
+                    self._rec = recording_id
+                    self._on_event = on_event
+
+                def feed(self, pcm, *, timeout=0):
+                    return True
+
+                def finish(self):
+                    text = hyps_by_rec[self._rec]
+                    self._on_event(Commit(0, SAMPLE_RATE, 0, "speech", 1, text))
+                    self._on_event(End("completed", SAMPLE_RATE, 1, 0))
+
+            report = run_live_manifest(
+                manifest,
+                session_cls=MultiLangFakeSession,
+                review_terms=terms_path,
+            )
+
+            # Manifest checksum freezing.
+            self.assertEqual(report["manifest_sha256"], expected_sha)
+
+            # B1: single vs mixed separation.
+            blt = report["by_language_type"]
+            self.assertEqual(blt["single_language"]["groups"], 2)
+            self.assertEqual(blt["single_language"]["languages"], ["en", "zh"])
+            self.assertEqual(blt["mixed_language"]["groups"], 1)
+            self.assertEqual(blt["mixed_language"]["languages"], ["zh-en"])
+            self.assertGreater(blt["mixed_language"]["normalized"]["rate"], 0.0)
+
+            # B2: embedded words error rate alone (1 of 2 matched before review).
+            mixed_grp = next(g for g in report["groups"] if g["language"] == "zh-en")
+            self.assertEqual(mixed_grp["embedded_words"]["correct"], 1)
+            self.assertEqual(mixed_grp["embedded_words"]["total"], 2)
+            self.assertAlmostEqual(mixed_grp["embedded_words"]["accuracy"], 0.5)
+            self.assertAlmostEqual(mixed_grp["embedded_words"]["error_rate"], 0.5)
+            self.assertEqual(report["pooled"]["embedded_words"], mixed_grp["embedded_words"])
+
+            # B3: separate entity recall buckets.
+            en_grp = next(g for g in report["groups"] if g["language"] == "en")
+            recall = en_grp["entity_recall"]
+            for key in ("numbers", "amounts", "currency", "dates", "negation", "technical_terms"):
+                self.assertIn(key, recall)
+            self.assertEqual(recall["negation"]["recall"], 1.0)
+            self.assertEqual(recall["dates"]["recall"], 1.0)
+            self.assertEqual(recall["amounts"]["recall"], 1.0)
+            self.assertEqual(recall["technical_terms"]["recall"], 0.0)
+
+            # B4: category slices reported cleanly.
+            by_cat = report["by_category"]
+            for cat in ("clean", "fast", "noise", "technical_terms", "homophones"):
+                self.assertIn(cat, by_cat)
+            self.assertEqual(by_cat["fast"]["normalized"]["rate"], 0.0)
+            self.assertEqual(by_cat["technical_terms"]["clips"], 2)
+
+            # Post-utterance review scoring fixed both "post grass" and "cooper netties" with 0 damage!
+            self.assertEqual(report["pooled"]["review"]["applied_edits"], 2)
+            self.assertGreaterEqual(report["pooled"]["review"]["corrected_words"], 2)
+            self.assertEqual(report["pooled"]["review"]["damaged_words"], 0)
+            self.assertEqual(report["pooled"]["review"]["damage_rate_per_2000"], 0.0)
+            self.assertEqual(report["pooled"]["review"]["errors_removed_rate"], 1.0)
+
+            # Privacy: zero references, hypotheses, terms, or filenames in JSON or human output.
+            dumped = json.dumps(report, ensure_ascii=False)
+            human = _format_human(report)
+            for secret in (canary_file, canary_word, "Postgres", "Kubernetes", "cooper", "忘记"):
+                self.assertNotIn(secret, dumped)
+                self.assertNotIn(secret, human)
+
+    def test_a5_delay_breakdown_virtual_and_realtime(self) -> None:
+        class SlowStubEngine:
+            info = EngineInfo("slow-stub")
+
+            def run(self, request):
+                time.sleep(0.025)
+                return Recognition("hello world")
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_tone_wav(root / "clip.wav", seconds=1.2)
+            manifest = root / "m.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "language": "en",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "slow-stub",
+                            "wav": "clip.wav",
+                            "reference": "hello world",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            for pace in (0, 1):
+                with self.subTest(pace=pace):
+                    report = run_live_manifest(
+                        manifest,
+                        engine_factory=SlowStubEngine,
+                        vad=ContinuousVad(),
+                        pace=pace,
+                    )
+                    (grp,) = report["groups"]
+                    bd = grp["latency_ms"]["breakdown"]
+                    fp = bd["first_partial"]
+                    fin = bd["final"]
+
+                    # First partial breakdown populated with positive engine time (>= 20 ms).
+                    self.assertGreaterEqual(fp["detector_wait_ms"]["n"], 1)
+                    self.assertGreaterEqual(fp["queue_wait_ms"]["n"], 1)
+                    self.assertGreaterEqual(fp["engine_time_ms"]["median"], 20.0)
+
+                    # Final breakdown populated with all 4 components.
+                    for comp in ("detector_wait_ms", "queue_wait_ms", "engine_time_ms", "endpoint_wait_ms"):
+                        self.assertGreaterEqual(fin[comp]["n"], 1)
+                        self.assertIsNotNone(fin[comp]["median"])
+                        self.assertGreaterEqual(fin[comp]["median"], 0.0)
+                    self.assertGreaterEqual(fin["engine_time_ms"]["median"], 20.0)
+
+                    # Pooled breakdown matches single group.
+                    self.assertEqual(report["pooled"]["latency_ms"]["breakdown"], bd)
+
+    def test_cli_review_terms_option(self) -> None:
+        seen: dict[str, object] = {}
+
+        def fake_run(manifest, **kwargs):
+            seen.update(kwargs)
+            return {"groups": []}
+
+        class _Dummy:
+            info = EngineInfo("dummy")
+
+        with (
+            mock.patch.object(bench_live, "run_live_manifest", fake_run),
+            mock.patch("local_voice_runtime.engines.select_engine", lambda *a, **k: _Dummy),
+            mock.patch("builtins.print"),
+        ):
+            bench_live.main(["m.json", "--json", "--continuous", "--review-terms", "t.json"])
+        self.assertEqual(seen["review_terms"], Path("t.json"))
+
+
+class HonestBenchReviewC8Tests(unittest.TestCase):
+    def test_c8_word_level_metrics_and_bootstrap_ci(self) -> None:
+        triples = [
+            # 1 error fixed ("post grass" -> "Postgres"): 1 corrected, 0 damaged, 2 correct reviewed.
+            ("check Postgres today", "check post grass today", "check Postgres today"),
+            # 1 error missed: 0 corrected, 1 missed, 2 correct reviewed.
+            ("deploy Kubernetes now", "deploy cooper now", "deploy cooper now"),
+            # 1 correct word damaged ("fail" -> "file"): 0 corrected, 1 damaged, 4 correct reviewed.
+            ("the build will fail", "the build will fail", "the build will file"),
+            # 1 spurious insertion added by review: counts as 1 damaged word!
+            ("hello world", "hello world", "hello bogus world"),
+        ]
+        res = compute_word_level_metrics(triples, bootstrap_samples=400, seed=42)
+        self.assertEqual(res["cases"], 4)
+        self.assertEqual(res["corrected_words"], 1)
+        self.assertEqual(res["missed_words"], 1)
+        self.assertEqual(res["damaged_words"], 2)
+        self.assertEqual(res["correct_words_reviewed"], 10)
+        # errors_before = 2 (post grass) + 1 (cooper) = 3
+        # errors_after = 0 + 1 (cooper) + 1 (file) + 1 (bogus) = 3 -> net errors_removed_rate = 0.0!
+        self.assertEqual(res["errors_before"], 3)
+        self.assertEqual(res["errors_after"], 3)
+        self.assertEqual(res["errors_removed_rate"], 0.0)
+        self.assertAlmostEqual(res["damage_rate_per_2000"], 400.0, places=4)  # type: ignore[arg-type]
+
+        ci = res["ci95"]
+        assert isinstance(ci, dict)
+        self.assertEqual(ci["bootstrap_samples"], 400)
+        self.assertLessEqual(ci["errors_removed_rate"]["low"], ci["errors_removed_rate"]["high"])
+        self.assertLessEqual(ci["damage_rate_per_2000"]["low"], ci["damage_rate_per_2000"]["high"])
+
+    def test_bench_review_run_includes_word_level_and_passes(self) -> None:
+        report = bench_review.run()
+        self.assertTrue(report["passed"])
+        for section in ("glossary", "custom"):
+            wl = report[section]["word_level"]  # type: ignore[index]
+            self.assertGreater(wl["correct_words_reviewed"], 0)
+            self.assertEqual(wl["damaged_words"], 0)
+            self.assertEqual(wl["damage_rate_per_2000"], 0.0)
+            self.assertGreater(wl["errors_removed_rate"], 0.9)
+            self.assertIsNotNone(wl["ci95"]["errors_removed_rate"])
+            self.assertIsNotNone(wl["ci95"]["damage_rate_per_2000"])
+
+
+if __name__ == "__main__":
+    unittest.main()
