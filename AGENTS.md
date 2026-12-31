@@ -14,11 +14,12 @@ Read [architecture](docs/ARCHITECTURE.md) before you edit. The code is the truth
 | `local_voice_runtime/core.py` | State machine | Contracts only. No clock, thread, lock or I/O |
 | `local_voice_runtime/live.py`, `host.py` | Threads, buffer, engine worker | Standard library |
 | `local_voice_runtime/audio.py`, `journal.py`, `files.py`, `__main__.py` | Audio, storage, files, command | Standard library. numpy only as a faster path |
-| `local_voice_runtime/vad.py`, `engines.py`, `mlx_qwen.py` | Detectors and engines | Optional packages, inside functions |
+| `local_voice_runtime/vad.py`, `engines.py`, `mlx_qwen.py`, `sherpa_onnx.py` | Detectors and engines | Optional packages, inside functions |
 | `local_voice.py` | Clip tools and events of 0.1 | Standard library. Must work as one copied file |
 | `local_voice_runtime/display.py` | Optional display layer, span mapping, streaming projector | Standard library, `contracts` (`is_cjk`) |
-| `local_voice_runtime/review.py` | Optional review layer: rules for edits, glossary, controller | Standard library |
-| `src/index.ts`, `src/pcm.ts`, `src/display.ts`, `src/review.ts` | Event receiver, PCM converter, optional display and review layers | Nothing |
+| `local_voice_runtime/review.py`, `evidence.py` | Optional review layer: rules for edits, glossary, evidence reviewer, controller | Standard library (`evidence` imports `review` and `profile`) |
+| `local_voice_runtime/session.py`, `profile.py`, `models.py` | Uninterrupted sessions, personal terms profile, offline model manifests | Standard library (`session` imports `contracts`, `live`, `review`; `profile` imports `review`, `contracts`) |
+| `src/index.ts`, `src/pcm.ts`, `src/display.ts`, `src/review.ts`, `src/session.ts`, `src/profile.ts` | Event receiver, PCM converter, optional display, review, session and profile layers | Nothing external (`session.ts` and `profile.ts` may import sibling entry points) |
 | `dist/` | Built from `src/`, committed | |
 | `site/` | Landing page. `entity.json` is the source of its generated files | |
 | `examples/`, `bench_*`, `test*` | Examples, measurements, tests | |

@@ -1,6 +1,6 @@
 ---
 name: Open Local Voice Runtime Landing Page
-version: "0.3.0"
+version: "0.4.0"
 tokens:
   colors:
     light: "#f0f3f7"

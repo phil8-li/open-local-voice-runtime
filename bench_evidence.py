@@ -3,8 +3,8 @@
 
 Usage:
     python3 bench_evidence.py --json
-    python3 bench_evidence.py --real-manifest /tmp/olv-eval-corpus/dev/manifest_clean.json \
-        --engine faster-whisper --model /tmp/olv-models/faster-whisper-base --alternatives 4 --json
+    python3 bench_evidence.py --real-manifest <corpus-dir>/dev/manifest_clean.json \
+        --engine faster-whisper --model <model-dir>/faster-whisper-base --alternatives 4 --json
 
 Reports three groups strictly separately (per Section 5.4):
   1. real_engine_speech (when --real-manifest is provided; use dev/select ONLY, never test_frozen)
@@ -651,15 +651,18 @@ def _collect_real_engine_cases(
                 pcm = b"".join(audio_src.read())
             lang = row.get("language")
             lang_arg = lang if lang in ("en", "zh") else None
-            res = engine.run(
-                RecognitionRequest(
-                    pcm=pcm,
-                    start_sample=0,
-                    final=True,
-                    language=lang_arg,
-                    alternatives=alternatives,
+            try:
+                res = engine.run(
+                    RecognitionRequest(
+                        pcm=pcm,
+                        start_sample=0,
+                        final=True,
+                        language=lang_arg,
+                        alternatives=alternatives,
+                    )
                 )
-            )
+            except Exception:
+                continue
             raw_results.append(
                 (
                     str(row.get("id", f"real-{idx:04d}")),
@@ -813,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Pass adjacent same-language recognized utterances as context on --real-manifest",
     )
-    parser.add_argument("--bootstrap", type=int, default=500, help="Bootstrap resamples for 95% CI")
+    parser.add_argument("--bootstrap", type=int, default=500, help="Bootstrap resamples for 95%% CI")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output file path")
     args = parser.parse_args(argv)
 

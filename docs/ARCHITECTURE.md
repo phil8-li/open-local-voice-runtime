@@ -5,7 +5,8 @@ Three parts with one timeline. Each works without the others.
 | Part | Files | Depends on |
 | --- | --- | --- |
 | Live runtime | `local_voice_runtime/` | `local_voice.py` for shared types. Engines on demand |
-| Optional display & review | `local_voice_runtime/display.py`, `review.py`; `src/display.ts`, `src/review.ts` | Standard library / nothing |
+| Optional display, review & evidence | `local_voice_runtime/display.py`, `review.py`, `evidence.py`; `src/display.ts`, `src/review.ts` | Standard library / nothing external |
+| Uninterrupted sessions, profiles & offline models | `local_voice_runtime/session.py`, `profile.py`, `models.py`; `src/session.ts`, `src/profile.ts` | Standard library / sibling entry points only |
 | Clip and event tools | `local_voice.py` | Nothing. PocketSphinx on demand |
 | Event receiver, PCM converter | `src/index.ts`, `src/pcm.ts` | Nothing |
 

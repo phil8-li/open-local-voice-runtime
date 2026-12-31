@@ -195,6 +195,102 @@ On the corpus's mixed-speech cases, error rate moved from 7.10% to 0.00% (glossa
 - **10,000-replay disconnect fuzz (`test_hardening.mjs`):** 5,000 index-mode + 5,000 ID-mode seeded runs (5,050 without `recordingId`, 12,147 disconnects, 58,986 commits, 726 overflow runs) completed in ~0.3 s with **0 duplicate commits**, **0 silent drops**, and **0 partial leaks into `finalText`**. A second run of 10,000 index streams with wrong ranges ended 0 times as `completed` without a final. A third run of 10,000 streams without `input` events, with samples, with bare indexes and with IDs, sends segments also during a pause: 0 ended as `completed` without one of them. A fourth run of 10,000 streams, where the `end` can come during the pause, completed only when finals cover every sample that the receiver had heard of.
 - **Published gzip-9 bundle sizes (`test_package.mjs`):** `dist/index.js` **11,460 B** (budget 11,479 B), `dist/pcm.js` **2,104 B** (budget 2,105 B), `dist/display.js` **8,985 B** (budget 9,734 B), `dist/review.js` **8,131 B** on macOS / **8,267 B** on Linux CI (budget 8,516 B). Most of `review.js` is lists: numbers, dates, units, currencies and negations in two languages, and character ranges that must be the same in Python.
 
+## v0.4.0 measurements (compact engines, streaming, sessions, profiles, evidence review)
+
+**Machine:** Linux `x86_64` (`Linux-7.3.3-1rodete1-amd64-x86_64-with-glibc2.43`), 64 logical CPUs, 117 GiB RAM, Python `3.13.18` (system stdlib core; isolated benchmark venv with `sherpa-onnx 2.0.3`, `faster-whisper 1.2.1`, `onnxruntime 1.32.0`, `numpy 2.5.5`), Node `v24.23.0`. Baseline: `0c158bf` (v0.3.0). v0.4.0 benchmarks were run sequentially in isolated subprocesses at commit `7ec2369` (all v0.4 feature branches merged). **Not verified on physical microphones, real room acoustics, mobile hardware, or Intel Macs:** all speech runs replay public corpus WAV files on a virtual 1x clock (`pace=0`).
+
+### Evaluation corpus split and provenance
+
+Public corpora only: LibriSpeech `test-clean` (`en`, CC-BY-4.0), FLEURS `cmn_hans_cn` (`zh`, CC-BY-4.0), and ASCEND (`zh-en` conversational code-switching, CC-BY-SA-4.0), strictly disjoint by speaker/sentence across three splits:
+
+- `dev`: 87 clean + 45 augmented clips (`1,975` real clean tokens)
+- `select`: 88 clean + 45 augmented clips (`2,059` real clean tokens)
+- `test_frozen`: 616 clean + 90 augmented clips (`14,003` real clean tokens; `376 en`, `120 zh`, `120 zh-en`; bundle SHA-256 `78c1bfe3ab85...`). Frozen manifests used below: `manifest_live_60.json` (60 clips stratified 20/language: 11 clean + 3 noise + 3 fast + 3 hesitant, SHA-256 `011f09e284e3...`), `manifest_live_subset.json` (180 clips stratified 60/language: 30 clean + 10 noise + 10 fast + 10 hesitant, SHA-256 `eb538f553c23...`), and `manifest_clean.json` (616 clean clips, SHA-256 `bce77eecf0ab...`).
+
+### Compact model comparison (`<= 250 MiB` on disk)
+
+Five compact local models (`74.6–228.5 MiB` on disk) were evaluated head-to-head on the exact same 60-clip frozen manifest (`manifest_live_60.json`, 617.2 s of audio), and the two strongest `sherpa-onnx` candidates were then evaluated on the 180-clip frozen subset (`manifest_live_subset.json`, 1,753.2 s of audio).
+
+| Candidate (license) | Disk | Isolated VmHWM | Multi-session `bench_live` RSS | Clean `en` / `zh` / `zh-en` | Single / Mixed (`by_language_type`) | Embedded `en` in `zh` | First partial med / p95 (`first_any` p95) | End-to-final med / p95 | Stable revised | Wall / RTF |
+| --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `faster-whisper-tiny` (MIT, 60 clips) | 74.6 MiB | 228.5 MiB | 762.5 MiB | 7.99% / 37.75% / 69.92% | 27.77% / 66.15% | 15.19% (24/158) | 688.9 / 2,001.9 ms (1,307.0 ms) | 230.9 / 448.2 ms | 44.8% (30/67) | 491.2 s / 0.80 |
+| `faster-whisper-base` (MIT, 60 clips) | 141.0 MiB | 318.3 MiB | **1,117.5 MiB** | 4.86% / 30.26% / 55.86% | 21.82% / 56.03% | 38.61% (61/158) | 1,554.8 / 3,037.0 ms (2,757.7 ms) | 766.9 / 1,711.8 ms | 9.1% (3/33) | 523.2 s / 0.85 |
+| `sherpa-onnx` Zipformer INT8 (Apache-2.0, inc, 60 clips) | 189.3 MiB | 303.4 MiB | **1,632.8 MiB** | 9.03% / 53.89% / 56.64% | 35.35% / 66.34% | 54.43% (86/158) | 594.0 / 1,361.2 ms (1,361.2 ms) | **0.0 / 0.0 ms** | **0.0% (0/76)** | 69.7 s / 0.11 |
+| `sherpa-onnx` SenseVoice-Small INT8 (FunASR v1.1, clip, 60 clips) | 228.5 MiB | 402.0 MiB | **1,282.3 MiB** | **2.78% / 3.17%** / **23.83%** | **4.42%** / 23.35% | 72.78% (115/158) | 370.3 / 1,159.7 ms (373.8 ms) | **0.0 / 215.1 ms** | 31.0% (27/87) | 197.2 s / 0.32 |
+| `sherpa-onnx` Paraformer INT8 (FunASR v1.1, inc, 60 clips) | 226.2 MiB | 412.5 MiB | **1,987.3 MiB** | 23.96% / 7.20% / 37.89% | 17.49% / 44.16% | 54.43% (86/158) | 624.6 / 809.6 ms (681.9 ms) | **0.0 / 175.5 ms** | **0.0% (0/81)** | 87.0 s / 0.14 |
+| **SenseVoice-Small INT8 (180 clips)** | 228.5 MiB | 402.0 MiB | **1,288.9 MiB** | **3.88% / 3.85%** / **22.38%** | **4.13%** / **23.56%** | **71.36%** (294/412) | **368.5** / **905.9 ms** (371.4 ms) | **0.0 / 139.4 ms** | **23.5%** (60/255) | 532.3 s / 0.30 |
+| **Zipformer INT8 inc (180 clips)** | 189.3 MiB | 303.4 MiB | **1,542.2 MiB** | 9.64% / 47.76% / 66.51% | 32.01% / 65.41% | 48.30% (199/412) | 594.6 / 1,375.1 ms (1,363.6 ms) | **0.0 / 0.0 ms** | **0.0% (0/236)** | 170.8 s / 0.10 |
+
+- **Memory nuance (both numbers reported):** In an isolated single-process load + transcribe check (`VmHWM` via `/proc/self/status`), all 5 candidates stay well below `800 MiB` (`228.5–412.5 MiB`). Inside a single long-lived `bench_live.py` process running 9 sequential multi-clip sessions back-to-back, ONNX Runtime and CTranslate2 allocator arenas pushed peak process RSS to `1,117.5–1,987.3 MiB` for candidates 2–5 (only `faster-whisper-tiny` stayed under `800 MiB` at `762.5 MiB`). Process isolation (`EngineHost(..., isolation="process")`) bounds arena retention across long host lifetimes.
+- **Category breakdown on 180-clip SenseVoice-Small (micro-averaged normalized error rate):** `clean` `8.92%`, `fast` `10.02%`, `hesitant` `9.42%`, `noise` `11.47%`.
+- **Entity coverage caveat:** On the 180-clip frozen subset, SenseVoice-Small found `8/8` (`100%`) annotated spoken numbers and `46/47` (`97.9%`) negations (Zipformer: `0/8` numbers, `39/47` negations). Those public speech manifests only contain annotations for embedded words, numbers (`n=8`), and negations (`n=47`) — they contain `0` annotated amounts, dates, proper nouns, or homophones. Names/terms are measured separately in the D8 profile lift benchmark below, and homophones are measured in the C7/C8 evidence benchmark below.
+- **Targets met vs missed (180-clip compact winner, SenseVoice-Small INT8):**
+  - Clean `en` WER `<= 4%`: **3.88% (MET)**
+  - Clean `zh` CER `<= 4%`: **3.85% (MET)**
+  - Clean `zh-en` MER `<= 8%`: **22.38% (MISSED)** — no compact `<= 250 MiB` candidate tested here meets `<= 8%` on conversational ASCEND code-switching; Qwen3-ASR 1.7B (`10.0%`) / 0.6B (`10.8%`) on Apple silicon remain closer when larger RAM is available.
+  - Embedded English-in-Mandarin words `>= 90%`: **71.36% (MISSED)** (`294/412`).
+  - First partial `<= 400 ms` median, `<= 700 ms` p95: **368.5 ms median (MET)**, **905.9 ms p95 (MISSED)**. Delay split on 180 clips shows `first_any_partial` was `365.7 ms` median / `371.4 ms` p95 (`engine_time_ms` p95 `71.3 ms`, `queue_wait_ms` `0.0 ms`), while `detector_wait_ms` p95 reached `832.0 ms` because `first_partial` waits until the first word actually matches the final transcript.
+  - End-of-utterance to final `<= 300 ms` p95: **139.4 ms p95 (MET)** (`0.0 ms` median; `speech_end_to_final` `475.9 / 611.3 ms`).
+  - Stable words revised by final `<= 5%`: **23.5% (MISSED)** on SenseVoice clip decoding; **0.0% (MET)** on incremental Zipformer (`0/236`) and incremental Paraformer (`0/81`).
+
+### Streaming speed experiments (60-clip frozen manifest)
+
+Controlled experiments on `manifest_live_60.json` comparing incremental streaming, clip re-decode, and the opt-in `LOW_LATENCY` preset:
+
+| Variant | Wall time (RTF) | First partial med / p95 | End-to-final med / p95 | Speech-end-to-final med / p95 | Clean `en` / `zh` / `zh-en` | Stable revised |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Zipformer clip re-decode (`LiveOptions`) | 225.9 s (0.37) | 362.2 / 1,061.0 ms | 0.0 / 362.5 ms | 479.1 / 815.3 ms | 9.03% / 53.89% / 56.64% | 0.0% (0/78) |
+| Zipformer incremental partials + clip final | 108.8 s (0.18) | 594.5 / 1,363.1 ms | 0.0 / 300.5 ms | 476.0 / 826.3 ms | 9.03% / 53.89% / 56.64% | 0.0% (0/76) |
+| Zipformer incremental partials + streaming final | **69.7 s (0.11)** | 594.0 / 1,361.2 ms | **0.0 / 0.0 ms** | 466.4 / 527.9 ms | 9.03% / 53.89% / 56.64% | 0.0% (0/76) |
+| Zipformer incremental + `LOW_LATENCY` | **60.4 s (0.10)** | 562.7 / 1,202.6 ms | **0.0 / 0.0 ms** | **224.0 / 344.2 ms** | 8.68% / 50.14% / 62.50% | 0.0% (0/108) |
+| SenseVoice clip + `LiveOptions` (default) | 197.2 s (0.32) | 370.3 / 1,159.7 ms | 0.0 / 215.1 ms | 476.0 / 669.0 ms | 2.78% / 3.17% / 23.83% | 31.0% (27/87) |
+| SenseVoice clip + `LOW_LATENCY` (opt-in) | 262.1 s (0.42) | **269.0 / 936.0 ms** | **0.0 / 136.8 ms** | **224.0 / 451.5 ms** | 3.82% / 3.17% / 26.56% | 26.6% (33/124) |
+
+- **Incremental streaming vs clip re-decode:** Incremental Zipformer cut total compute **3.24x** (`69.7 s` vs `225.9 s`), reduced `endpoint_to_final` p95 from `362.5 ms` to `0.0 ms`, and preserved identical accuracy and `0.0%` stable revisions. However, `first_partial` median rose by `+232 ms` (`594.0 ms` vs `362.2 ms`) because chunked transducer lookahead waits for full streaming frames without tail padding.
+- **`LOW_LATENCY` kept opt-in:** Shortening `first_partial_ms` / `endpoint_ms` improved SenseVoice `first_partial` median (`370.3 -> 269.0 ms`) and `speech_end_to_final` p95 (`669.0 -> 451.5 ms`), but degraded clean `en` (`2.78% -> 3.82%`) and `zh-en` (`23.83% -> 26.56%`) and increased partial compute by 33%. It is therefore exposed as an explicit opt-in preset rather than changing `LiveOptions()` defaults.
+- **Skipping `word_timestamps` on `faster-whisper` partials (not shipped):** Measured on 15 `dev` clips; disabling word timestamps during partials saved only `3.4%–3.9%` because Whisper's fixed 30-second encoder accounts for ~96% of CPU decode time. Left unchanged.
+
+### Personal terms profile lift (D8)
+
+- **Real ASR hotword test (`sherpa-onnx` Zipformer, `phrases=True`):** Evaluated on 80 frozen LibriSpeech English clips (`15` target clips containing `25` distinct `>= 6`-letter words missed by baseline Zipformer + `65` control clips). Passing those 25 active `TermProfile` phrases via `modified_beam_search` hotwords recovered **5 of 25 missed words (`20.0%`, MISSED the 95% target by hotwords alone)**, reduced target-clip WER from `13.53%` to `10.61%`, and caused **0 control regression** (control WER moved from `7.44%` to `7.18%`).
+- **Synthetic oracle coverage (`python3 bench_profile.py --json`, not real ASR accuracy):** Across 48 utterances (`40` personal term occurrences + `8` control utterances), baseline hit `0/40` (`0.0%`, error rate `14.69%`), profile review-only hit `29/40` (`72.5%`, error rate `2.81%`), and combined profile phrases + review hit `38/40` (`95.0%`, error rate `0.43%`) with **0 damaged controls** and `0.32 ms` p95 overhead.
+
+### Evidence-based post-utterance review (C7/C8)
+
+Evaluated with `bench_evidence.py` across three strictly separated groups on commit `7ec2369`:
+1. **`real_engine_speech` (frozen):** `615` of `616` clean clips from `test_frozen/manifest_clean.json` (SHA-256 `bce77eecf0ab...`; 1 clip hit `faster-whisper` `output-limit` loop protection and was skipped cleanly), decoded with `faster-whisper-base` (`alternatives=4`, neighboring-utterance `--neighbor-context`, no personal terms): `13,990` reference tokens (`11,383` correct words reviewed, `2,607` error tokens). Empirical signal ceiling: **32.91%** (`alternatives` `28.54%`, `context` `7.17%`, `terms` `0.0%`; **MET** `>= 25%` ceiling).
+2. **`real_word_errors` (synthetic targeted suite):** `37` handwritten English/Mandarin/mixed homophone, term, and trap cases (`331` tokens, `301` correct words reviewed, `30` error tokens). Empirical ceiling: `100.0%` (`alternatives` `86.7%`, `context` `80.0%`, `terms` `73.3%`).
+3. **`clean_control` (synthetic distinct regression suite):** `60` distinct clean sentences (`688` correct words) with homophone distractors.
+
+| Configuration | `real_engine_speech` (615 frozen clips, 11,383 correct words) | `real_word_errors` (37 targeted cases) | `clean_control` (60 clean sentences, 688 words) |
+| --- | --- | --- | --- |
+| **`all_min2` (default shipped)** | **1** corrected, **2,606** missed, **0** damaged (`0.0 / 2,000`, **exact 95% upper `0.53 / 2,000`, MET `<= 1/2,000`**); `0.04%` err removed (**MISSED** `>= 25%`); `0.86 ms`/utt | **25** corrected, **5** missed, **1** damaged (explicit un-vetoed trap); **81.8%** errors removed | **0** damaged (`0/688`) |
+| `no_alternatives` (min 2) | 0 corrected, 2,607 missed, 0 damaged (`u95 0.53 / 2,000`) | 16 corrected, 14 missed, 0 damaged (`57.6%` removed; drop delta `8`, 95% CI `[3, 14]`) | 0 damaged |
+| `no_terms` (min 2) | 1 corrected, 2,606 missed, 0 damaged (`u95 0.53 / 2,000`) | 16 corrected, 14 missed, 1 damaged (`45.5%` removed; drop delta `12`, 95% CI `[5, 19]`) | 0 damaged |
+| `no_context` (min 2) | 0 corrected, 2,607 missed, 0 damaged (`u95 0.53 / 2,000`) | 13 corrected, 17 missed, 1 damaged (`36.4%` removed; drop delta `15`, 95% CI `[7, 23]`) | 2 damaged (`5.8 / 2,000`) |
+| `alternatives_only` (min 1, unsafe) | 98 corrected, 2,509 missed, **177 damaged** (`31.1 / 2,000`, `u95 35.2 / 2,000`, `-2.3%` net, **FAILED**) | 21 corrected, 9 missed, 3 damaged (`54.5%` removed) | 4 damaged |
+| `terms_only` (min 1, unsafe) | 0 corrected, 2,607 missed, 0 damaged (no personal terms supplied) | 19 corrected, 11 missed, 2 damaged (`60.6%` removed) | 12 damaged |
+| `context_only` (min 1, unsafe) | 12 corrected, 2,595 missed, **1,671 damaged** (`293.6 / 2,000`, `u95 304.7 / 2,000`, `-58.6%` net, **FAILED**) | 18 corrected, 12 missed, 7 damaged (`39.4%` removed) | 22 damaged |
+| `all_min1` (min 1, unsafe) | 56 corrected, 2,551 missed, **1,650 damaged** (`289.9 / 2,000`, `u95 301.0 / 2,000`, `-56.1%` net, **FAILED**) | 27 corrected, 3 missed, 5 damaged (`75.8%` removed) | 32 damaged |
+
+- **Key finding:** Requiring `>= 2` corroborating signals (`all_min2`) is essential for safety: every single-signal ablation damaged `31–294` words per `2,000` on real speech and increased total WER. At `min_signals=2`, `evidence_reviewer` damaged **0 of 11,383** real correct words (`0.53 / 2,000` exact 95% upper bound, **MET** `<= 1 / 2,000`), and on targeted real-word errors every signal (`alternatives`, `terms`, `context`) contributed a statistically significant gain (paired bootstrap 95% CIs all exclude 0). On generic real speech without domain/personal terms, however, `all_min2` removed only `1/2,607` errors (`0.04%`, **MISSED** `>= 25%` real-speech error removal) because standalone N-best + neighboring sentences rarely corroborate the same substitution safely.
+
+### Runtime, sessions, offline isolation, and v0.4.0 bundles
+
+- **Core runtime (`python3 bench_runtime.py`, baseline `0c158bf` load `3.5/4.2/2.5` vs v0.4.0 `7ec2369` load `6.3/12.0/16.5`):**
+  - `feed` p99 (1,000 calls while engine blocks 3 s): `0.107 ms -> 0.160 ms` (max `0.204 ms`; **MET** `<= 2 ms`).
+  - Journal append with `fsync` p95 (1,000 calls): `2.926 ms -> 2.130 ms` (**MET** `<= 20 ms`).
+  - 8-hour simulated recording (`956x` real speed): memory growth `0.6 MB -> 1.0 MB` (**MET** `<= 5 MB`), **0** missing samples, **0** repeated commits, **0** wrong words.
+- **Uninterrupted sessions (`test_session.py`, `test_session.mjs`):** `1,200+` randomized attach/detach/reorder view changes completed with **0 lost**, **0 repeated**, and **0 misdirected** commits. Holding `10,000` undelivered commits in the bounded session update log used ~`2 MB` memory (storing only sequence metadata rather than duplicating commit payloads).
+- **Blocked-network offline proof:** Running `unshare -rn python3 -m unittest test_models test_full_flow` inside an isolated Linux network namespace with no external network interfaces passed all `25` model-readiness/atomic-swap/path-fuzz tests and the full-flow example with **0 network calls** (plus `200,000` random path-attack vectors rejected).
+- **Published TypeScript gzip-9 bundle sizes (Node `v24.23.0`, `test_package.mjs`):**
+  - `dist/index.js`: **11,478 B** (unchanged from v0.3.0; budget `11,479 B`)
+  - `dist/pcm.js`: **2,105 B** (unchanged from v0.3.0; budget `2,105 B`)
+  - `dist/display.js`: **9,049 B** (unchanged from v0.3.0; budget `9,734 B`)
+  - `dist/review.js`: **8,407 B** (budget `8,516 B`)
+  - `dist/session.js`: **5,727 B** (budget `5,899 B`)
+  - `dist/profile.js`: **11,936 B** (budget `12,238 B`)
+
 ## Older measurements
 
 [The quality record of 0.1.0](QUALITY_REPORT.md): another machine, synthetic voices.

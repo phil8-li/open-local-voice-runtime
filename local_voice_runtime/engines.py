@@ -253,7 +253,8 @@ MODEL_MEMORY_MB: dict[str, int] = {
     "tiny": 280,
     "tiny.en": 280,
     # Compact sherpa-onnx INT8 models (conservative upper bounds <= 800 MiB;
-    # updated with measured RSS from clean sequential benchmarks).
+    # isolated single-process Linux x86_64 VmHWM measured 303-413 MiB,
+    # hotword-enabled Zipformer slightly higher).
     "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 550,
     "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20": 550,
     "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17": 600,

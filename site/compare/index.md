@@ -54,13 +54,13 @@ The live runtime reads PCM WAV, RF64 and BW64 files of any length, from 8 to 192
 
 In TypeScript, createVoiceSession caps queued events (default 256) and returns { status: "backpressure" } without losing control events (end and error always pass through). Call drain() or drainEvents() to clear pressure. On cancel() or revoke(), unconsumed queued text is discarded and onReleaseDevice runs once, before onTerminal.
 
-### How do I install Open Local Voice Runtime v0.3.0?
+### How do I install Open Local Voice Runtime v0.4.0?
 
-Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demo first by cloning the repo and running python3 examples/review_live.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[whisper]' on other CPUs, or pip install . for PocketSphinx.
+Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demos first by cloning the repo and running python3 examples/review_live.py --demo or python3 examples/full_flow.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[sherpa]' for compact ONNX INT8 models, pip install '.[whisper]' for faster-whisper, or pip install . for PocketSphinx.
 
 ### Which runtimes, operating systems, and engines are verified?
 
-Python 3.10–3.14, Node.js 24 and 26, TypeScript 5.9 strict mode, macOS 15+ (Apple silicon), Ubuntu Linux, headless Chromium, and Windows (audio, journal, and state machine) are tested. qwen-mlx runs on Apple silicon, while faster-whisper and pocketsphinx run on any CPU. Intel Macs, Safari, Firefox, mobile browsers, Electron, and physical microphones are not yet verified.
+Python 3.10–3.14, Node.js 24 and 26, TypeScript 5.9 strict mode, macOS 15+ (Apple silicon), Ubuntu Linux (including unshare -rn blocked-network proofs), headless Chromium, and Windows (audio, journal, and state machine) are tested. qwen-mlx runs on Apple silicon, while sherpa-onnx, faster-whisper, and pocketsphinx run on any CPU. Intel Macs, Safari, Firefox, mobile browsers, Electron, and physical microphones are not yet verified.
 
 ### How does crash recovery work with the optional journal and audio spool?
 

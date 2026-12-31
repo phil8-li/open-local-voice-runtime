@@ -444,7 +444,7 @@ function textContainsSource(text, source) {
     return false;
 }
 function isSafeInt(v) {
-    return typeof v === "number" && Number.isInteger(v);
+    return typeof v === "number" && Number.isSafeInteger(v);
 }
 function canonicalJson(value) {
     if (value === null || typeof value !== "object")
@@ -533,6 +533,10 @@ export function createTermProfile(profileId, options = {}) {
             return existing;
         return [...new Set([...existing, ...incoming])].sort(compareCodePoints).slice(0, MAX_CONTEXT_WORDS);
     };
+    const compareEvictionKey = (a, b) => {
+        const c = compareCodePoints(a.target, b.target);
+        return c !== 0 ? c : compareCodePoints((a.source ?? "").toLowerCase(), (b.source ?? "").toLowerCase());
+    };
     const makeRoom = () => {
         if (terms.size < MAX_PROFILE_TERMS)
             return true;
@@ -544,7 +548,7 @@ export function createTermProfile(profileId, options = {}) {
                     continue;
                 if (victimRec === null ||
                     rec.lastUsed < victimRec.lastUsed ||
-                    (rec.lastUsed === victimRec.lastUsed && compareRecords(rec, victimRec) < 0)) {
+                    (rec.lastUsed === victimRec.lastUsed && compareEvictionKey(rec, victimRec) < 0)) {
                     victimKey = k;
                     victimRec = rec;
                 }
@@ -630,7 +634,8 @@ export function createTermProfile(profileId, options = {}) {
             const src = item.source, tgt = item.target, status = item.status;
             const rawMode = item.mode;
             const confirmations = item.confirmations, undone = item.undone, lastUsed = item.lastUsed;
-            const rawCtx = item.context ?? [], manual = item.manual ?? false;
+            const rawCtx = item.context === undefined ? [] : item.context;
+            const manual = item.manual === undefined ? false : item.manual;
             const pendingRec = item.pendingRecordingId ?? null;
             if (src !== null && typeof src !== "string")
                 throw new Error("Term source must be a string or null");
@@ -701,12 +706,12 @@ export function createTermProfile(profileId, options = {}) {
                 lastRecordingId: null,
             });
         }
-        const rawFormats = root.formats ?? {};
+        const rawFormats = root.formats === undefined ? {} : root.formats;
         if (!rawFormats || typeof rawFormats !== "object" || Array.isArray(rawFormats)) {
             throw new Error("Invalid formats object in profile import");
         }
         const fmtObj = rawFormats;
-        const rawPending = fmtObj.pending ?? {};
+        const rawPending = fmtObj.pending === undefined ? {} : fmtObj.pending;
         if (!rawPending || typeof rawPending !== "object" || Array.isArray(rawPending)) {
             throw new Error("Invalid pending formats in profile import");
         }

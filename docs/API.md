@@ -675,3 +675,36 @@ console.log(controller.undo("u1").displayText)     // in cooper netties
 Types: `ReviewKind`, `ReviewState`, `ReviewErrorCode`, `ReviewRejection`, `ReviewEdit`, `ReviewRequest`, `ReviewTerm`, `ReviewOutcome`, `ReviewSnapshot`, `Reviewer`, `ReviewControllerOptions`, `ReviewStats`, `ReviewController`.
 
 **Host code you can delete:** custom post-utterance review queues, `AbortController` timeout/supersede guards, number/negation/prompt-injection guardrails, UTF-16/code-point span converters, and display undo/redo stacks.
+
+### Incremental decoding, latency splits, and `sherpa-onnx` (Python)
+
+- **`StreamingDecoder` / `IncrementalEngine`**: additive protocols in `local_voice_runtime.contracts` for engines that keep state between chunks (`open(request) -> StreamingDecoder` with `push(pcm)`, `finish()`, `close()`). Declared via `EngineInfo(..., streaming=True, streaming_final=..., alternatives=...)`. Existing clip-based `Engine` adapters keep working unchanged.
+- **`LiveSession.flush()`**: immediately closes the open utterance without waiting for `endpoint_ms` silence or inserting a gap, preserving any carried odd byte.
+- **`LiveSession.level` and `on_level`**: `0.0` to `1.0` normalized audio peak updated up to ~20 Hz without exposing raw PCM samples (`level_errors` counted in `stats()`).
+- **`FinalTiming` and `PartialTiming`**: text-free latency breakdowns (`detector_wait_ms`, `queue_wait_ms`, `engine_time_ms`, `store_ms`, `total_ms`) exposed via `LiveSession.timings()` and `LiveSession.partial_timings()`. `LOW_LATENCY` is an opt-in `LiveOptions` preset (`first_partial_ms=200`, `partial_interval_ms=160`, `speculate_ms=96`, `endpoint_ms=320`); default `LiveOptions()` is unchanged.
+- **`SherpaOnnxEngine` and `SherpaStreamingDecoder`**: optional offline ONNX engine adapter (`select_engine("sherpa-onnx", ...)` or `pip install '.[sherpa]'`), supporting streaming Zipformer bilingual zh-en (with hotwords), streaming Paraformer bilingual zh-en, and SenseVoice-Small INT8 (`zh`, `en`, `ja`, `ko`, `yue`).
+
+### Evidence-based review and user-wins lock (Python & TypeScript)
+
+- **`ReviewController.lock(utterance_id)` / `lock(utteranceId)`**: cancels any open review, keeps the current text, disables undo/redo, and causes later `commit`/`supersede` calls for that ID to stay locked without invoking the reviewer (bounded at 4,096 locked IDs). `ReviewRequest` accepts optional `alternatives` (N-best engine readings, also populated via `LiveOptions(alternatives=N)` on supported engines such as `faster-whisper`) and `context`.
+- **`evidence_reviewer` and `compose_reviewers`** (`local_voice_runtime.evidence`): combines corroborating `Signal` values (`ALL_SIGNALS`: `"alternatives"`, `"terms"`, `"context"`, `min_signals=2` default) with the phonetic sound gate, context veto, strict tie rejection, and `validate_review`.
+
+### Uninterrupted sessions across views (Python & TypeScript)
+
+See [docs/SESSIONS.md](SESSIONS.md) for runnable Python and TypeScript examples.
+
+- **Python (`local_voice_runtime.session`, lazily exported from `local_voice_runtime`)**: `RecordingSession`, `SessionHub`, `SessionSnapshot`, `SessionUpdate`, `Delivery`, `SessionStatus`, `SessionState`, `UpdateKind`, `LockReason`.
+- **TypeScript (`@phil8-li/open-local-voice-runtime/session`)**: `createRecordingSession`, `RecordingSessionOptions`, `RecordingSession`, `SessionSnapshot`, `SessionUpdate`, `Delivery`, `SessionStatus`, `SessionState`, `LockReason`.
+
+### Personal terms profile and display hints (Python & TypeScript)
+
+See [docs/PROFILES.md](PROFILES.md) for runnable Python and TypeScript examples.
+
+- **Python (`local_voice_runtime.profile`, lazily exported from `local_voice_runtime`)**: `TermProfile`, `ProfileStore`, `FileProfileStore`, `ProfileTerm`, `DisplayHints`, `TermStatus`, `TermMode`, `LearnReason`, `NumberStyle`, `PunctuationStyle`, `are_similar_sounding`, `sound_key`, `PROFILE_VERSION`, `MAX_PHRASES`, `MAX_PHRASE_CHARS`, `MAX_PROFILE_TERMS`, `MAX_CONTEXT_WORDS`, `MAX_TERM_CHARS`, `MAX_TERM_UNITS`.
+- **TypeScript (`@phil8-li/open-local-voice-runtime/profile`)**: `createTermProfile`, `openTermProfile`, `TermProfile`, `TermProfileOptions`, `ProfileStore`, `ProfileTerm`, `DisplayHints`, `FormatKey`, `TermStatus`, `TermMode`, `LearnReason`, `NumberStyle`, `PunctuationStyle`, `areSimilarSounding`, `soundKey`, `PROFILE_VERSION`, `MAX_PHRASES`, `MAX_PHRASE_CHARS`, `MAX_PROFILE_TERMS`, `MAX_CONTEXT_WORDS`, `MAX_TERM_CHARS`, `MAX_TERM_UNITS`.
+
+### Offline model manifests, verification, and atomic activation (Python)
+
+See [docs/MODELS.md](MODELS.md) for runnable examples and integrity boundaries.
+
+- **Python (`local_voice_runtime.models`, lazily exported from `local_voice_runtime`)**: `ModelManifest`, `ModelFile`, `ModelRequirements`, `ModelReadiness`, `ModelState`, `ModelCheckMode`, `ModelError`, `ModelErrorCode`, `create_manifest`, `parse_manifest`, `serialize_manifest`, `manifest_digest`, `activate_model`, `model_readiness`, `model_path`, `remove_unused`, `current_platform`, `MANIFEST_VERSION`, `MAX_MANIFEST_FILES`, `MAX_MANIFEST_BYTES`, `MAX_FILE_PATH_BYTES`.
