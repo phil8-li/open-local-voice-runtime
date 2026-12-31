@@ -995,14 +995,14 @@ def _probe_sherpa(
             continue
         supported_langs: tuple[str, ...] = meta["languages"]
         if codes and not (codes & set(supported_langs)):
-            last_mismatch_reason = f"language {_whisper_language_code(language)} not supported"
+            last_mismatch_reason = "language-not-supported"
             continue
         if phrases and not meta["phrases"]:
             last_mismatch_reason = "phrases not supported by cached sherpa-onnx model"
             continue
         mem = _model_memory_mb(candidate, default_mem)
         if mem <= budget_mb:
-            label = Path(candidate).name if Path(candidate).is_dir() else candidate
+            label = candidate if (candidate in SHERPA_MODELS or candidate in SHERPA_REPOS) else meta["kind"]
             info = _make_engine_info(
                 name=f"sherpa-onnx:{label}",
                 word_times=meta["kind"] in ("streaming-transducer", "sense-voice"),
@@ -1057,9 +1057,11 @@ def _probe_sherpa(
 
     if model is not None:
         mem_req = _model_memory_mb(model, default_mem)
-        target_repo = SHERPA_REPOS.get(model, model)
+        known_repo = SHERPA_REPOS.get(model)
+        if known_repo is None and model in SHERPA_MODELS:
+            known_repo = model
         hint = (
-            _download_hint(target_repo, fallback=DOWNLOAD_SHERPA_DEFAULT)
+            (f"hf download {known_repo}" if known_repo else DOWNLOAD_SHERPA_DEFAULT)
             if mem_req <= budget_mb
             else f"increase memory_mb to at least {mem_req}"
         )

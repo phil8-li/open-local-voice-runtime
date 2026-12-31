@@ -294,20 +294,20 @@ class SherpaOnnxAdapterTests(unittest.TestCase):
                 self.assertEqual(len(res.words), 3)
 
                 # Incremental decode with phrases lazily creates modified_beam_search + bpe_vocab!
-                dec = engine.open(RecognitionRequest(pcm=b"", start_sample=0, phrases=("Kubernetes", "gRPC")))
+                dec = engine.open(RecognitionRequest(pcm=b"", start_sample=0, phrases=("AlphaCluster", "DeltaProto")))
                 p1 = dec.push(_pcm_seconds(0.25))
-                self.assertIn("Kubernetes", p1.text)
+                self.assertIn("AlphaCluster", p1.text)
                 p2 = dec.push(_pcm_seconds(0.25))
-                self.assertIn("Kubernetes", p2.text)
+                self.assertIn("AlphaCluster", p2.text)
                 fin = dec.finish()
-                self.assertIn("Kubernetes", fin.text)
+                self.assertIn("AlphaCluster", fin.text)
                 dec.close()
 
                 self.assertEqual(len(state["transducer_calls"]), 2)  # type: ignore[arg-type]
                 hw_cfg = state["transducer_calls"][1]  # type: ignore[index]
                 self.assertEqual(hw_cfg["decoding_method"], "modified_beam_search")
                 self.assertEqual(hw_cfg["modeling_unit"], "cjkchar+bpe")
-                self.assertEqual(state["streams"][-1].hotwords, "Kubernetes\ngRPC")  # type: ignore[index]
+                self.assertEqual(state["streams"][-1].hotwords, "AlphaCluster\nDeltaProto")  # type: ignore[index]
                 self.assertTrue(state["streams"][-1].finished)  # type: ignore[index]
 
                 # Closed decoder raises engine-failed.
@@ -395,22 +395,58 @@ class SherpaOnnxAdapterTests(unittest.TestCase):
         fake_sh, _ = _make_fake_sherpa(fail_decode=True)
 
         with mock.patch.dict(sys.modules, {"numpy": fake_np, "sherpa_onnx": fake_sh}):
-            with self.assertRaises(EngineError) as miss:
-                SherpaOnnxEngine("/private/secret_user_dir/missing_model")
-            self.assertEqual(miss.exception.code, "engine-unavailable")
-            self.assertNotIn("secret_user_dir", str(miss.exception))
-            self.assertNotIn("secret_user_dir", miss.exception.hint)
+            # Absolute and relative unknown model paths must never appear in error or hint.
+            for secret_model in ("/private/secret_user_dir/missing_model", "secret_rel_dir/missing_model"):
+                with self.assertRaises(EngineError) as miss:
+                    SherpaOnnxEngine(secret_model)
+                self.assertEqual(miss.exception.code, "engine-unavailable")
+                self.assertNotIn("secret", str(miss.exception))
+                self.assertNotIn("secret", miss.exception.hint)
 
             with tempfile.TemporaryDirectory() as tmp:
-                sv = Path(tmp) / "sv"
+                # Local directory basename must never leak into engine.info.name.
+                sv = Path(tmp) / "secret_local_folder"
                 _populate_sense_voice_dir(sv)
                 engine = SherpaOnnxEngine(sv)
+                self.assertEqual(engine.info.name, "sherpa-onnx:sense-voice")
+                self.assertNotIn("secret_local_folder", engine.info.name)
+
+                # Arbitrary language string must never leak into EngineError.
+                with self.assertRaises(EngineError) as lang_err:
+                    engine.run(RecognitionRequest(pcm=_pcm_seconds(0.2), start_sample=0, language="secret_lang_canary"))
+                self.assertEqual(lang_err.exception.detail, "language-not-supported")
+                self.assertNotIn("secret_lang_canary", str(lang_err.exception))
+
                 with self.assertRaises(EngineError) as fail:
                     engine.run(RecognitionRequest(pcm=_pcm_seconds(0.5), start_sample=0))
                 self.assertEqual(fail.exception.code, "engine-failed")
                 self.assertNotIn("canarytext", str(fail.exception))
                 self.assertNotIn("/private/model/path", str(fail.exception))
                 engine.close()
+
+                # Direct accept_waveform / input_finished exceptions must be sanitized too.
+                zf = Path(tmp) / "secret_zf_dir"
+                _populate_zipformer_dir(zf)
+                zf_eng = SherpaOnnxEngine(zf)
+                self.assertEqual(zf_eng.info.name, "sherpa-onnx:streaming-transducer")
+                dec = zf_eng.open(RecognitionRequest(pcm=b"", start_sample=0))
+
+                def _boom(*_a, **_kw):
+                    raise RuntimeError("secret /private/audio/path canarytext")
+
+                dec._stream.accept_waveform = _boom  # type: ignore[union-attr]
+                with self.assertRaises(EngineError) as push_err:
+                    dec.push(_pcm_seconds(0.1))
+                self.assertEqual(push_err.exception.code, "engine-failed")
+                self.assertNotIn("canarytext", str(push_err.exception))
+                self.assertNotIn("/private/audio/path", str(push_err.exception))
+
+                with self.assertRaises(EngineError) as fin_err:
+                    dec.finish()
+                self.assertEqual(fin_err.exception.code, "engine-failed")
+                self.assertNotIn("canarytext", str(fin_err.exception))
+                dec.close()
+                zf_eng.close()
 
 
 class SherpaSelectionTests(unittest.TestCase):
@@ -472,11 +508,17 @@ class SherpaSelectionTests(unittest.TestCase):
                 ja_fac = select_engine("sherpa-onnx", language="ja")
                 self.assertIn("sense-voice", ja_fac.args[0])
 
-                # Unsupported language rejected cleanly.
+                # Unsupported language rejected cleanly without echoing input.
                 with self.assertRaises(EngineError) as bad_lang:
-                    select_engine("sherpa-onnx", language="klingon")
+                    select_engine("sherpa-onnx", language="secret_klingon_canary")
                 self.assertEqual(bad_lang.exception.code, "engine-unavailable")
-                self.assertIn("not supported", bad_lang.exception.detail)
+                self.assertEqual(bad_lang.exception.detail, "language-not-supported")
+                self.assertNotIn("secret_klingon_canary", str(bad_lang.exception))
+
+                # Unknown relative model path never leaks into select_engine hint.
+                with self.assertRaises(EngineError) as bad_rel:
+                    select_engine("sherpa-onnx", model="secret_rel_folder/model")
+                self.assertNotIn("secret_rel_folder", bad_rel.exception.hint)
 
                 # Phrases on SenseVoice only fails cleanly.
                 with self.assertRaises(EngineError) as no_phrases:

@@ -53,15 +53,15 @@ def _write_tone_wav(path: Path, seconds: float = 1.0, amp: int = 8000) -> None:
 
 class EmbeddedWordsAlignmentTests(unittest.TestCase):
     def test_auto_extracts_latin_in_cjk_and_aligns_accurately(self) -> None:
-        # CJK-dominant with 2 embedded English words: "deploy" (matched) and "Kubernetes" (substituted).
-        ref = "我们今天要 deploy 一个 Kubernetes 集群"
-        hyp = "我们今天要 deploy 一个 cooper 集群"
+        # CJK-dominant with 2 embedded English words: "deploy" (matched) and "AlphaCluster" (substituted).
+        ref = "我们今天要 deploy 一个 AlphaCluster 集群"
+        hyp = "我们今天要 deploy 一个 alpha 集群"
         correct, total = _score_embedded_words_clip(ref, hyp)
         self.assertEqual((correct, total), (1, 2))
 
         # Exact match gives 2/2.
         self.assertEqual(
-            _score_embedded_words_clip(ref, "我们今天要 deploy 一个 Kubernetes 集群"),
+            _score_embedded_words_clip(ref, "我们今天要 deploy 一个 AlphaCluster 集群"),
             (2, 2),
         )
 
@@ -98,7 +98,7 @@ class HonestBenchLiveTests(unittest.TestCase):
                     "noise": "quiet",
                     "model": "fake",
                     "wav": f"{canary_file}_0.wav",
-                    "reference": f"{canary_word} not twenty dollars on 2026-05-01 for Postgres",
+                    "reference": f"{canary_word} not twenty dollars on 2026-05-01 for BetaStore",
                     "category": "clean",
                     "tags": ["technical_terms"],
                     "numbers": ["20"],
@@ -106,7 +106,7 @@ class HonestBenchLiveTests(unittest.TestCase):
                     "currency": ["$20"],
                     "dates": ["2026-05-01"],
                     "negation": ["not"],
-                    "technical_terms": ["Postgres"],
+                    "technical_terms": ["BetaStore"],
                 },
                 {
                     "language": "zh",
@@ -128,10 +128,10 @@ class HonestBenchLiveTests(unittest.TestCase):
                     "noise": "noisy",
                     "model": "fake",
                     "wav": f"{canary_file}_2.wav",
-                    "reference": "我们合并了 pull request 并部署了 Kubernetes",
+                    "reference": "我们合并了 pull request 并部署了 AlphaCluster",
                     "category": "noise",
                     "tags": ["technical_terms"],
-                    "embedded_words": ["pull request", "Kubernetes"],
+                    "embedded_words": ["pull request", "AlphaCluster"],
                 },
             ]
             manifest = root / "frozen_manifest.json"
@@ -145,8 +145,8 @@ class HonestBenchLiveTests(unittest.TestCase):
                     {
                         "version": 1,
                         "pairs": [
-                            {"source": "post grass", "target": "Postgres", "kind": "homophone"},
-                            {"source": "cooper netties", "target": "Kubernetes", "kind": "homophone"},
+                            {"source": "beta star", "target": "BetaStore", "kind": "homophone"},
+                            {"source": "alpha luster", "target": "AlphaCluster", "kind": "homophone"},
                         ],
                     }
                 ),
@@ -154,9 +154,9 @@ class HonestBenchLiveTests(unittest.TestCase):
             )
 
             hyps_by_rec = {
-                "bench-en": f"{canary_word} not $20 on 2026-05-01 for post grass",
+                "bench-en": f"{canary_word} not $20 on 2026-05-01 for beta star",
                 "bench-zh": "今天不要忘记五十元",
-                "bench-zh-en": "我们合并了 pull request 并部署了 cooper netties",
+                "bench-zh-en": "我们合并了 pull request 并部署了 alpha luster",
             }
 
             class MultiLangFakeSession:
@@ -224,7 +224,7 @@ class HonestBenchLiveTests(unittest.TestCase):
             # Privacy: zero references, hypotheses, terms, or filenames in JSON or human output.
             dumped = json.dumps(report, ensure_ascii=False)
             human = _format_human(report)
-            for secret in (canary_file, canary_word, "Postgres", "Kubernetes", "cooper", "忘记"):
+            for secret in (canary_file, canary_word, "BetaStore", "AlphaCluster", "luster", "忘记"):
                 self.assertNotIn(secret, dumped)
                 self.assertNotIn(secret, human)
 
@@ -272,8 +272,10 @@ class HonestBenchLiveTests(unittest.TestCase):
                     fp = bd["first_partial"]
                     fin = bd["final"]
 
-                    # First partial breakdown populated with positive engine time (>= 20 ms).
+                    # First partial breakdown populated with positive engine time (>= 20 ms)
+                    # and true sample-0 onset (~320 ms detector wait, not 120 ms).
                     self.assertGreaterEqual(fp["detector_wait_ms"]["n"], 1)
+                    self.assertGreaterEqual(fp["detector_wait_ms"]["median"], 280.0)
                     self.assertGreaterEqual(fp["queue_wait_ms"]["n"], 1)
                     self.assertGreaterEqual(fp["engine_time_ms"]["median"], 20.0)
 
@@ -286,6 +288,144 @@ class HonestBenchLiveTests(unittest.TestCase):
 
                     # Pooled breakdown matches single group.
                     self.assertEqual(report["pooled"]["latency_ms"]["breakdown"], bd)
+
+    def test_merged_commit_partitions_tokens_cleanly_across_categories(self) -> None:
+        """Two clips in distinct categories merged into one perfect commit must both score 0.0."""
+        class MergedEngine:
+            info = EngineInfo("merged")
+
+            def run(self, request):
+                return Recognition("red blue")
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_tone_wav(root / "a.wav", seconds=0.5)
+            _write_tone_wav(root / "b.wav", seconds=0.5)
+            manifest = root / "m.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "language": "en",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "merged",
+                            "wav": "a.wav",
+                            "reference": "red",
+                            "category": "cat_a",
+                        },
+                        {
+                            "language": "en",
+                            "device": "cpu",
+                            "noise": "quiet",
+                            "model": "merged",
+                            "wav": "b.wav",
+                            "reference": "blue",
+                            "category": "cat_b",
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            report = run_live_manifest(
+                manifest,
+                engine_factory=MergedEngine,
+                vad=ContinuousVad(),
+                pace=0,
+            )
+            self.assertEqual(report["groups"][0]["normalized"]["rate"], 0.0)
+            self.assertEqual(report["by_category"]["cat_a"]["normalized"]["rate"], 0.0)
+            self.assertEqual(report["by_category"]["cat_b"]["normalized"]["rate"], 0.0)
+
+    def test_incremental_wrapper_groups_final_delta_and_open_time_without_deadlock(self) -> None:
+        """Final delta push + finish() must count as ONE request with cumulative engine time."""
+        import inspect
+
+        class _IncEngine:
+            info = EngineInfo("inc-stub")
+
+            def run(self, req):
+                return Recognition("hello")
+
+            def open(self, req):
+                time.sleep(0.01)
+
+                class _Dec:
+                    def push(self, pcm):
+                        time.sleep(0.015)
+                        return Recognition("hello")
+
+                    def finish(self):
+                        time.sleep(0.015)
+                        return Recognition("hello world")
+
+                    def close(self):
+                        pass
+
+                return _Dec()
+
+            def close(self):
+                pass
+
+        # Virtual clock wrapper: final delta push must NOT create a partial or deadlock.
+        ctrl = bench_live._VirtualClockController(frame_samples=512)
+        host = ctrl.make_host(_IncEngine)
+        self.assertIn("on_timing", inspect.signature(host.submit).parameters)
+        host.close()
+
+        wrapped = ctrl.wrap_engine_factory(_IncEngine)()
+        ctrl._submitted_count = 1
+        ctrl._submit_t[(0, 4000, False)] = 0.25
+        ctrl._submit_t[(0, 8000, True)] = 0.50
+        ctrl.finish_feeding()
+
+        req_open = type("_R", (), {"start_sample": 0, "pcm": b"", "final": False, "cancelled": staticmethod(lambda: False)})()
+        dec = wrapped.open(req_open)
+        dec.push(b"\x00\x00" * 4000)  # partial: open (10ms) + push (15ms) >= 20ms
+        pt = ctrl.call_timing(0, 4000, False)
+        self.assertIsNotNone(pt)
+        assert pt is not None
+        self.assertGreaterEqual(pt[4], 20.0)
+
+        # Final request: push(delta) + finish() grouped as ONE request (no partial at 8000).
+        dec.push(b"\x00\x00" * 4000)
+        self.assertIsNone(ctrl.call_timing(0, 8000, False))
+        dec.finish()
+        ft = ctrl.call_timing(0, 8000, True)
+        self.assertIsNotNone(ft)
+        assert ft is not None
+        self.assertGreaterEqual(ft[4], 25.0)  # delta (15ms) + finish (15ms)
+        dec.close()
+
+        # Real-time recorder: delta push must count as engine time, NOT queue wait.
+        t0 = time.perf_counter()
+        rec = bench_live._RealtimeTimingRecorder(time.perf_counter, t0)
+        rt_host = bench_live._recording_host(_IncEngine, [], rec)
+        self.assertIn("on_timing", inspect.signature(rt_host.submit).parameters)
+        rt_host.close()
+
+        rt_eng = rec.wrap_engine_factory(_IncEngine)()
+        rec.record_submit((0, 4000, False))
+        rt_dec = rt_eng.open(req_open)
+        rt_dec.push(b"\x00\x00" * 4000)
+        rt_pt = rec.call_timing(0, 4000, False)
+        self.assertIsNotNone(rt_pt)
+        assert rt_pt is not None
+        self.assertGreaterEqual(rt_pt[4], 20.0)  # open + push
+
+        rec.record_submit((0, 8000, True))
+        rt_dec.push(b"\x00\x00" * 4000)
+        self.assertIsNone(rec.call_timing(0, 8000, False))
+        rt_dec.finish()
+        rt_ft = rec.call_timing(0, 8000, True)
+        self.assertIsNotNone(rt_ft)
+        assert rt_ft is not None
+        self.assertGreaterEqual(rt_ft[4], 25.0)  # delta + finish in engine_time_ms
+        self.assertLess(rt_ft[3], 12.0)  # queue_wait_ms did NOT absorb the 15ms delta push!
+        rt_dec.close()
 
     def test_cli_review_terms_option(self) -> None:
         seen: dict[str, object] = {}
@@ -309,10 +449,10 @@ class HonestBenchLiveTests(unittest.TestCase):
 class HonestBenchReviewC8Tests(unittest.TestCase):
     def test_c8_word_level_metrics_and_bootstrap_ci(self) -> None:
         triples = [
-            # 1 error fixed ("post grass" -> "Postgres"): 1 corrected, 0 damaged, 2 correct reviewed.
-            ("check Postgres today", "check post grass today", "check Postgres today"),
+            # 1 error fixed ("beta star" -> "BetaStore"): 1 corrected, 0 damaged, 2 correct reviewed.
+            ("check BetaStore today", "check beta star today", "check BetaStore today"),
             # 1 error missed: 0 corrected, 1 missed, 2 correct reviewed.
-            ("deploy Kubernetes now", "deploy cooper now", "deploy cooper now"),
+            ("deploy AlphaCluster now", "deploy alpha now", "deploy alpha now"),
             # 1 correct word damaged ("fail" -> "file"): 0 corrected, 1 damaged, 4 correct reviewed.
             ("the build will fail", "the build will fail", "the build will file"),
             # 1 spurious insertion added by review: counts as 1 damaged word!

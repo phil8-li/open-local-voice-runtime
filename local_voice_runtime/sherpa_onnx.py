@@ -257,9 +257,14 @@ class SherpaStreamingDecoder:
         if self._request.cancelled():
             return Recognition(text="", words=(), language=self._language)
         if pcm:
-            samples = self._np.frombuffer(pcm, dtype="<i2").astype(self._np.float32) / 32768.0
-            self._total_samples += len(samples)
-            self._stream.accept_waveform(SAMPLE_RATE, samples)
+            try:
+                samples = self._np.frombuffer(pcm, dtype="<i2").astype(self._np.float32) / 32768.0
+                self._total_samples += len(samples)
+                self._stream.accept_waveform(SAMPLE_RATE, samples)
+            except EngineError:
+                raise
+            except Exception as exc:
+                raise EngineError("engine-failed", type(exc).__name__) from None
             self._decode_ready()
             if self._request.cancelled():
                 return Recognition(text="", words=(), language=self._language)
@@ -270,9 +275,14 @@ class SherpaStreamingDecoder:
             raise EngineError("engine-failed", "decoder-closed")
         if self._request.cancelled():
             return Recognition(text="", words=(), language=self._language)
-        tail = self._np.zeros(int(_TAIL_PADDING_SECONDS * SAMPLE_RATE), dtype=self._np.float32)
-        self._stream.accept_waveform(SAMPLE_RATE, tail)
-        self._stream.input_finished()
+        try:
+            tail = self._np.zeros(int(_TAIL_PADDING_SECONDS * SAMPLE_RATE), dtype=self._np.float32)
+            self._stream.accept_waveform(SAMPLE_RATE, tail)
+            self._stream.input_finished()
+        except EngineError:
+            raise
+        except Exception as exc:
+            raise EngineError("engine-failed", type(exc).__name__) from None
         self._decode_ready()
         if self._request.cancelled():
             return Recognition(text="", words=(), language=self._language)
@@ -330,12 +340,11 @@ class SherpaOnnxEngine:
 
         snapshot = resolve_sherpa_snapshot(str(model))
         if snapshot is None:
-            repo = SHERPA_REPOS.get(str(model), str(model))
-            hint = (
-                f"hf download {repo}"
-                if repo and not repo.startswith(("/", ".", "~")) and "\\" not in repo and ":" not in repo
-                else DOWNLOAD_SHERPA_DEFAULT
-            )
+            raw_key = str(model)
+            known_repo = SHERPA_REPOS.get(raw_key)
+            if known_repo is None and raw_key in SHERPA_MODELS:
+                known_repo = raw_key
+            hint = f"hf download {known_repo}" if known_repo else DOWNLOAD_SHERPA_DEFAULT
             raise EngineError("engine-unavailable", "model-not-cached", hint=hint)
 
         meta = inspect_sherpa_model_dir(snapshot)
@@ -347,7 +356,7 @@ class SherpaOnnxEngine:
         if lang_code is not None and lang_code not in supported_langs:
             raise EngineError(
                 "engine-unavailable",
-                f"language {lang_code} not supported",
+                "language-not-supported",
             )
 
         self._np = np
@@ -363,7 +372,11 @@ class SherpaOnnxEngine:
         self._recognizer = self._build_recognizer(use_hotwords=False)
 
         raw_str = str(model)
-        label = Path(raw_str).name if Path(raw_str).is_dir() else raw_str
+        if raw_str in SHERPA_MODELS or raw_str in SHERPA_REPOS:
+            label = raw_str
+        else:
+            # Never leak a local directory path or basename into engine info/stats.
+            label = self._kind
         self.streaming: bool = bool(meta["streaming"])
         self.info = _make_engine_info(
             name=f"sherpa-onnx:{label}",
@@ -448,7 +461,7 @@ class SherpaOnnxEngine:
     def _validate_request_language(self, language: str | None) -> str | None:
         lang = _sherpa_language_code(language) or self._language
         if lang is not None and self.info.languages and lang not in self.info.languages:
-            raise EngineError("engine-unavailable", f"language {lang} not supported")
+            raise EngineError("engine-unavailable", "language-not-supported")
         return lang
 
     def open(self, request: RecognitionRequest) -> SherpaStreamingDecoder:

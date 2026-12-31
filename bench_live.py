@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 import hashlib
+import inspect
 import json
 import math
 from pathlib import Path
@@ -699,10 +700,13 @@ def _score_embedded_words_clip(
 ) -> tuple[int, int]:
     """Score embedded words in a mixed-language clip.
 
-    If ``explicit_embedded`` is provided and non-empty, checks normalized exact token
-    sequence hits in ``hypothesis``. Otherwise automatically extracts Latin words inside
-    CJK-dominant sentences (or CJK characters inside Latin-dominant sentences) and aligns
-    them against ``hypothesis`` via optimal edit-distance backtrace.
+    Two modes:
+    - Explicit (``explicit_embedded`` non-empty): counts distinct non-overlapping
+      normalized token-sequence occurrences in ``hypothesis`` (presence/multiset match
+      supporting multi-word phrases even if reordered).
+    - Automatic (default): extracts Latin words in CJK-dominant references (or CJK
+      characters in Latin-dominant references) and verifies each token in context via
+      optimal edit-distance alignment backtrace against ``hypothesis``.
     """
     if explicit_embedded:
         cleaned = [w for w in explicit_embedded if isinstance(w, str) and w.strip()]
@@ -737,6 +741,100 @@ def _score_embedded_words_clip(
     matched, _, _, _ = _align_ref_matches(ref_tokens, hyp_tokens)
     correct = sum(1 for i in embedded_indices if matched[i])
     return correct, len(embedded_indices)
+
+
+def _partition_hyp_tokens_by_clips(
+    ref_token_lists: Sequence[Sequence[str]],
+    hyp_tokens: Sequence[str],
+) -> list[list[str]]:
+    """Partition ``hyp_tokens`` across clips by optimal Levenshtein alignment.
+
+    Prevents a single merged commit that overlaps multiple clips from being double-counted
+    against every overlapping clip's category score.
+    """
+    n_clips = len(ref_token_lists)
+    if n_clips == 0:
+        return []
+    if n_clips == 1:
+        return [list(hyp_tokens)]
+
+    flat_ref: list[str] = []
+    owner: list[int] = []
+    for clip_idx, toks in enumerate(ref_token_lists):
+        flat_ref.extend(toks)
+        owner.extend([clip_idx] * len(toks))
+
+    m, n = len(flat_ref), len(hyp_tokens)
+    buckets: list[list[str]] = [[] for _ in range(n_clips)]
+    if n == 0:
+        return buckets
+    if m == 0:
+        buckets[0].extend(hyp_tokens)
+        return buckets
+
+    base = m + n + 2
+    dp: list[list[int]] = [[0] * (n + 1) for _ in range(m + 1)]
+    op: list[list[int]] = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        dp[i][0] = i * base
+        op[i][0] = 2
+    for j in range(1, n + 1):
+        dp[0][j] = j * base
+        op[0][j] = 3
+    for i in range(1, m + 1):
+        ri = flat_ref[i - 1]
+        dp_i, dp_prev, op_i = dp[i], dp[i - 1], op[i]
+        for j in range(1, n + 1):
+            if ri == hyp_tokens[j - 1]:
+                best, code = dp_prev[j - 1], 0
+            else:
+                best, code = dp_prev[j - 1] + base + 1, 1
+            if dp_prev[j] + base < best:
+                best, code = dp_prev[j] + base, 2
+            if dp_i[j - 1] + base < best:
+                best, code = dp_i[j - 1] + base, 3
+            dp_i[j], op_i[j] = best, code
+
+    assigned: list[tuple[int, str]] = []
+    i, j = m, n
+    while i > 0 or j > 0:
+        code = op[i][j]
+        if code in (0, 1):
+            assigned.append((owner[i - 1], hyp_tokens[j - 1]))
+            i -= 1
+            j -= 1
+        elif code == 2:
+            i -= 1
+        else:
+            clip_idx = owner[i - 1] if i > 0 else owner[0]
+            assigned.append((clip_idx, hyp_tokens[j - 1]))
+            j -= 1
+    for clip_idx, tok in reversed(assigned):
+        buckets[clip_idx].append(tok)
+    return buckets
+
+
+def _first_voiced_sample(pcm: bytes, *, vad: Any = None, max_sample: int | None = None) -> int:
+    """Return the sample offset of the first voiced frame in ``pcm`` (for onset at sample 0)."""
+    n_samples = len(pcm) // 2
+    if n_samples == 0:
+        return 0
+    limit = n_samples if max_sample is None else min(n_samples, max_sample)
+    if vad is not None:
+        frame_samples = int(getattr(vad, "frame_samples", _FRAME_SAMPLES))
+        frame_bytes = frame_samples * 2
+        if hasattr(vad, "reset"):
+            vad.reset()
+        found: int | None = None
+        for idx, off in enumerate(range(0, min(len(pcm), (limit + frame_samples) * 2) - frame_bytes + 1, frame_bytes)):
+            if vad.probability(pcm[off : off + frame_bytes]) >= 0.5:
+                found = idx * frame_samples
+                break
+        if hasattr(vad, "reset"):
+            vad.reset()
+        if found is not None:
+            return min(limit, found)
+    return 0
 
 
 def _summarize_embedded(correct: int, total: int) -> dict[str, int | float | None]:
@@ -1246,21 +1344,69 @@ class _VirtualClockController:
             if hasattr(inner, "open"):
                 class _TimedIncrementalEngine(_TimedEngine):
                     def open(self, request: Any) -> Any:
-                        inner_dec = inner.open(request)
+                        with ctrl._cond:
+                            ctrl._measuring = True
+                            ctrl._cond.notify_all()
+                        t_open = time.perf_counter()
+                        try:
+                            inner_dec = inner.open(request)
+                        except BaseException:
+                            with ctrl._cond:
+                                ctrl._measuring = False
+                                ctrl._cond.notify_all()
+                            raise
+                        open_dt = time.perf_counter() - t_open
                         start_sample = int(request.start_sample)
                         pushed_samples = len(request.pcm) // 2
+                        # Accumulates (key_final, dt_so_far) when a final request does push(delta) then finish().
+                        pending_final: tuple[tuple[int, int, bool], float] | None = None
+
+                        def _hold_and_finish(key: tuple[int, int, bool], submit_t: float, dt: float) -> None:
+                            with ctrl._cond:
+                                start_t = max(submit_t, ctrl._virtual_free)
+                                done_t = start_t + dt
+                                ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
+                                ctrl._measuring = False
+                                hold: dict[str, Any] = {
+                                    "key": key,
+                                    "done_t": done_t,
+                                    "released": False,
+                                    "withdrawn": False,
+                                    "counted_deliver": False,
+                                }
+                                ctrl._holding = hold
+                                ctrl._cond.notify_all()
+                                while (
+                                    not hold["released"]
+                                    and not hold["withdrawn"]
+                                    and not ctrl._feeder_done
+                                    and not ctrl._stopped
+                                    and ctrl._audio_t < done_t
+                                ):
+                                    if request.cancelled():
+                                        hold["withdrawn"] = True
+                                        break
+                                    ctrl._cond.wait(timeout=0.02)
+                                if ctrl._holding is hold:
+                                    ctrl._holding = None
+                                ctrl._cond.notify_all()
 
                         class _TimedDecoder:
                             def push(self, pcm: bytes) -> Any:
-                                nonlocal pushed_samples
+                                nonlocal pushed_samples, open_dt, pending_final
                                 pushed_samples += len(pcm) // 2
                                 end_sample = start_sample + pushed_samples
                                 req_t = end_sample / SAMPLE_RATE
-                                key = (start_sample, end_sample, False)
+                                partial_key = (start_sample, end_sample, False)
+                                final_key = (start_sample, end_sample, True)
                                 with ctrl._cond:
+                                    is_final_delta = (
+                                        final_key in ctrl._submit_t
+                                        and partial_key not in ctrl._submit_t
+                                    )
                                     submit_t = ctrl._submit_t.get(
-                                        key,
-                                        ctrl._submit_t.get((start_sample, end_sample, True), req_t),
+                                        final_key if is_final_delta else partial_key,
+                                        req_t,
                                     )
                                     ctrl._measuring = True
                                     ctrl._cond.notify_all()
@@ -1268,49 +1414,38 @@ class _VirtualClockController:
                                 try:
                                     res = inner_dec.push(pcm)
                                 except BaseException:
-                                    dt = time.perf_counter() - t0
+                                    dt = (time.perf_counter() - t0) + open_dt
+                                    open_dt = 0.0
+                                    pending_final = None
+                                    err_key = final_key if is_final_delta else partial_key
                                     with ctrl._cond:
                                         start_t = max(submit_t, ctrl._virtual_free)
                                         done_t = start_t + dt
-                                        ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
+                                        ctrl._finished(err_key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
                                         ctrl._measuring = False
                                         ctrl._cond.notify_all()
                                     raise
-                                dt = time.perf_counter() - t0
-                                with ctrl._cond:
-                                    start_t = max(submit_t, ctrl._virtual_free)
-                                    done_t = start_t + dt
-                                    ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
-                                    ctrl._measuring = False
-                                    hold: dict[str, Any] = {
-                                        "key": key,
-                                        "done_t": done_t,
-                                        "released": False,
-                                        "withdrawn": False,
-                                        "counted_deliver": False,
-                                    }
-                                    ctrl._holding = hold
-                                    ctrl._cond.notify_all()
-                                    while (
-                                        not hold["released"]
-                                        and not hold["withdrawn"]
-                                        and not ctrl._feeder_done
-                                        and not ctrl._stopped
-                                        and ctrl._audio_t < done_t
-                                    ):
-                                        if request.cancelled():
-                                            hold["withdrawn"] = True
-                                            break
-                                        ctrl._cond.wait(timeout=0.02)
-                                    if ctrl._holding is hold:
-                                        ctrl._holding = None
-                                    ctrl._cond.notify_all()
+                                dt = (time.perf_counter() - t0) + open_dt
+                                open_dt = 0.0
+                                if is_final_delta:
+                                    # Final delta push is part of the same request as finish():
+                                    # keep _measuring=True and do NOT hold or record a separate partial.
+                                    prev_dt = pending_final[1] if pending_final is not None else 0.0
+                                    pending_final = (final_key, prev_dt + dt)
+                                    return res
+                                _hold_and_finish(partial_key, submit_t, dt)
                                 return res
 
                             def finish(self) -> Any:
+                                nonlocal open_dt, pending_final
                                 end_sample = start_sample + pushed_samples
                                 req_t = end_sample / SAMPLE_RATE
                                 key = (start_sample, end_sample, True)
+                                prior_dt = open_dt
+                                open_dt = 0.0
+                                if pending_final is not None:
+                                    prior_dt += pending_final[1]
+                                    pending_final = None
                                 with ctrl._cond:
                                     submit_t = ctrl._submit_t.get(key, req_t)
                                     ctrl._measuring = True
@@ -1319,7 +1454,7 @@ class _VirtualClockController:
                                 try:
                                     res = inner_dec.finish()
                                 except BaseException:
-                                    dt = time.perf_counter() - t0
+                                    dt = prior_dt + (time.perf_counter() - t0)
                                     with ctrl._cond:
                                         start_t = max(submit_t, ctrl._virtual_free)
                                         done_t = start_t + dt
@@ -1327,38 +1462,17 @@ class _VirtualClockController:
                                         ctrl._measuring = False
                                         ctrl._cond.notify_all()
                                     raise
-                                dt = time.perf_counter() - t0
-                                with ctrl._cond:
-                                    start_t = max(submit_t, ctrl._virtual_free)
-                                    done_t = start_t + dt
-                                    ctrl._finished(key, done_t, submit_t=submit_t, start_t=start_t, dt=dt)
-                                    ctrl._measuring = False
-                                    hold: dict[str, Any] = {
-                                        "key": key,
-                                        "done_t": done_t,
-                                        "released": False,
-                                        "withdrawn": False,
-                                        "counted_deliver": False,
-                                    }
-                                    ctrl._holding = hold
-                                    ctrl._cond.notify_all()
-                                    while (
-                                        not hold["released"]
-                                        and not hold["withdrawn"]
-                                        and not ctrl._feeder_done
-                                        and not ctrl._stopped
-                                        and ctrl._audio_t < done_t
-                                    ):
-                                        if request.cancelled():
-                                            hold["withdrawn"] = True
-                                            break
-                                        ctrl._cond.wait(timeout=0.02)
-                                    if ctrl._holding is hold:
-                                        ctrl._holding = None
-                                    ctrl._cond.notify_all()
+                                dt = prior_dt + (time.perf_counter() - t0)
+                                _hold_and_finish(key, submit_t, dt)
                                 return res
 
                             def close(self) -> None:
+                                nonlocal pending_final
+                                if pending_final is not None:
+                                    pending_final = None
+                                    with ctrl._cond:
+                                        ctrl._measuring = False
+                                        ctrl._cond.notify_all()
                                 inner_dec.close()
 
                         return _TimedDecoder()
@@ -1397,8 +1511,12 @@ class _VirtualClockController:
 
         ctrl = self
 
+        has_on_timing = "on_timing" in inspect.signature(EngineHost.submit).parameters
+
         class _VirtualHost(EngineHost):
-            def submit(self, request: Any, *, owner: Any, done: Any, **kwargs: Any) -> int:
+            def submit(
+                self, request: Any, *, owner: Any, done: Any, on_timing: Any = None
+            ) -> int:
                 req_key = (
                     request.start_sample,
                     request.start_sample + len(request.pcm) // 2,
@@ -1419,7 +1537,12 @@ class _VirtualClockController:
                     ctrl._submit_t[req_key] = max(ctrl._audio_t, req_key[1] / SAMPLE_RATE)
                     if ctrl._holding is None:
                         ctrl._measuring = True
-                host_job = super().submit(request, owner=owner, done=_wrapped_done, **kwargs)
+                if has_on_timing:
+                    host_job = super().submit(
+                        request, owner=owner, done=_wrapped_done, on_timing=on_timing
+                    )
+                else:
+                    host_job = super().submit(request, owner=owner, done=_wrapped_done)
                 with ctrl._cond:
                     ctrl._job_keys[host_job] = req_key
                     ctrl.ranges.append(req_key)
@@ -1528,32 +1651,63 @@ class _RealtimeTimingRecorder:
             if hasattr(inner, "open"):
                 class _TimedRealtimeIncrementalEngine(_TimedRealtimeEngine):
                     def open(self, request: Any) -> Any:
+                        open_start_t: float | None = rec._now() - rec._t_start
+                        t_open = time.perf_counter()
                         inner_dec = inner.open(request)
+                        open_dt = time.perf_counter() - t_open
                         start_sample = int(request.start_sample)
                         pushed_samples = len(request.pcm) // 2
+                        pending_final: tuple[float, float] | None = None  # (start_t, dt_so_far)
 
                         class _TimedRtDecoder:
                             def push(self, pcm: bytes) -> Any:
-                                nonlocal pushed_samples
+                                nonlocal pushed_samples, open_start_t, open_dt, pending_final
                                 pushed_samples += len(pcm) // 2
-                                key = (start_sample, start_sample + pushed_samples, False)
-                                start_t = rec._now() - rec._t_start
+                                end_sample = start_sample + pushed_samples
+                                partial_key = (start_sample, end_sample, False)
+                                final_key = (start_sample, end_sample, True)
+                                with rec._lock:
+                                    is_final_delta = (
+                                        final_key in rec._submit_t
+                                        and partial_key not in rec._submit_t
+                                    )
+                                start_t = open_start_t if open_start_t is not None else (rec._now() - rec._t_start)
+                                open_start_t = None
+                                prior_open = open_dt
+                                open_dt = 0.0
                                 t0 = time.perf_counter()
                                 try:
                                     return inner_dec.push(pcm)
                                 finally:
-                                    rec.record_run(key, start_t, time.perf_counter() - t0)
+                                    dt = prior_open + (time.perf_counter() - t0)
+                                    if is_final_delta:
+                                        if pending_final is None:
+                                            pending_final = (start_t, dt)
+                                        else:
+                                            pending_final = (pending_final[0], pending_final[1] + dt)
+                                    else:
+                                        rec.record_run(partial_key, start_t, dt)
 
                             def finish(self) -> Any:
+                                nonlocal open_start_t, open_dt, pending_final
                                 key = (start_sample, start_sample + pushed_samples, True)
-                                start_t = rec._now() - rec._t_start
+                                if pending_final is not None:
+                                    start_t, prior_dt = pending_final
+                                    pending_final = None
+                                else:
+                                    start_t = open_start_t if open_start_t is not None else (rec._now() - rec._t_start)
+                                    prior_dt = open_dt
+                                open_start_t = None
+                                open_dt = 0.0
                                 t0 = time.perf_counter()
                                 try:
                                     return inner_dec.finish()
                                 finally:
-                                    rec.record_run(key, start_t, time.perf_counter() - t0)
+                                    rec.record_run(key, start_t, prior_dt + (time.perf_counter() - t0))
 
                             def close(self) -> None:
+                                nonlocal pending_final
+                                pending_final = None
                                 inner_dec.close()
 
                         return _TimedRtDecoder()
@@ -1573,13 +1727,22 @@ def _recording_host(
     """The host that a session makes for itself, with a note of each request."""
     from local_voice_runtime.host import EngineHost
 
+    has_on_timing = "on_timing" in inspect.signature(EngineHost.submit).parameters
+
     class _RecordingHost(EngineHost):
-        def submit(self, request: Any, *, owner: Any, done: Any, **kwargs: Any) -> int:
+        def submit(
+            self, request: Any, *, owner: Any, done: Any, on_timing: Any = None
+        ) -> int:
             end = request.start_sample + len(request.pcm) // 2
             req_key = (request.start_sample, end, bool(request.final))
             if timing_recorder is not None:
                 timing_recorder.record_submit(req_key)
-            job = super().submit(request, owner=owner, done=done, **kwargs)
+            if has_on_timing:
+                job = super().submit(
+                    request, owner=owner, done=done, on_timing=on_timing
+                )
+            else:
+                job = super().submit(request, owner=owner, done=done)
             ranges.append(req_key)
             return job
 
@@ -1955,6 +2118,11 @@ def run_live_manifest(
         timing_source: Any = controller if controller is not None else rt_timing
 
         pre_roll_samples = round(opts.pre_roll_ms * SAMPLE_RATE / 1000.0)
+        stream_first_voiced = (
+            _first_voiced_sample(full_pcm, vad=vad, max_sample=pre_roll_samples)
+            if own_host
+            else pre_roll_samples
+        )
         endpoint_tail_s = (
             0.0
             if opts.speculate_ms == 0
@@ -1962,10 +2130,14 @@ def run_live_manifest(
         )
 
         for commit_t, commit in speech_commits:
-            onset_s = (
-                min(commit.end_sample, commit.start_sample + pre_roll_samples)
-                / SAMPLE_RATE
-            )
+            if own_host and commit.start_sample == 0:
+                # At sample 0 there is no pre-roll before the stream start; use actual first voiced sample.
+                onset_s = min(commit.end_sample, stream_first_voiced) / SAMPLE_RATE
+            else:
+                onset_s = (
+                    min(commit.end_sample, commit.start_sample + pre_roll_samples)
+                    / SAMPLE_RATE
+                )
             final_first = _first_token(commit.text, language)
             utter_partials = partials_by_index.get(commit.index, [])
             in_time = [
@@ -2050,19 +2222,47 @@ def run_live_manifest(
                     stable_revised += 1
 
         # Entity recall, embedded-word scoring, and category slices across clips.
+        # Partition hypothesis tokens across clips via alignment so a single commit spanning
+        # multiple clips (e.g. under ContinuousVad) is never double-counted per category.
+        clip_raw_refs = [_tokenize_raw(span["reference"], language) for span in clip_spans]
+        clip_norm_refs = [_tokenize_normalized(span["reference"], language) for span in clip_spans]
+        any_multi_clip_commit = any(
+            sum(1 for span in clip_spans if c.start_sample < span["end"] and c.end_sample > span["start"]) > 1
+            for _, c in speech_commits
+            if c.text
+        )
+        if any_multi_clip_commit and len(clip_spans) > 1:
+            partitioned_raw_hyps = _partition_hyp_tokens_by_clips(
+                clip_raw_refs, _tokenize_raw(full_hyp, language)
+            )
+            partitioned_norm_hyps = _partition_hyp_tokens_by_clips(
+                clip_norm_refs, _tokenize_normalized(full_hyp, language)
+            )
+        else:
+            partitioned_raw_hyps = None
+            partitioned_norm_hyps = None
+
         entity_totals: dict[str, list[int]] = {}
         group_embedded_correct = 0
         group_embedded_total = 0
         group_category_buckets: dict[str, dict[str, Any]] = {}
-        for span in clip_spans:
-            # Attribute speech commits overlapping this clip for per-clip scoring.
-            clip_hyp = join_transcript(
-                c.text
-                for _, c in speech_commits
-                if c.text
-                and c.start_sample < span["end"]
-                and c.end_sample > span["start"]
-            )
+        for clip_idx, span in enumerate(clip_spans):
+            # Attribute speech commits overlapping this clip for per-clip entity recall.
+            if partitioned_norm_hyps is not None:
+                clip_raw_hyp = partitioned_raw_hyps[clip_idx]  # type: ignore[index]
+                clip_norm_hyp = partitioned_norm_hyps[clip_idx]
+                clip_hyp = " ".join(clip_norm_hyp)
+            else:
+                clip_hyp = join_transcript(
+                    c.text
+                    for _, c in speech_commits
+                    if c.text
+                    and c.start_sample < span["end"]
+                    and c.end_sample > span["start"]
+                )
+                clip_raw_hyp = _tokenize_raw(clip_hyp, language)
+                clip_norm_hyp = _tokenize_normalized(clip_hyp, language)
+
             for cat, labels in span["entities"].items():
                 if not labels:
                     continue
@@ -2081,18 +2281,8 @@ def run_live_manifest(
                 group_embedded_total += emb_t
 
             if span["categories"]:
-                c_raw = asdict(
-                    _score_tokens(
-                        _tokenize_raw(span["reference"], language),
-                        _tokenize_raw(clip_hyp, language),
-                    )
-                )
-                c_norm = asdict(
-                    _score_tokens(
-                        _tokenize_normalized(span["reference"], language),
-                        _tokenize_normalized(clip_hyp, language),
-                    )
-                )
+                c_raw = asdict(_score_tokens(clip_raw_refs[clip_idx], clip_raw_hyp))
+                c_norm = asdict(_score_tokens(clip_norm_refs[clip_idx], clip_norm_hyp))
                 for cat_name in span["categories"]:
                     for target_map in (group_category_buckets, all_category_buckets):
                         slot = target_map.setdefault(
