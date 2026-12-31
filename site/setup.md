@@ -11,7 +11,7 @@ This runbook provides exact, deterministic commands to install, verify, and inte
 ## Path 1 — Install the TypeScript package (no Python required)
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf
+npm install https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/d236df172b820b46ea620ab14ab0fe040335f4ad
 ```
 
 ### Smoke verification (Node 24+ ESM)

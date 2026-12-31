@@ -56,7 +56,7 @@ In TypeScript, createVoiceSession caps queued events (default 256) and returns {
 
 ### How do I install Open Local Voice Runtime v0.4.0?
 
-Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demos first by cloning the repo and running python3 examples/review_live.py --demo or python3 examples/full_flow.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/79e140fd08d04205c54b81bc35ac733355174ddf), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[sherpa]' for compact ONNX INT8 models, pip install '.[whisper]' for faster-whisper, or pip install . for PocketSphinx.
+Open Local Voice Runtime is not published on npm or PyPI. Try the 30-second model-free demos first by cloning the repo and running python3 examples/review_live.py --demo or python3 examples/full_flow.py --demo. Install the TypeScript package from its pinned GitHub tarball URL (https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/d236df172b820b46ea620ab14ab0fe040335f4ad), or in Python 3.10+ run pip install '.[mlx]' on Apple silicon, pip install '.[sherpa]' for compact ONNX INT8 models, pip install '.[whisper]' for faster-whisper, or pip install . for PocketSphinx.
 
 ### Which runtimes, operating systems, and engines are verified?
 
