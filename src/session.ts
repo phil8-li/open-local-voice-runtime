@@ -134,10 +134,10 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
   const counts = { viewErrors: 0, resyncs: 0, statusErrors: 0, deliveryErrors: 0, reviseErrors: 0, delivered: 0, revised: 0,
     lockEdited: 0, lockSent: 0, lockLeft: 0, lockCancelled: 0 }
   const commits: LongAudioSegment[] = [], reviews = new Map<number, ReviewSnapshot>()
-  let state: SessionState = 'recording', seq = 0, elapsedMs = 0
+  let state: SessionState = 'recording', seq = 0, elapsedMs = 0, suspended = false
   let partial: LongAudioSegment | null = null, problem: LongAudioError | null = null, end: LongAudioEndEvent | null = null
   const outbox = new Set<number>()
-  let blocked = false, retrying = false
+  let blocked = false, retrying = false, lastUndelivered = 0
   const indexes = () => Object.freeze(blocked ? [...outbox] : [])
   const snapshot = (): SessionSnapshot => envelope({ seq, recordingId, target, state, partial, problem, end,
     commits: Object.freeze(commits.slice()), reviews: Object.freeze([...reviews.values()]), undelivered: indexes() })
@@ -146,7 +146,9 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
   // ring as every other listener and catches up with a snapshot if it falls off.
   type View = { id: string; listener: Listener; cursor: number; busy: boolean }
   const views = new Map<string, View>(), subscriptions = new Map<Listener, View>()
-  const log: SessionUpdate[] = []
+  // Store only the sequence number for delivery updates; materialize the index array on read
+  // so a long outage does not store O(N^2) copies in the ring buffer.
+  const log: (SessionUpdate | number)[] = []
   let nextId = 0
   function detach(id: string): boolean {
     const view = views.get(id)
@@ -163,8 +165,12 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
           first = snapshot()
           counts.resyncs++
         }
-        const update: SessionUpdate = first ? envelope({ seq: first.seq, kind: 'snapshot' as const, target, value: first })
-          : log[(view.cursor + 1) % history]
+        const entry = log[(view.cursor + 1) % history]
+        const update: SessionUpdate = first
+          ? envelope({ seq: first.seq, kind: 'snapshot' as const, target, value: first })
+          : typeof entry === 'number'
+            ? envelope({ seq: entry, kind: 'delivery' as const, target, value: indexes() })
+            : entry
         first = undefined
         view.cursor = update.seq
         await view.listener(update)
@@ -187,7 +193,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
   function emit<K extends keyof Values>(kind: K, value: Values[K]): void {
     seq++
     if (!views.size) return
-    log[seq % history] = envelope({ seq, kind, target, value }) as SessionUpdate
+    log[seq % history] = kind === 'delivery' ? seq : envelope({ seq, kind, target, value }) as SessionUpdate
     for (const view of views.values()) if (!view.busy) void read(view)
   }
 
@@ -238,12 +244,20 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
   const delivery = (i: number, displayText = reviews.get(i)?.displayText ?? commits[i].text): Delivery =>
     envelope({ recordingId, target, commit: commits[i], displayText })
   const undelivered = () => indexes().map(i => delivery(i))
+  function emitDelivery(): void {
+    const count = blocked ? outbox.size : 0
+    emit('delivery', [])
+    if (count !== lastUndelivered) {
+      lastUndelivered = count
+      notify()
+    }
+  }
   function takeUndelivered(): Delivery[] {
     const items = undelivered()
     if (items.length) {
       outbox.clear()
       blocked = retrying = false
-      emit('delivery', indexes())
+      emitDelivery()
       changed()
     }
     return items
@@ -252,7 +266,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
     retrying = false
     if (!outbox.size || blocked) return
     blocked = true
-    emit('delivery', indexes())
+    emitDelivery()
   }
   function replace(i: number): void {
     if (deliverWhen === 'committed' && revise && accepted.has(i) && !locked.has(i) && !allLocked) {
@@ -294,7 +308,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
         counts.delivered++
         if (blocked) {
           if (!outbox.size) blocked = retrying = false
-          emit('delivery', indexes())
+          emitDelivery()
         }
         if (revise) accepted.add(i)
         if (reviews.has(i) && reviews.get(i)!.displayText !== sent.displayText) replace(i)
@@ -361,7 +375,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
     if (!segment.text || (segment.kind && segment.kind !== 'speech')) return
     if (deliver && i >= deliveredThrough) {
       outbox.add(i)
-      if (blocked) emit('delivery', indexes())
+      if (blocked) emitDelivery()
       void drain()
     }
     if (controller) {
@@ -383,7 +397,11 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
         emit('problem', problem)
       }
     } else problem = null
-    if (next === 'recording' && (state === 'suspended' || state === 'finishing')) return
+    if (next === 'recording' && state === 'finishing') return
+    if (next === 'recording' && suspended) {
+      transition('suspended')
+      return
+    }
     if (next !== 'recording') partial = null
     if (!end && (next === 'completed' || next === 'cancelled' || next === 'failed')) {
       if (!idle() || controller?.stats().pending) {
@@ -470,10 +488,19 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
   return {
     push, level, attach, detach, status, undelivered, retryUndelivered, takeUndelivered, lock, stop, cancel,
     undo: i => show(i, 'undo'), redo: i => show(i, 'redo'),
-    suspend() { if (state === 'recording') transition('suspended') },
+    suspend() {
+      if (state === 'recording') {
+        suspended = true
+        transition('suspended')
+      } else if (state === 'recoverable' || state === 'loading') {
+        suspended = true
+      }
+    },
     resume() {
-      if (state === 'suspended') transition('recording')
-      else if (state === 'recoverable') sync(ledger.resume())
+      if (state === 'suspended') {
+        suspended = false
+        transition('recording')
+      } else if (state === 'recoverable') sync(ledger.resume())
     },
     stats: () => ({ ...counts, commits: commits.length, attachedViews: views.size, undeliveredCount: blocked ? outbox.size : 0,
       pendingReviews: controller?.stats().pending ?? 0, pendingDeliveries: (blocked && !retrying ? 0 : outbox.size) + replacements.length }),

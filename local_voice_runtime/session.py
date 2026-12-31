@@ -14,7 +14,7 @@ from time import monotonic
 from typing import Literal, Union, get_args
 
 from .contracts import (
-    AudioSpool, Commit, CommitStore, End, EngineFactory, ErrorCode, Event, LiveOptions, Partial, Problem, Vad,
+    AudioSpool, Commit, CommitStore, End, EngineFactory, Event, LiveOptions, Partial, Problem, Vad,
 )
 from .live import EngineHost, LiveReport, LiveSession
 from .review import ReviewController, Reviewer, ReviewSnapshot, ReviewTerm
@@ -86,16 +86,9 @@ class _Report(LiveReport):
         return f"LiveReport(state={self.state}, commits={self.commits}, gaps={self.gaps})"
 
 
-def _safe_problem(problem: Problem) -> Problem:
-    # An external engine can put arbitrary words or a file name in its exception detail and hint.
-    code = problem.code if problem.code in get_args(ErrorCode) else "engine-failed"
-    hint = "Resolve the problem and resume" if problem.recoverable else "Check the recording settings and restart"
-    return Problem(code, code, problem.recoverable, problem.retry_from_sample, hint)
-
-
 def _report(report: LiveReport) -> LiveReport:
     return _Report(report.state, report.end_sample, report.confirmed_sample, report.commits, report.gaps,
-                   report.text, _safe_problem(report.problem) if report.problem is not None else None)
+                   report.text, report.problem)
 
 
 class SessionHub:
@@ -122,7 +115,9 @@ class SessionHub:
         self.problem: Problem | None = None
         self.end: End | None = None
         self.undelivered: tuple[int, ...] = ()
-        self._log: deque[SessionUpdate] = deque(maxlen=_LOG_SIZE)
+        # Store only the sequence number for delivery updates; materialize the index tuple on read so
+        # a long outage stays O(N) instead of O(N * log_size).
+        self._log: deque[SessionUpdate | int] = deque(maxlen=_LOG_SIZE)
 
     @property
     def target(self) -> str:
@@ -137,7 +132,10 @@ class SessionHub:
             return None
         if seq < self.seq - len(self._log):
             return SessionUpdate(self.seq, "snapshot", self.target, self.snapshot())
-        return self._log[seq - self.seq]
+        entry = self._log[seq - self.seq]
+        if type(entry) is int:
+            return SessionUpdate(entry, "delivery", self.target, self.undelivered)
+        return entry
 
     def _publish(self, kind: UpdateKind, value: _Value) -> SessionUpdate:
         self.seq += 1
@@ -149,8 +147,9 @@ class SessionHub:
         if state not in get_args(SessionState):
             raise ValueError("Unknown session state")
         if self.end is None and self.state != state:
+            was_recoverable = self.state == "recoverable"
             self.state = state
-            if state == "recording":
+            if state == "recording" or (was_recoverable and state == "suspended"):
                 self.problem = None
             self._publish("state", state)
 
@@ -174,7 +173,7 @@ class SessionHub:
             return self._publish("commit", event)
         if isinstance(event, Problem):
             self.partial = None
-            self.problem = _safe_problem(event)
+            self.problem = event
             if event.recoverable:
                 self.transition("recoverable")
             return self._publish("problem", self.problem)
@@ -189,7 +188,8 @@ class SessionHub:
     def mark_undelivered(self, indexes: tuple[int, ...]) -> None:
         if indexes != self.undelivered:
             self.undelivered = indexes
-            self._publish("delivery", indexes)
+            self.seq += 1
+            self._log.append(self.seq)
 
     def delivery(self, index: int, *, raw: bool = False) -> Delivery:
         commit = self.commits[index]
@@ -256,8 +256,10 @@ class RecordingSession:
             reviewer, terms=review_terms, timeout_ms=review_timeout_ms, on_change=self._on_review,
         )
         self._accepted = self._elapsed = 0
+        self._suspended = False
         self._on_status = on_status
         self._statuses: deque[SessionStatus] = deque(maxlen=_LOG_SIZE)
+        self._status_running = False
         self._counts = dict.fromkeys(("view_errors", "resyncs", "status_errors", "delivery_errors", "revise_errors",
                                       "delivered", "revised", *("lock_" + reason for reason in _REASONS)), 0)
         self._pending_end: End | None = None
@@ -273,12 +275,11 @@ class RecordingSession:
             self._live = LiveSession(engine, vad=vad, options=options, recording_id=recording_id, store=store,
                                      spool=spool, on_event=self._on_event, on_level=self._on_level)
             for commit in self._hub.commits:
-                self._schedule(commit)
+                self._schedule(commit, replay=True)
             if deliver is not None:
                 self._start_destination()
             if on_status is not None:
                 self._status_changed()
-                _worker("status", self._status_loop).start()
 
     @property
     def target(self) -> str:
@@ -366,13 +367,14 @@ class RecordingSession:
             self._status_changed()
             if self._review is not None:
                 self._review.close()
-        # Idle workers exit after End. A later retry, undo or redo can still produce an update.
+        # Idle workers exit after End, or an abandoned worker can be detached on stop timeout.
+        # A later retry, undo or redo can still produce work or updates.
         if self._hub.end is not None:
             for name, view in self._views.items():
                 if not view.running and view.seq < self._hub.seq:
                     self._start_view(name, view)
-            if self._destination is None and self._work_ready():
-                self._start_destination()
+        if self._deliver is not None and self._destination is None and self._work_ready():
+            self._start_destination()
         self._changed.notify_all()
 
     def status(self) -> SessionStatus:
@@ -384,16 +386,32 @@ class RecordingSession:
     def _status_changed(self, *, meter: bool = False) -> None:
         if self._on_status is None:
             return
-        if meter and self._statuses and self._statuses[-1].state == self._hub.state:
+        current = self.status()
+        if (
+            meter
+            and self._statuses
+            and self._statuses[-1].state == current.state
+            and self._statuses[-1].undelivered_count == current.undelivered_count
+        ):
             self._statuses.pop()  # A slow status listener only needs the latest level.
-        self._statuses.append(self.status())
+        self._statuses.append(current)
+        if not self._status_running:
+            self._status_running = True
+            _worker("status", self._status_loop).start()
         self._changed.notify_all()
+
+    def _set_undelivered(self, indexes: tuple[int, ...]) -> None:
+        before = len(self._hub.undelivered)
+        self._hub.mark_undelivered(indexes)
+        if len(self._hub.undelivered) != before:
+            self._status_changed()
 
     def _status_loop(self) -> None:
         while True:
             with self._changed:
                 self._changed.wait_for(lambda: self._statuses or self._hub.end is not None)
                 if not self._statuses:
+                    self._status_running = False
                     return
                 status = self._statuses.popleft()
             try:
@@ -402,6 +420,7 @@ class RecordingSession:
                 with self._changed:
                     self._on_status = None
                     self._statuses.clear()
+                    self._status_running = False
                     self._counts["status_errors"] += 1
                 return
 
@@ -415,7 +434,7 @@ class RecordingSession:
              timeout: float | None = 0) -> bool:
         with self._input:
             with self._changed:
-                if self._hub.state in ("suspended", "finishing") or self._hub.end is not None:
+                if self._suspended or self._hub.state in ("suspended", "finishing") or self._hub.end is not None:
                     return False
             before = self._live.next_sample
             if not self._live.feed(pcm, start_sample=start_sample, timeout=timeout):
@@ -438,18 +457,26 @@ class RecordingSession:
     def suspend(self) -> None:
         with self._input:
             with self._changed:
-                if self._hub.state != "recording":
+                if self._hub.state == "recording":
+                    self._suspended = True
+                    self._state("suspended")
+                elif self._hub.state in ("recoverable", "loading"):
+                    self._suspended = True
+                else:
                     return
-                self._state("suspended")
             self._live.flush()
 
     def resume(self, *, skip_utterance: bool = False) -> None:
         with self._input:
             with self._changed:
                 recover = self._hub.state == "recoverable"
-                if not recover and self._hub.state != "suspended":
+                if recover:
+                    self._state("suspended" if self._suspended else "recording")
+                elif self._hub.state == "suspended":
+                    self._suspended = False
+                    self._state("recording")
+                else:
                     return
-                self._state("recording")
             if recover:
                 self._live.resume(skip_utterance=skip_utterance)
 
@@ -468,7 +495,7 @@ class RecordingSession:
                 self._status_changed()
             self._wake()
 
-    def _schedule(self, commit: Commit) -> None:
+    def _schedule(self, commit: Commit, *, replay: bool = False) -> None:
         if commit.kind != "speech" or not commit.text:
             return
         index = commit.index
@@ -477,8 +504,8 @@ class RecordingSession:
             if self._abandon:
                 self._blocked = True
             if self._blocked:
-                self._hub.mark_undelivered(tuple(self._outstanding))
-        if self._review is not None:
+                self._set_undelivered(tuple(self._outstanding))
+        if self._review is not None and not replay:
             self._pending_reviews.add(index)
             if self._is_locked(index):
                 self._review.lock(str(index))
@@ -550,9 +577,14 @@ class RecordingSession:
 
     def _destination_loop(self) -> None:
         """One writer, including retries and in-place changes. Never hold the session lock across a call."""
+        me = threading.current_thread()
         while True:
             with self._changed:
+                if self._destination is not me:
+                    return
                 while not self._work_ready():
+                    if self._destination is not me:
+                        return
                     if self._hub.end is not None and not self._pending_reviews:
                         self._destination = None
                         return
@@ -576,11 +608,10 @@ class RecordingSession:
             except BaseException:
                 accepted = False
             with self._changed:
+                if self._destination is not me or generation != self._generation:
+                    # A stop deadline handed this item back to the host. Let this abandoned thread exit cleanly.
+                    return
                 self._busy = None
-                if generation != self._generation:
-                    # A stop deadline handed this item back to the host. Its late answer is no longer ours.
-                    self._wake()
-                    continue
                 if revision:
                     self._counts["revised" if accepted else "revise_errors"] += 1
                 elif index in self._outstanding:
@@ -596,7 +627,7 @@ class RecordingSession:
                     else:
                         self._counts["delivery_errors"] += 1
                         self._blocked, self._retry = True, False
-                    self._hub.mark_undelivered(tuple(self._outstanding) if self._blocked else ())
+                    self._set_undelivered(tuple(self._outstanding) if self._blocked else ())
                 self._wake()
 
     def undelivered(self) -> tuple[Delivery, ...]:
@@ -620,7 +651,7 @@ class RecordingSession:
             if result:
                 self._outstanding.clear()
                 self._retry = self._blocked = False
-                self._hub.mark_undelivered(())
+                self._set_undelivered(())
                 self._wake()
             return result
 
@@ -650,13 +681,14 @@ class RecordingSession:
 
     def _hold_delivery(self) -> None:
         self._generation += 1
+        self._destination = None
         self._busy = None
         self._abandon = True
         self._retry = False
         self._revisions.clear()
         if self._outstanding:
             self._blocked = True
-            self._hub.mark_undelivered(tuple(self._outstanding))
+            self._set_undelivered(tuple(self._outstanding))
         self._wake()
 
     def cancel(self) -> LiveReport:

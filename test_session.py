@@ -8,6 +8,7 @@ import random
 import struct
 import threading
 import time
+import tracemalloc
 import unittest
 
 from local_voice_runtime.contracts import Commit, EngineError, LiveOptions, Partial, Problem, commit_from_wire
@@ -49,6 +50,7 @@ class SessionTests(unittest.TestCase):
 
     def run_case(self, case):
         delivered, revised, views, listeners, ids = [], [], {}, {}, {}
+        statuses = []
         detached = set()
         answer = "accept"
 
@@ -60,9 +62,15 @@ class SessionTests(unittest.TestCase):
                 return True
             return False
 
+        def record_status(item):
+            pair = [item.state, item.undelivered_count]
+            if not statuses or statuses[-1] != pair:
+                statuses.append(pair)
+
         session = self.make(recording_id=case["recordingId"], target=case["target"], deliver=sink,
                             delivered_through=case["deliveredThrough"], deliver_when=case.get("deliverWhen", "committed"),
                             revise=lambda item: revised.append(key(item)) is None,
+                            on_status=record_status if "statuses" in case else None,
                             reviewer=GLOSSARY if case.get("review") else None)
         for step in case["steps"]:
             op = step["do"]
@@ -71,6 +79,11 @@ class SessionTests(unittest.TestCase):
                 line = step["line"]
                 if line["type"] == "input":
                     session._on_level(0, line["endSample"] // 16)
+                elif line["type"] == "error":
+                    session._on_event(Problem(
+                        line["reason"], line.get("detail", line["reason"]),
+                        line["recoverable"], line.get("retryFromSample", 0), line.get("retryHint", ""),
+                    ))
                 elif line.get("isFinal") or line["type"] == "gap":
                     session._on_event(commit_from_wire(line))
                 else:
@@ -124,6 +137,9 @@ class SessionTests(unittest.TestCase):
         status = session.status()
         self.assertEqual(dict(state=status.state, elapsedMs=status.elapsed_ms, attachedViews=status.attached_views,
                               undeliveredCount=status.undelivered_count), case["status"])
+        if "statuses" in case:
+            until(lambda: not session._statuses and statuses == case["statuses"])
+            self.assertEqual(statuses, case["statuses"])
         if "display" in case:
             self.assertEqual(session.snapshot().reviews[0].display_text, case["display"])
             if session.undelivered():
@@ -391,21 +407,118 @@ class SessionTests(unittest.TestCase):
         self.assertEqual([u.kind for u in updates[-3:]], ["review", "delivery", "end"])
         self.assertEqual(session.undelivered()[0].display_text, "roadmap")
 
-    def test_untrusted_engine_problem_and_cancel(self):
+    def test_engine_problem_preserves_actionable_hint_and_suspend_during_problem(self):
+        fail = [True]
+
         class Broken(Markers):
             def run(self, request):
-                if request.final:
-                    raise EngineError("engine-failed", "private words", "private destination")
+                if request.final and fail[0]:
+                    raise EngineError("engine-failed", "RuntimeError", "Install the Python module demo")
                 return super().run(request)
 
         session = self.make(Broken)
-        session.feed(tone(3000))
-        result = session.stop(5)
-        self.assertEqual(result.state, "recoverable")
-        self.assertNotIn("private", repr(result.problem))
-        self.assertNotIn("private", repr(session.snapshot().problem))
-        self.assertEqual(session.cancel().state, "cancelled")
-        self.assertFalse(session.feed(tone(3000)))
+        self.assertTrue(session.feed(tone(3000, (10, 5))))
+        session.suspend()
+        until(lambda: session.status().state == "recoverable")
+        self.assertEqual(session.snapshot().problem.detail, "RuntimeError")
+        self.assertIn("resume(skip_utterance=True)", session.snapshot().problem.hint)
+        # Already suspended before problem, or calling suspend() during recoverable, must refuse feed().
+        session.suspend()
+        self.assertEqual(session.status().state, "recoverable")
+        self.assertFalse(session.feed(tone(1600)))
+        fail[0] = False
+        # First resume resolves the problem and returns to suspended (still refusing feed).
+        session.resume()
+        self.assertEqual(session.status().state, "suspended")
+        self.assertFalse(session.feed(tone(1600)))
+        # Second resume resumes recording.
+        session.resume()
+        self.assertEqual(session.status().state, "recording")
+        self.assertTrue(session.feed(tone(2000, (10, 6))))
+        report = session.stop(5)
+        self.assertEqual((report.state, report.text), ("completed", "5 6"))
+        self.assertFalse(session.feed(tone(1600)))
+
+    def test_retry_after_stuck_destination_uses_new_worker(self):
+        hang, entered = threading.Event(), threading.Event()
+        mode, inserted = ["hang"], []
+
+        def deliver(item):
+            if mode[0] == "hang":
+                entered.set()
+                hang.wait(10)
+                return True
+            inserted.append(item.commit.index)
+            return True
+
+        session = self.make(deliver=deliver)
+        self.addCleanup(hang.set)
+        session._on_event(speech(0))
+        self.assertTrue(entered.wait(5))
+        self.assertEqual(session.stop(0.1).state, "completed")
+        self.assertEqual([d.commit.index for d in session.undelivered()], [0])
+        mode[0] = "ok"
+        # Retry must not wait on the still-stuck old destination thread.
+        with ThreadPoolExecutor(1) as pool:
+            self.assertEqual(pool.submit(session.retry_undelivered).result(3), 0)
+        self.assertEqual(inserted, [0])
+        self.assertEqual(session.undelivered(), ())
+        # Releasing the old stuck thread later must not corrupt state or duplicate delivery.
+        hang.set()
+        time.sleep(0.05)
+        self.assertEqual(inserted, [0])
+        self.assertEqual(session.stats()["delivered"], 1)
+
+    def test_long_outage_hub_memory_stays_bounded(self):
+        tracemalloc.start()
+        try:
+            hub = SessionHub(target="doc")
+            undelivered: list[int] = []
+            for i in range(10000):
+                hub.push(Commit(i, i + 1, i, "speech", text="x"))
+                undelivered.append(i)
+                hub.mark_undelivered(tuple(undelivered))
+            current_bytes, _ = tracemalloc.get_traced_memory()
+            self.assertLess(current_bytes, 5 * 1024 * 1024)
+            update = hub.after(hub.seq - 1)
+            self.assertEqual((update.kind, len(update.value)), ("delivery", 10000))
+        finally:
+            tracemalloc.stop()
+
+    def test_headless_status_reports_delivery_failure_and_post_stop_take(self):
+        seen = []
+
+        def on_status(item):
+            pair = (item.state, item.undelivered_count)
+            if not seen or seen[-1] != pair:
+                seen.append(pair)
+
+        session = self.make(deliver=lambda _: False, on_status=on_status)
+        session.feed(tone(2000, (10, 2)))
+        session.suspend()
+        until(lambda: session.status().undelivered_count == 1)
+        until(lambda: ("suspended", 1) in seen)
+        self.assertEqual(session.stop(5).state, "completed")
+        self.assertEqual(len(session.take_undelivered()), 1)
+        until(lambda: seen[-1] == ("completed", 0))
+
+    def test_journal_reopen_does_not_re_review_stored_commits(self):
+        store, reviewed_texts = MemoryStore(), []
+
+        def reviewer(request):
+            reviewed_texts.append(request.text)
+            return GLOSSARY(request)
+
+        for i in range(25):
+            store.append(speech(i, f"road map {i}"))
+        session = self.make(store=store, delivered_through=25, reviewer=reviewer)
+        self.assertEqual(session.snapshot().reviews, ())
+        self.assertEqual(reviewed_texts, [])
+        session._on_event(speech(25, "road map"))
+        until(lambda: not session.stats()["pending_reviews"])
+        self.assertEqual(reviewed_texts, ["road map"])
+        self.assertEqual(len(session.snapshot().reviews), 1)
+        self.assertEqual(session.snapshot().reviews[0].display_text, "roadmap")
 
     def test_privacy_and_validation(self):
         for target in (None, "", "界" * 171, "\ud800"):
@@ -533,10 +646,11 @@ class SessionTests(unittest.TestCase):
     def test_partial_cleared_when_input_becomes_recoverable(self):
         hub = SessionHub(target="doc")
         hub.push(Partial(0, 2000, 0, 0, "", "word"))
-        hub.push(Problem("engine-failed", "private", True, 0, "private"))
+        problem = Problem("engine-failed", "RuntimeError", True, 0, "Install module")
+        hub.push(problem)
         self.assertEqual(hub.snapshot().state, "recoverable")
         self.assertIsNone(hub.snapshot().partial)
-        self.assertNotIn("private", repr(hub.snapshot().problem))
+        self.assertEqual(hub.snapshot().problem, problem)
 
     def test_session_hub_is_deterministic(self):
         hub = SessionHub(target="doc")

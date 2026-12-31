@@ -50,14 +50,16 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
     const counts = { viewErrors: 0, resyncs: 0, statusErrors: 0, deliveryErrors: 0, reviseErrors: 0, delivered: 0, revised: 0,
         lockEdited: 0, lockSent: 0, lockLeft: 0, lockCancelled: 0 };
     const commits = [], reviews = new Map();
-    let state = 'recording', seq = 0, elapsedMs = 0;
+    let state = 'recording', seq = 0, elapsedMs = 0, suspended = false;
     let partial = null, problem = null, end = null;
     const outbox = new Set();
-    let blocked = false, retrying = false;
+    let blocked = false, retrying = false, lastUndelivered = 0;
     const indexes = () => Object.freeze(blocked ? [...outbox] : []);
     const snapshot = () => envelope({ seq, recordingId, target, state, partial, problem, end,
         commits: Object.freeze(commits.slice()), reviews: Object.freeze([...reviews.values()]), undelivered: indexes() });
     const views = new Map(), subscriptions = new Map();
+    // Store only the sequence number for delivery updates; materialize the index array on read
+    // so a long outage does not store O(N^2) copies in the ring buffer.
     const log = [];
     let nextId = 0;
     function detach(id) {
@@ -76,8 +78,12 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
                     first = snapshot();
                     counts.resyncs++;
                 }
-                const update = first ? envelope({ seq: first.seq, kind: 'snapshot', target, value: first })
-                    : log[(view.cursor + 1) % history];
+                const entry = log[(view.cursor + 1) % history];
+                const update = first
+                    ? envelope({ seq: first.seq, kind: 'snapshot', target, value: first })
+                    : typeof entry === 'number'
+                        ? envelope({ seq: entry, kind: 'delivery', target, value: indexes() })
+                        : entry;
                 first = undefined;
                 view.cursor = update.seq;
                 await view.listener(update);
@@ -107,7 +113,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
         seq++;
         if (!views.size)
             return;
-        log[seq % history] = envelope({ seq, kind, target, value });
+        log[seq % history] = kind === 'delivery' ? seq : envelope({ seq, kind, target, value });
         for (const view of views.values())
             if (!view.busy)
                 void read(view);
@@ -164,12 +170,20 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
     const waiters = new Set();
     const delivery = (i, displayText = reviews.get(i)?.displayText ?? commits[i].text) => envelope({ recordingId, target, commit: commits[i], displayText });
     const undelivered = () => indexes().map(i => delivery(i));
+    function emitDelivery() {
+        const count = blocked ? outbox.size : 0;
+        emit('delivery', []);
+        if (count !== lastUndelivered) {
+            lastUndelivered = count;
+            notify();
+        }
+    }
     function takeUndelivered() {
         const items = undelivered();
         if (items.length) {
             outbox.clear();
             blocked = retrying = false;
-            emit('delivery', indexes());
+            emitDelivery();
             changed();
         }
         return items;
@@ -179,7 +193,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
         if (!outbox.size || blocked)
             return;
         blocked = true;
-        emit('delivery', indexes());
+        emitDelivery();
     }
     function replace(i) {
         if (deliverWhen === 'committed' && revise && accepted.has(i) && !locked.has(i) && !allLocked) {
@@ -232,7 +246,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
                 if (blocked) {
                     if (!outbox.size)
                         blocked = retrying = false;
-                    emit('delivery', indexes());
+                    emitDelivery();
                 }
                 if (revise)
                     accepted.add(i);
@@ -316,7 +330,7 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
         if (deliver && i >= deliveredThrough) {
             outbox.add(i);
             if (blocked)
-                emit('delivery', indexes());
+                emitDelivery();
             void drain();
         }
         if (controller) {
@@ -341,8 +355,12 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
         }
         else
             problem = null;
-        if (next === 'recording' && (state === 'suspended' || state === 'finishing'))
+        if (next === 'recording' && state === 'finishing')
             return;
+        if (next === 'recording' && suspended) {
+            transition('suspended');
+            return;
+        }
         if (next !== 'recording')
             partial = null;
         if (!end && (next === 'completed' || next === 'cancelled' || next === 'failed')) {
@@ -440,11 +458,20 @@ export function createRecordingSession({ recordingId, target, deliver, deliverWh
     return {
         push, level, attach, detach, status, undelivered, retryUndelivered, takeUndelivered, lock, stop, cancel,
         undo: i => show(i, 'undo'), redo: i => show(i, 'redo'),
-        suspend() { if (state === 'recording')
-            transition('suspended'); },
+        suspend() {
+            if (state === 'recording') {
+                suspended = true;
+                transition('suspended');
+            }
+            else if (state === 'recoverable' || state === 'loading') {
+                suspended = true;
+            }
+        },
         resume() {
-            if (state === 'suspended')
+            if (state === 'suspended') {
+                suspended = false;
                 transition('recording');
+            }
             else if (state === 'recoverable')
                 sync(ledger.resume());
         },

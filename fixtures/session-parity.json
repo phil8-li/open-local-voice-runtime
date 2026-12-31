@@ -241,6 +241,46 @@
       "review": true,
       "display": "roadmap",
       "deliverWhen": "reviewed"
+    },
+    {
+      "id": "suspend-during-recoverable",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "attach", "view": "a"},
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 16000}},
+        {"do": "line", "line": {"type": "error", "recordingId": "r", "reason": "engine-failed", "detail": "RuntimeError", "recoverable": true, "retryFromSample": 0, "retryHint": "Call resume()"}},
+        {"do": "suspend"},
+        {"do": "resume"},
+        {"do": "resume"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}}
+      ],
+      "delivered": [[0, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 1000, "attachedViews": 1, "undeliveredCount": 0},
+      "statuses": [["recording", 0], ["recoverable", 0], ["suspended", 0], ["recording", 0]],
+      "views": {"a": [[0, "snapshot"], [1, "state"], [2, "problem"], [3, "state"], [4, "state"], [5, "commit"]]}
+    },
+    {
+      "id": "status-on-delivery-failure",
+      "recordingId": "r",
+      "target": "doc",
+      "deliveredThrough": 0,
+      "steps": [
+        {"do": "line", "line": {"type": "input", "recordingId": "r", "endSample": 32000}},
+        {"do": "sink", "answer": "refuse"},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 0, "startSample": 0, "endSample": 16000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "line", "line": {"type": "transcript", "recordingId": "r", "segmentIndex": 1, "startSample": 16000, "endSample": 32000, "revision": 0, "text": "ready", "isFinal": true, "kind": "speech", "forced": false, "revised": false}},
+        {"do": "sink", "answer": "accept"},
+        {"do": "retry"}
+      ],
+      "delivered": [[0, "doc", "ready"], [1, "doc", "ready"]],
+      "revised": [],
+      "undelivered": [],
+      "status": {"state": "recording", "elapsedMs": 2000, "attachedViews": 0, "undeliveredCount": 0},
+      "statuses": [["recording", 0], ["recording", 1], ["recording", 2], ["recording", 1], ["recording", 0]]
     }
   ],
   "levels": [

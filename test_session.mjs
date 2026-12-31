@@ -18,11 +18,16 @@ const indexes = deliveries => deliveries.map(d => d.commit.segmentIndex)
 const tuple = d => [d.commit.segmentIndex, d.target, d.displayText]
 
 for (const c of data.cases) test(`session parity: ${c.id}`, async () => {
-  const delivered = [], revised = [], views = {}, ids = {}, listeners = {}
+  const delivered = [], revised = [], views = {}, ids = {}, listeners = {}, statuses = []
   let answer = 'accept'
   const session = createRecordingSession({
     recordingId: c.recordingId, target: c.target, deliveredThrough: c.deliveredThrough,
     review: c.review ? review : undefined, deliverWhen: c.deliverWhen,
+    onStatus: c.statuses ? s => {
+      const pair = [s.state, s.undeliveredCount]
+      const prev = statuses.at(-1)
+      if (!prev || prev[0] !== pair[0] || prev[1] !== pair[1]) statuses.push(pair)
+    } : undefined,
     deliver(d) {
       if (answer === 'throw') throw new Error('refusal')
       if (answer === 'refuse') return false
@@ -62,6 +67,10 @@ for (const c of data.cases) test(`session parity: ${c.id}`, async () => {
   const { level, target, ...status } = session.status()
   assert.deepEqual(status, c.status)
   assert.equal(target, c.target)
+  if (c.statuses) {
+    await turn()
+    assert.deepEqual(statuses, c.statuses)
+  }
   if (c.display) {
     assert.equal(session.attach(() => {}).snapshot.reviews[0].displayText, c.display)
     if (c.undelivered.length) assert.equal(session.undelivered()[0].displayText, c.display)
@@ -409,4 +418,25 @@ test('stats, wire problems, thrown errors and inspected session expose no privat
   assert.equal(JSON.stringify(session.stats()).includes(secret), false)
   assert.equal(Object.values(session.stats()).every(Number.isFinite), true)
   assert.equal(session.stats().viewErrors, 1)
+})
+
+test('long outage with an attached view keeps delivery updates bounded and reports onStatus', async () => {
+  const seen = [], statuses = []
+  const session = createRecordingSession({
+    ...base,
+    deliver: () => false,
+    onStatus: s => statuses.push([s.state, s.undeliveredCount]),
+  })
+  session.attach(u => seen.push(u))
+  session.push(input(5000))
+  for (let i = 0; i < 5000; i++) session.push(line(i, 'x'))
+  await turn()
+  assert.equal(session.status().undeliveredCount, 5000)
+  assert.equal(statuses.at(-1)[1], 5000)
+  assert.equal(seen.at(-1).kind, 'delivery')
+  assert.equal(seen.at(-1).value.length, 5000)
+  assert.equal(session.takeUndelivered().length, 5000)
+  await turn()
+  assert.equal(statuses.at(-1)[1], 0)
+  session.cancel()
 })
