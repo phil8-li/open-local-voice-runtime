@@ -42,7 +42,9 @@
     { "source": "三", "target": "山", "keys": ["sn", "sn"], "accepted": false },
     { "source": "四", "target": "是", "keys": ["s", "s"], "accepted": false },
     { "source": "$5", "target": "$6", "keys": ["5", "6"], "accepted": false },
-    { "source": "no", "target": "know", "keys": ["n", "n"], "accepted": false }
+    { "source": "no", "target": "know", "keys": ["n", "n"], "accepted": false },
+    { "source": "road map", "target": "RoadMap\u200b", "keys": ["rtmp", "rtmp"], "accepted": false },
+    { "source": "road map", "target": "RoadMap\ufeff", "keys": ["rtmp", "rtmp"], "accepted": false }
   ],
   "cases": [
     {
@@ -313,6 +315,22 @@
           "edited": "we saw an banana on the desk",
           "now": 250,
           "returns": ["not-similar"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "road map",
+          "edited": "RoadMap\u200b",
+          "now": 260,
+          "returns": ["protected"]
+        },
+        {
+          "do": "learn",
+          "recordingId": "r1",
+          "recognized": "road map",
+          "edited": "RoadMap\ufeff",
+          "now": 270,
+          "returns": ["protected"]
         }
       ],
       "phrases": { "context": "", "now": 300, "returns": [] },

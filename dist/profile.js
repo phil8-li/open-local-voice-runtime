@@ -70,7 +70,35 @@ const HAS_LATIN = /[A-Za-z\u00c0-\u024f]/;
 const HAS_DIGIT = /[0-9\uff10-\uff19]/;
 const CJK_BMP = /[\u3400-\u9fff]/;
 const NON_SOUND_CHARS = /[^0-9a-z\u00c0-\u024f\u3400-\u9fff]/g;
-const HIDDEN = /[\u0000-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ud800-\udfff\ufdd0-\ufdef\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\ufffe\uffff]/;
+const HIDDEN = /(?! )[\s\p{Cc}\p{NChar}\p{DI}\u2800\ufff9-\ufffb]/u;
+function hasLoneSurrogate(s) {
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff) {
+            const next = s.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff)
+                i++;
+            else
+                return true;
+        }
+        else if (c >= 0xdc00 && c <= 0xdfff) {
+            return true;
+        }
+    }
+    return false;
+}
+function hasHidden(s) {
+    return hasLoneSurrogate(s) || HIDDEN.test(s);
+}
+function stripAsciiSpace(s) {
+    return s.replace(/^ +| +$/g, "");
+}
+function validateId(value, name) {
+    if (typeof value !== "string" || !value || hasHidden(value) || utf8ByteLength(value) > 256) {
+        throw new Error(`Expected ${name} to be a valid non-empty string up to 256 bytes`);
+    }
+    return value;
+}
 const KEY_REPLACES = [
     ["zh", "z"], ["ch", "c"], ["sh", "s"], ["ph", "f"], ["ck", "k"], ["wr", "r"], ["kn", "n"],
     ["wh", "w"], ["ght", "t"], ["dge", "j"], ["tion", "sn"], ["x", "ks"], ["qu", "k"], ["ng", "n"],
@@ -245,9 +273,11 @@ function checkGlossaryUsable(source, target) {
 function validatePhraseOnly(target) {
     if (typeof target !== "string")
         throw new Error("Expected target to be a string");
-    const clean = target.trim();
-    if (!clean || codePointLen(clean) > MAX_TERM_CHARS || HIDDEN.test(clean)) {
-        throw new Error("Term target is empty, too long, or contains hidden characters");
+    if (hasHidden(target))
+        throw new Error("Term target contains hidden or surrogate characters");
+    const clean = stripAsciiSpace(target);
+    if (!clean || codePointLen(clean) > MAX_TERM_CHARS) {
+        throw new Error("Term target is empty or too long");
     }
     const units = extractUnits(clean);
     if (!units.length || units.length > MAX_TERM_UNITS) {
@@ -255,7 +285,9 @@ function validatePhraseOnly(target) {
     }
 }
 function classifyPair(source, target) {
-    const src = source.trim(), tgt = target.trim();
+    if (hasHidden(source) || hasHidden(target))
+        return "protected";
+    const src = stripAsciiSpace(source), tgt = stripAsciiSpace(target);
     if (!src || !tgt || src === tgt)
         return "no-change";
     if (codePointLen(src) > MAX_TERM_CHARS || codePointLen(tgt) > MAX_TERM_CHARS)
@@ -275,7 +307,10 @@ export function areSimilarSounding(source, target) {
     return classifyPair(source, target) === "ok";
 }
 function normalizeContextWord(token) {
-    if (HAS_DIGIT.test(token))
+    if (!token || codePointLen(token) > MAX_TERM_CHARS || hasHidden(token) || HAS_DIGIT.test(token))
+        return null;
+    const units = extractUnits(token);
+    if (units.length !== 1 || units[0][0] !== 0 || units[0][1] !== token.length)
         return null;
     const low = token.toLowerCase();
     if (HAS_HAN.test(low))
@@ -425,9 +460,7 @@ function compareRecords(a, b) {
     return c !== 0 ? c : compareCodePoints(a.source ?? "", b.source ?? "");
 }
 export function createTermProfile(profileId, options = {}) {
-    if (typeof profileId !== "string" || !profileId || utf8ByteLength(profileId) > 256) {
-        throw new Error("Expected profileId to be a non-empty string up to 256 bytes");
-    }
+    validateId(profileId, "profileId");
     const store = options.store;
     const trackContext = options.trackContext ?? true;
     if (typeof trackContext !== "boolean")
@@ -439,7 +472,18 @@ export function createTermProfile(profileId, options = {}) {
         punctuationStyle: { active: null, pendingValue: null, pendingRecordingId: null },
         pauseParagraphs: { active: null, pendingValue: null, pendingRecordingId: null },
     };
-    let queue = Promise.resolve();
+    let chain = Promise.resolve();
+    let pendingError = null;
+    const enqueue = (op) => {
+        chain = chain.then(async () => {
+            try {
+                await op();
+            }
+            catch {
+                pendingError = new Error("Profile store operation failed");
+            }
+        });
+    };
     const termKey = (source, target) => `${source === null ? "\0" : source.toLowerCase()}\u0001${target}`;
     const toPublic = (r) => ({
         source: r.source,
@@ -516,7 +560,7 @@ export function createTermProfile(profileId, options = {}) {
         if (!store)
             return;
         const snapshot = exportData();
-        queue = queue.then(() => Promise.resolve(store.save(profileId, snapshot)));
+        enqueue(() => store.save(profileId, snapshot));
     };
     const exportData = () => {
         const sorted = [...terms.values()].sort(compareRecords);
@@ -556,6 +600,8 @@ export function createTermProfile(profileId, options = {}) {
     const importInternal = (data, replace, shouldPersist) => {
         if (typeof data !== "string")
             throw new Error("Expected profile import data to be a string");
+        if (hasLoneSurrogate(data))
+            throw new Error("Profile import data is not valid UTF-8");
         if (utf8ByteLength(data) > MAX_EXPORT_BYTES)
             throw new Error("Profile import data exceeds size limit");
         let obj;
@@ -576,6 +622,7 @@ export function createTermProfile(profileId, options = {}) {
             throw new Error("Invalid or oversized terms list in profile import");
         }
         const parsedTerms = [];
+        let scrubbedContext = false;
         for (const raw of root.terms) {
             if (!raw || typeof raw !== "object" || Array.isArray(raw))
                 throw new Error("Term entry must be a JSON object");
@@ -602,8 +649,8 @@ export function createTermProfile(profileId, options = {}) {
                 throw new Error("Invalid term lastUsed");
             if (typeof manual !== "boolean")
                 throw new Error("Invalid term manual flag");
-            if (pendingRec !== null && (typeof pendingRec !== "string" || !pendingRec))
-                throw new Error("Invalid pendingRecordingId");
+            if (pendingRec !== null)
+                validateId(pendingRec, "pendingRecordingId");
             if (!Array.isArray(rawCtx) || rawCtx.length > MAX_CONTEXT_WORDS)
                 throw new Error("Invalid term context");
             const cleanCtx = [];
@@ -615,8 +662,11 @@ export function createTermProfile(profileId, options = {}) {
                     throw new Error("Invalid context word in profile import");
                 cleanCtx.push(nw);
             }
-            const cleanTgt = tgt.trim();
-            const cleanSrc = src === null ? null : src.trim();
+            if (hasHidden(tgt) || (src !== null && hasHidden(src))) {
+                throw new Error("Imported term contains hidden or surrogate characters");
+            }
+            const cleanTgt = stripAsciiSpace(tgt);
+            const cleanSrc = src === null ? null : stripAsciiSpace(src);
             if (cleanSrc === null) {
                 validatePhraseOnly(cleanTgt);
                 if (mode !== "evidence")
@@ -632,9 +682,11 @@ export function createTermProfile(profileId, options = {}) {
                 }
                 if (!checkGlossaryUsable(cleanSrc, cleanTgt))
                     throw new Error("Imported term violates protected review rules");
-                if (mode === "always" && (su.length < 2 || !targetIsName(su, tu, cleanTgt)))
+                if (mode === "always" && computeMode(cleanSrc, cleanTgt) !== "always")
                     mode = "evidence";
             }
+            if (!trackContext && cleanCtx.length)
+                scrubbedContext = true;
             parsedTerms.push({
                 source: cleanSrc,
                 target: cleanTgt,
@@ -643,7 +695,7 @@ export function createTermProfile(profileId, options = {}) {
                 confirmations,
                 undone,
                 lastUsed,
-                context: [...new Set(cleanCtx)].sort(compareCodePoints).slice(0, MAX_CONTEXT_WORDS),
+                context: trackContext ? [...new Set(cleanCtx)].sort(compareCodePoints).slice(0, MAX_CONTEXT_WORDS) : [],
                 manual,
                 pendingRecordingId: status !== "active" ? pendingRec : null,
                 lastRecordingId: null,
@@ -677,8 +729,7 @@ export function createTermProfile(profileId, options = {}) {
                 if (!entry || typeof entry !== "object" || Array.isArray(entry))
                     throw new Error("Invalid pending format entry");
                 const eo = entry;
-                if (typeof eo.recordingId !== "string" || !eo.recordingId)
-                    throw new Error("Invalid pending format recordingId");
+                validateId(eo.recordingId, "pending format recordingId");
                 if (!allowed.includes(eo.value))
                     throw new Error("Invalid pending format value");
                 pVal = eo.value;
@@ -709,31 +760,37 @@ export function createTermProfile(profileId, options = {}) {
         }
         if (shouldPersist)
             persist();
-        return imported;
+        return [imported, scrubbedContext];
     };
     // Synchronous initial load if store.load returns a non-Promise string.
     if (store) {
         const loaded = store.load(profileId);
         if (typeof loaded === "string") {
-            importInternal(loaded, true, false);
+            const [, scrubbed] = importInternal(loaded, true, false);
+            if (scrubbed)
+                persist();
         }
         else if (loaded && typeof loaded.then === "function") {
-            queue = queue.then(async () => {
+            enqueue(async () => {
                 const data = await loaded;
-                if (typeof data === "string")
-                    importInternal(data, false, false);
+                if (typeof data === "string") {
+                    const [, scrubbed] = importInternal(data, false, false);
+                    if (scrubbed)
+                        await store.save(profileId, exportData());
+                }
             });
         }
     }
     return {
         get profileId() { return profileId; },
         learn(recordingId, recognized, edited, { now }) {
-            if (typeof recordingId !== "string" || !recordingId)
-                throw new Error("Expected recordingId to be a non-empty string");
+            validateId(recordingId, "recordingId");
             if (typeof recognized !== "string" || typeof edited !== "string")
                 throw new Error("Expected recognized and edited to be strings");
             if (!isSafeInt(now))
                 throw new Error("Expected now to be an integer timestamp (Unix ms)");
+            if (hasHidden(recognized) || hasHidden(edited))
+                return ["protected"];
             const diff = diffRuns(recognized, edited);
             if (diff === "no-change")
                 return ["no-change"];
@@ -742,7 +799,7 @@ export function createTermProfile(profileId, options = {}) {
             const reasons = [];
             let changed = false;
             for (const [srcRaw, tgtRaw, ctxWords] of diff) {
-                const src = srcRaw.trim(), tgt = tgtRaw.trim();
+                const src = stripAsciiSpace(srcRaw), tgt = stripAsciiSpace(tgtRaw);
                 if (!src || !tgt) {
                     reasons.push("not-similar");
                     continue;
@@ -841,7 +898,9 @@ export function createTermProfile(profileId, options = {}) {
                 throw new Error("Expected now to be an integer timestamp (Unix ms)");
             if (typeof target !== "string")
                 throw new Error("Expected target to be a string");
-            const cleanTgt = target.trim();
+            if (hasHidden(target))
+                throw new Error("Term target contains hidden or surrogate characters");
+            const cleanTgt = stripAsciiSpace(target);
             let cleanSrc = null;
             if (source === null) {
                 validatePhraseOnly(cleanTgt);
@@ -849,7 +908,9 @@ export function createTermProfile(profileId, options = {}) {
             else {
                 if (typeof source !== "string")
                     throw new Error("Expected source to be a string or null");
-                cleanSrc = source.trim();
+                if (hasHidden(source))
+                    throw new Error("Term source contains hidden or surrogate characters");
+                cleanSrc = stripAsciiSpace(source);
                 if (!cleanSrc || !cleanTgt || cleanSrc === cleanTgt ||
                     codePointLen(cleanSrc) > MAX_TERM_CHARS || codePointLen(cleanTgt) > MAX_TERM_CHARS)
                     throw new Error("Invalid term source or target");
@@ -1032,8 +1093,7 @@ export function createTermProfile(profileId, options = {}) {
             return [...terms.values()].filter((r) => r.status === "active").sort(compareRecords).map(toPublic);
         },
         observeFormat(recordingId, key, value) {
-            if (typeof recordingId !== "string" || !recordingId)
-                throw new Error("Expected recordingId to be a non-empty string");
+            validateId(recordingId, "recordingId");
             const canon = FORMAT_KEYS[key];
             if (!canon)
                 throw new Error("Unknown format preference key");
@@ -1074,7 +1134,7 @@ export function createTermProfile(profileId, options = {}) {
             const replace = options.replace ?? false;
             if (typeof replace !== "boolean")
                 throw new Error("Expected replace to be a boolean");
-            return importInternal(data, replace, true);
+            return importInternal(data, replace, true)[0];
         },
         eraseAll() {
             terms.clear();
@@ -1085,11 +1145,16 @@ export function createTermProfile(profileId, options = {}) {
                 pauseParagraphs: { active: null, pendingValue: null, pendingRecordingId: null },
             };
             if (store) {
-                queue = queue.then(() => Promise.resolve(store.erase(profileId)));
+                enqueue(() => store.erase(profileId));
             }
         },
-        flush() {
-            return queue;
+        async flush() {
+            await chain;
+            if (pendingError !== null) {
+                const err = pendingError;
+                pendingError = null;
+                throw err;
+            }
         },
     };
 }

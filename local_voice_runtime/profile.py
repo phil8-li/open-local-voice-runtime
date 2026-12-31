@@ -136,8 +136,26 @@ _DROP_VOWELS = re.compile(r"[aeiouyhw]")
 _HIDDEN = re.compile(
     r"[\u0000-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f"
     r"\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ud800-\udfff\ufdd0-\ufdef"
-    r"\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\ufffe\uffff]"
+    r"\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\ufffe\uffff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
+    + "".join(chr(plane * 0x10000 + 0xFFFE) + chr(plane * 0x10000 + 0xFFFF) for plane in range(1, 17))
+    + "]"
 )
+
+
+def _has_hidden(text: str) -> bool:
+    return bool(_HIDDEN.search(text))
+
+
+def _validate_id(value: object, name: str) -> str:
+    if type(value) is not str or not value or _has_hidden(value):
+        raise ValueError(f"Expected {name} to be a valid non-empty string")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"Expected {name} to be valid UTF-8") from None
+    if len(encoded) > 256:
+        raise ValueError(f"Expected {name} to be at most 256 bytes of UTF-8")
+    return value
 _KEY_REPLACES = (
     ("zh", "z"),
     ("ch", "c"),
@@ -226,9 +244,8 @@ class FileProfileStore:
         return "FileProfileStore()"
 
     def _profile_digest(self, profile_id: str) -> str:
-        if type(profile_id) is not str or not profile_id or len(profile_id.encode("utf-8")) > 256:
-            raise ValueError("Expected profile_id to be a non-empty string up to 256 bytes")
-        return hashlib.sha256(profile_id.encode("utf-8")).hexdigest()
+        clean = _validate_id(profile_id, "profile_id")
+        return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
     def _path(self, profile_id: str) -> Path:
         return self._dir / f"{self._profile_digest(profile_id)}.json"
@@ -277,7 +294,10 @@ class FileProfileStore:
     def save(self, profile_id: str, data: str) -> None:
         if type(data) is not str:
             raise TypeError("Expected profile data to be a string")
-        payload = data.encode("utf-8")
+        try:
+            payload = data.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Expected profile data to be valid UTF-8") from None
         if len(payload) > MAX_EXPORT_BYTES:
             raise ValueError("Profile data exceeds size limit")
         digest = self._profile_digest(profile_id)
@@ -468,17 +488,21 @@ def _check_glossary_usable(source: str, target: str) -> bool:
 def _validate_phrase_only(target: str) -> None:
     if type(target) is not str:
         raise ValueError("Expected target to be a string")
-    clean = target.strip()
-    if not clean or len(clean) > MAX_TERM_CHARS or _HIDDEN.search(clean):
-        raise ValueError("Term target is empty, too long, or contains hidden characters")
+    if _has_hidden(target):
+        raise ValueError("Term target contains hidden or surrogate characters")
+    clean = target.strip(" ")
+    if not clean or len(clean) > MAX_TERM_CHARS:
+        raise ValueError("Term target is empty or too long")
     units = _extract_units(clean)
     if not units or len(units) > MAX_TERM_UNITS:
         raise ValueError("Term target must contain 1 to 8 units")
 
 
 def _classify_pair(source: str, target: str) -> Literal["ok", "no-change", "too-long", "protected", "not-similar"]:
-    src = source.strip()
-    tgt = target.strip()
+    if _has_hidden(source) or _has_hidden(target):
+        return "protected"
+    src = source.strip(" ")
+    tgt = target.strip(" ")
     if not src or not tgt or src == tgt:
         return "no-change"
     if len(src) > MAX_TERM_CHARS or len(tgt) > MAX_TERM_CHARS:
@@ -589,7 +613,10 @@ def _diff_runs(
 
 
 def _normalize_context_word(token: str) -> str | None:
-    if _HAS_DIGIT.search(token):
+    if not token or len(token) > MAX_TERM_CHARS or _has_hidden(token) or _HAS_DIGIT.search(token):
+        return None
+    units = _extract_units(token)
+    if len(units) != 1 or units[0][0] != 0 or units[0][1] != len(token):
         return None
     low = token.lower()
     if _HAS_HAN.search(low):
@@ -681,11 +708,10 @@ class TermProfile:
         *,
         track_context: bool = True,
     ) -> None:
-        if type(profile_id) is not str or not profile_id or len(profile_id.encode("utf-8")) > 256:
-            raise ValueError("Expected profile_id to be a non-empty string up to 256 bytes")
+        clean_id = _validate_id(profile_id, "profile_id")
         if type(track_context) is not bool:
             raise ValueError("Expected track_context to be a bool")
-        self._profile_id = profile_id
+        self._profile_id = clean_id
         self._store = store
         self._track_context = track_context
         self._terms: dict[tuple[str | None, str], _TermRecord] = {}
@@ -698,7 +724,9 @@ class TermProfile:
         if self._store is not None:
             saved = self._store.load(self._profile_id)
             if saved is not None:
-                self._import_internal(saved, replace=True, persist=False)
+                _, scrubbed = self._import_internal(saved, replace=True, persist=False)
+                if scrubbed:
+                    self._persist()
 
     @property
     def profile_id(self) -> str:
@@ -781,12 +809,13 @@ class TermProfile:
         now: int,
     ) -> tuple[LearnReason, ...]:
         """Inspect one user edit and learn/promote sound-similar personal terms."""
-        if type(recording_id) is not str or not recording_id:
-            raise ValueError("Expected recording_id to be a non-empty string")
+        clean_rec_id = _validate_id(recording_id, "recording_id")
         if type(recognized) is not str or type(edited) is not str:
             raise ValueError("Expected recognized and edited to be strings")
         if type(now) is not int:
             raise ValueError("Expected now to be an integer timestamp (Unix ms)")
+        if _has_hidden(recognized) or _has_hidden(edited):
+            return ("protected",)
 
         diff = _diff_runs(recognized, edited)
         if diff == "no-change":
@@ -798,8 +827,8 @@ class TermProfile:
         changed = False
 
         for src_raw, tgt_raw, ctx_words in diff:
-            src = src_raw.strip()
-            tgt = tgt_raw.strip()
+            src = src_raw.strip(" ")
+            tgt = tgt_raw.strip(" ")
             if not src or not tgt:
                 reasons.append("not-similar")
                 continue
@@ -824,14 +853,14 @@ class TermProfile:
                     last_used=now,
                     context=ctx_words if self._track_context else (),
                     manual=False,
-                    pending_recording_id=recording_id,
-                    last_recording_id=recording_id,
+                    pending_recording_id=clean_rec_id,
+                    last_recording_id=clean_rec_id,
                 )
                 self._terms[key] = rec
                 reasons.append("learned")
                 changed = True
             elif existing.status == "candidate":
-                if existing.pending_recording_id == recording_id:
+                if existing.pending_recording_id == clean_rec_id:
                     existing.last_used = max(existing.last_used, now)
                     existing.context = self._merge_context(existing.context, ctx_words)
                     reasons.append("known")
@@ -843,7 +872,7 @@ class TermProfile:
                     existing.last_used = max(existing.last_used, now)
                     existing.context = self._merge_context(existing.context, ctx_words)
                     existing.pending_recording_id = None
-                    existing.last_recording_id = recording_id
+                    existing.last_recording_id = clean_rec_id
                     if existing.mode == "always" and self._was_seen(existing.source or ""):
                         existing.mode = "evidence"
                     reasons.append("promoted")
@@ -851,18 +880,18 @@ class TermProfile:
             elif existing.status == "active":
                 existing.last_used = max(existing.last_used, now)
                 existing.context = self._merge_context(existing.context, ctx_words)
-                if existing.last_recording_id != recording_id:
+                if existing.last_recording_id != clean_rec_id:
                     existing.confirmations += 1
-                    existing.last_recording_id = recording_id
+                    existing.last_recording_id = clean_rec_id
                 reasons.append("known")
                 changed = True
             else:  # suppressed
                 if existing.pending_recording_id is None:
-                    existing.pending_recording_id = recording_id
+                    existing.pending_recording_id = clean_rec_id
                     existing.last_used = max(existing.last_used, now)
                     reasons.append("suppressed")
                     changed = True
-                elif existing.pending_recording_id == recording_id:
+                elif existing.pending_recording_id == clean_rec_id:
                     existing.last_used = max(existing.last_used, now)
                     reasons.append("suppressed")
                     changed = True
@@ -873,7 +902,7 @@ class TermProfile:
                     existing.last_used = max(existing.last_used, now)
                     existing.context = self._merge_context(existing.context, ctx_words)
                     existing.pending_recording_id = None
-                    existing.last_recording_id = recording_id
+                    existing.last_recording_id = clean_rec_id
                     existing.mode = self._compute_mode(existing.source, existing.target)
                     reasons.append("promoted")
                     changed = True
@@ -888,14 +917,18 @@ class TermProfile:
             raise ValueError("Expected now to be an integer timestamp (Unix ms)")
         if type(target) is not str:
             raise ValueError("Expected target to be a string")
-        clean_target = target.strip()
+        if _has_hidden(target):
+            raise ValueError("Term target contains hidden or surrogate characters")
+        clean_target = target.strip(" ")
         clean_source: str | None = None
         if source is None:
             _validate_phrase_only(clean_target)
         else:
             if type(source) is not str:
                 raise ValueError("Expected source to be a string or None")
-            clean_source = source.strip()
+            if _has_hidden(source):
+                raise ValueError("Term source contains hidden or surrogate characters")
+            clean_source = source.strip(" ")
             if (
                 not clean_source
                 or not clean_target
@@ -1072,8 +1105,7 @@ class TermProfile:
 
     def observe_format(self, recording_id: str, key: str, value: str | bool) -> None:
         """Observe a display formatting preference; promotes after two distinct recordings agree."""
-        if type(recording_id) is not str or not recording_id:
-            raise ValueError("Expected recording_id to be a non-empty string")
+        clean_rec_id = _validate_id(recording_id, "recording_id")
         canon = _FORMAT_KEYS.get(key)
         if canon is None:
             raise ValueError("Unknown format preference key")
@@ -1094,7 +1126,7 @@ class TermProfile:
             and type(slot.pending_value) is type(value)
             and slot.pending_value == value
         ):
-            if slot.pending_recording_id != recording_id:
+            if slot.pending_recording_id != clean_rec_id:
                 slot.active = value
                 slot.pending_value = None
                 slot.pending_recording_id = None
@@ -1102,7 +1134,7 @@ class TermProfile:
             return
 
         slot.pending_value = value
-        slot.pending_recording_id = recording_id
+        slot.pending_recording_id = clean_rec_id
         self._persist()
 
     def display_hints(self) -> DisplayHints:
@@ -1160,12 +1192,17 @@ class TermProfile:
         """Validate and import a JSON profile export; refuses the entire payload if any term is invalid."""
         if type(replace) is not bool:
             raise ValueError("Expected replace to be a bool")
-        return self._import_internal(data, replace=replace, persist=True)
+        imported, _ = self._import_internal(data, replace=replace, persist=True)
+        return imported
 
-    def _import_internal(self, data: str, *, replace: bool, persist: bool) -> int:
+    def _import_internal(self, data: str, *, replace: bool, persist: bool) -> tuple[int, bool]:
         if type(data) is not str:
             raise ValueError("Expected profile import data to be a string")
-        if len(data.encode("utf-8", errors="surrogatepass")) > MAX_EXPORT_BYTES:
+        try:
+            encoded = data.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Profile import data is not valid UTF-8") from None
+        if len(encoded) > MAX_EXPORT_BYTES:
             raise ValueError("Profile import data exceeds size limit")
         try:
             obj = _JSON_DECODE(data)
@@ -1183,6 +1220,7 @@ class TermProfile:
             raise ValueError("Invalid or oversized terms list in profile import")
 
         parsed_terms: list[_TermRecord] = []
+        scrubbed_context = False
         for item in raw_terms:
             if type(item) is not dict:
                 raise ValueError("Term entry must be a JSON object")
@@ -1213,8 +1251,8 @@ class TermProfile:
                 raise ValueError("Invalid term lastUsed")
             if type(manual) is not bool:
                 raise ValueError("Invalid term manual flag")
-            if pending_rec is not None and (type(pending_rec) is not str or not pending_rec):
-                raise ValueError("Invalid pendingRecordingId")
+            if pending_rec is not None:
+                _validate_id(pending_rec, "pendingRecordingId")
             if not isinstance(raw_ctx, list) or len(raw_ctx) > MAX_CONTEXT_WORDS:
                 raise ValueError("Invalid term context")
             clean_ctx: list[str] = []
@@ -1226,8 +1264,10 @@ class TermProfile:
                     raise ValueError("Invalid context word in profile import")
                 clean_ctx.append(norm_w)
 
-            clean_tgt = tgt.strip()
-            clean_src: str | None = src.strip() if src is not None else None
+            if _has_hidden(tgt) or (src is not None and _has_hidden(src)):
+                raise ValueError("Imported term contains hidden or surrogate characters")
+            clean_tgt = tgt.strip(" ")
+            clean_src: str | None = src.strip(" ") if src is not None else None
             # Gate rules 1 and 2 checked on every imported term; whole import refused on failure.
             if clean_src is None:
                 _validate_phrase_only(clean_tgt)
@@ -1248,9 +1288,12 @@ class TermProfile:
                     raise ValueError("Term exceeds unit limits")
                 if not _check_glossary_usable(clean_src, clean_tgt):
                     raise ValueError("Imported term violates protected review rules")
-                if mode == "always" and (len(su) < 2 or not _target_is_name(su, tu, clean_tgt)):
+                if mode == "always" and self._compute_mode(clean_src, clean_tgt) != "always":
                     mode = "evidence"
 
+            if not self._track_context and clean_ctx:
+                scrubbed_context = True
+            term_context = tuple(sorted(set(clean_ctx))[:MAX_CONTEXT_WORDS]) if self._track_context else ()
             parsed_terms.append(
                 _TermRecord(
                     source=clean_src,
@@ -1260,7 +1303,7 @@ class TermProfile:
                     confirmations=confirmations,
                     undone=undone,
                     last_used=last_used,
-                    context=tuple(sorted(set(clean_ctx))[:MAX_CONTEXT_WORDS]),
+                    context=term_context,
                     manual=manual,
                     pending_recording_id=pending_rec if status != "active" else None,
                 )
@@ -1288,8 +1331,7 @@ class TermProfile:
                     raise ValueError("Invalid pending format entry")
                 pv = entry.get("value")
                 pr = entry.get("recordingId")
-                if type(pr) is not str or not pr:
-                    raise ValueError("Invalid pending format recordingId")
+                _validate_id(pr, "pending format recordingId")
                 if not any(type(pv) is type(opt) and pv == opt for opt in allowed):
                     raise ValueError("Invalid pending format value")
                 p_val, p_rec = pv, pr
@@ -1316,7 +1358,7 @@ class TermProfile:
 
         if persist:
             self._persist()
-        return imported
+        return imported, scrubbed_context
 
     def erase_all(self) -> None:
         """Erase all learned terms, candidates, format preferences, and backing storage."""

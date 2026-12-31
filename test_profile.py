@@ -163,12 +163,58 @@ class ProfileBehaviorTests(unittest.TestCase):
         self.assertEqual(sum(len(x) for x in res2), MAX_PHRASE_CHARS)
 
     def test_track_context_opt_out_stores_no_context_words(self) -> None:
-        p = TermProfile("no-ctx", track_context=False)
-        p.learn("r1", "deploy alpha beta cluster", "deploy AlphaBeta cluster", now=100)
-        p.learn("r2", "check alpha beta logs", "check AlphaBeta logs", now=200)
-        terms = p.list()
-        self.assertEqual(len(terms), 1)
-        self.assertEqual(terms[0].context, ())
+        store = FileProfileStore(self.tmp / "ctx_scrub_store")
+        p_on = TermProfile("ctx-user", store=store, track_context=True)
+        p_on.learn("r1", "deploy alpha beta cluster", "deploy AlphaBeta cluster", now=100)
+        p_on.learn("r2", "check alpha beta logs", "check AlphaBeta logs", now=200)
+        self.assertTrue(p_on.list()[0].context)
+
+        # Reloading with track_context=False scrubs context BOTH in memory and on disk!
+        p_off = TermProfile("ctx-user", store=store, track_context=False)
+        self.assertEqual(p_off.list()[0].context, ())
+        raw_on_disk = json.loads(store.load("ctx-user") or "{}")
+        self.assertEqual(raw_on_disk["terms"][0]["context"], [])
+
+        # Importing an export with context into a track_context=False profile also scrubs it
+        p_off2 = TermProfile("ctx-user", track_context=False)
+        p_off2.import_(p_on.export(), replace=True)
+        self.assertEqual(p_off2.list()[0].context, ())
+
+    def test_import_rejects_multiword_context_and_respects_seen_downgrade(self) -> None:
+        p = TermProfile("ctx-valid")
+        p.add("RoadMap", "road map", now=100)
+        stale_export = p.export()
+        self.assertEqual(p.list()[0].mode, "always")
+
+        # Multi-word sentence as a context item MUST be rejected
+        bad_ctx = json.loads(stale_export)
+        bad_ctx["terms"][0]["context"] = ["a whole sentence"]
+        with self.assertRaises(ValueError):
+            p.import_(json.dumps(bad_ctx), replace=True)
+
+        # After seen('road map'), reimporting stale 'always' export MUST stay 'evidence'
+        p.seen("we checked the road map together")
+        self.assertEqual(p.list()[0].mode, "evidence")
+        p.import_(stale_export, replace=True)
+        self.assertEqual(p.list()[0].mode, "evidence")
+        self.assertEqual(p.review_terms(), ())
+
+    def test_hidden_and_surrogate_characters_rejected_cleanly(self) -> None:
+        p = TermProfile("hidden-check")
+        for bad_target in ("RoadMap\u200b", "RoadMap\ufeff", "RoadMap\ud800"):
+            self.assertFalse(are_similar_sounding("road map", bad_target))
+            self.assertEqual(p.learn("r1", "road map", bad_target, now=100), ("protected",))
+            with self.assertRaises(ValueError):
+                p.add(bad_target, None, now=100)
+
+        # Invalid recording_id / profile_id with surrogate raises clean ValueError without raw leak
+        secret = "secret_surrogate_id_\ud800_xyz"
+        with self.assertRaises(ValueError) as ctx1:
+            TermProfile(secret)
+        self.assertNotIn("secret_surrogate_id", str(ctx1.exception))
+        with self.assertRaises(ValueError) as ctx2:
+            p.learn(secret, "road map", "RoadMap", now=100)
+        self.assertNotIn("secret_surrogate_id", str(ctx2.exception))
 
     def test_review_terms_integrates_with_glossary_reviewer_and_protects_single_words(self) -> None:
         p = TermProfile("rev-int")

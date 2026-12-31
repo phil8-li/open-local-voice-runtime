@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Benchmark personal-terms profile impact (Goal 5 / D8): with vs without profile on the same utterances.
+"""Synthetic coverage benchmark for personal-terms profile (Goal 5 / D8): with vs without profile.
 
     python3 bench_profile.py         # Human-readable summary table
     python3 bench_profile.py --json  # Structured JSON (counts and rates only, never transcript text)
 
-Simulates a realistic 2-recording user-edit learning phase followed by held-out evaluation utterances
-spanning Latin, Chinese, and mixed-language personal terms plus clean/protected control utterances
-(numbers, dates, negations, and ordinary words such as 'fail').
-
-Reports both:
-  - ``review_only``: profile ``review_terms()`` alone (engines without phrase biasing)
-  - ``phrases_and_review``: profile ``phrases(context=...)`` biasing + ``review_terms()``
+NOTE: This script measures synthetic phrase-routing and glossary coverage using an oracle phrase
+simulator (NOT real ASR acoustic recognition accuracy). Real speech recognition accuracy with
+personal phrases requires running ``bench_live.py`` on real audio with an engine supporting phrases.
 
 No transcript text, personal terms, or local paths appear in JSON output.
 """
@@ -347,6 +343,7 @@ def _eval_mode(
     term_hits = 0
     term_total = 0
     control_damaged = 0
+    control_phrases_passed = 0
     elapsed_ms: list[float] = []
 
     for spec in _PERSONAL_TERMS:
@@ -366,6 +363,9 @@ def _eval_mode(
 
     for ctrl in _CONTROL_CASES:
         t0 = perf_counter()
+        phrases = profile.phrases(context=ctrl.context, now=now) if use_phrases else ()
+        if phrases:
+            control_phrases_passed += 1
         hyp = ctrl.text
         if reviewer is not None:
             hyp = validate_review(hyp, reviewer(ReviewRequest(hyp))).text
@@ -384,10 +384,11 @@ def _eval_mode(
         "utterances": len(pairs_all),
         "personal_term_occurrences": term_total,
         "personal_term_hits": term_hits,
-        "personal_term_recall": recall,
+        "personal_term_coverage": recall,
         "error_rate": round(pooled.rate, 4),
         "error_rate_by_language": lang_rates,
         "control_utterances": len(_CONTROL_CASES),
+        "control_phrases_passed": control_phrases_passed,
         "control_damaged": control_damaged,
         "p95_overhead_ms": p95,
     }
@@ -430,6 +431,9 @@ def run_benchmark() -> dict[str, object]:
 
     return {
         "benchmark": "personal_terms_profile_d8",
+        "mode": "synthetic_oracle_coverage",
+        "disclaimer": "Synthetic phrase-routing and glossary coverage check; not measured real-speech ASR accuracy.",
+        "measured_real_asr_target_proven": False,
         "commit": _git_commit(),
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -444,15 +448,15 @@ def run_benchmark() -> dict[str, object]:
         "baseline_without_profile": baseline,
         "with_profile_review_only": review_only,
         "with_profile_phrases_and_review": phrases_and_review,
-        "meets_95pct_personal_term_target": (
-            phrases_and_review["personal_term_recall"] >= 0.95  # type: ignore[operator]
+        "synthetic_oracle_coverage_at_least_95pct": (
+            phrases_and_review["personal_term_coverage"] >= 0.95  # type: ignore[operator]
             and phrases_and_review["control_damaged"] == 0
         ),
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Benchmark personal terms profile (with vs without profile).")
+    parser = argparse.ArgumentParser(description="Synthetic coverage benchmark for personal terms profile.")
     parser.add_argument("--json", action="store_true", help="Emit JSON summary (no transcript text).")
     args = parser.parse_args()
 
@@ -463,13 +467,14 @@ def main() -> int:
         b = result["baseline_without_profile"]
         ro = result["with_profile_review_only"]
         pr = result["with_profile_phrases_and_review"]
-        print("Personal Terms Profile Benchmark (D8)")
+        print("Personal Terms Profile Synthetic Oracle Coverage Benchmark (D8)")
+        print("  NOTE: Synthetic phrase-routing + glossary coverage only; NOT measured real-speech ASR accuracy.")
         print(f"  Trained terms: {result['profile_stats']['trained_terms']} (promoted_from_edits: {result['profile_stats']['promoted_from_edits']}, manual: {result['profile_stats']['manual_added']}, review_always: {result['profile_stats']['review_always_terms']})")  # type: ignore[index]
-        print(f"  Baseline (no profile):        recall={b['personal_term_recall']*100:5.1f}%  err={b['error_rate']*100:5.2f}%  damaged={b['control_damaged']}")  # type: ignore[index]
-        print(f"  Profile (review only):        recall={ro['personal_term_recall']*100:5.1f}%  err={ro['error_rate']*100:5.2f}%  damaged={ro['control_damaged']}")  # type: ignore[index]
-        print(f"  Profile (phrases + review):   recall={pr['personal_term_recall']*100:5.1f}%  err={pr['error_rate']*100:5.2f}%  damaged={pr['control_damaged']}")  # type: ignore[index]
-        print(f"  Meets >=95% target & 0 dmg:   {result['meets_95pct_personal_term_target']}")
-    return 0 if result["meets_95pct_personal_term_target"] else 1
+        print(f"  Baseline (no profile):        coverage={b['personal_term_coverage']*100:5.1f}%  err={b['error_rate']*100:5.2f}%  damaged={b['control_damaged']}")  # type: ignore[index]
+        print(f"  Profile (review only):        coverage={ro['personal_term_coverage']*100:5.1f}%  err={ro['error_rate']*100:5.2f}%  damaged={ro['control_damaged']}")  # type: ignore[index]
+        print(f"  Profile (phrases + review):   coverage={pr['personal_term_coverage']*100:5.1f}%  err={pr['error_rate']*100:5.2f}%  damaged={pr['control_damaged']}")  # type: ignore[index]
+        print(f"  Synthetic >=95% & 0 dmg:      {result['synthetic_oracle_coverage_at_least_95pct']} (real ASR target proven: {result['measured_real_asr_target_proven']})")
+    return 0 if result["synthetic_oracle_coverage_at_least_95pct"] else 1
 
 
 if __name__ == "__main__":

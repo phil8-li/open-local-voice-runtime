@@ -152,13 +152,74 @@ test("reviewTerms integrates cleanly with glossaryReviewer without damaging ordi
   assert.equal(out.text, "the build will fail on AlphaBeta")
 })
 
-test("max 1000 terms cap never evicts active terms and trackContext=false stores no context", () => {
-  const p = createTermProfile("cap-ts", { trackContext: false })
-  p.learn("r1", "deploy alpha beta cluster", "deploy AlphaBeta cluster", { now: 10 })
-  p.learn("r2", "check alpha beta logs", "check AlphaBeta logs", { now: 20 })
+test("max 1000 terms cap never evicts active terms and trackContext=false scrubs context on reload/import", async () => {
+  const db = new Map()
+  const store = {
+    async load(id) { return db.get(id) ?? null },
+    async save(id, data) { db.set(id, data) },
+    async erase(id) { db.delete(id) },
+  }
+  const pOn = await openTermProfile("cap-ts", store, { trackContext: true })
+  pOn.learn("r1", "deploy alpha beta cluster", "deploy AlphaBeta cluster", { now: 10 })
+  pOn.learn("r2", "check alpha beta logs", "check AlphaBeta logs", { now: 20 })
+  await pOn.flush()
+  assert.ok(pOn.list()[0].context.length > 0)
+
+  // Reload with trackContext=false scrubs context in memory AND on store
+  const p = await openTermProfile("cap-ts", store, { trackContext: false })
+  await p.flush()
   assert.deepEqual(p.list()[0].context, [])
+  assert.deepEqual(JSON.parse(db.get("cap-ts")).terms[0].context, [])
+
+  // Multi-word sentence as context item rejected on import
+  const bad = JSON.parse(pOn.export())
+  bad.terms[0].context = ["a whole sentence"]
+  assert.throws(() => p.import(JSON.stringify(bad), { replace: true }))
+
+  // Stale 'always' import after seen() stays 'evidence'
+  const pSeen = createTermProfile("seen-reimport")
+  pSeen.add("RoadMap", "road map", { now: 100 })
+  const stale = pSeen.export()
+  pSeen.seen("we discussed the road map today")
+  assert.equal(pSeen.list()[0].mode, "evidence")
+  pSeen.import(stale, { replace: true })
+  assert.equal(pSeen.list()[0].mode, "evidence")
+  assert.deepEqual(pSeen.reviewTerms(), [])
+
+  // Hidden / surrogate characters rejected identically to Python
+  for (const badTarget of ["RoadMap\u200b", "RoadMap\ufeff", "RoadMap\ud800"]) {
+    assert.equal(areSimilarSounding("road map", badTarget), false)
+    assert.deepEqual(pSeen.learn("r1", "road map", badTarget, { now: 200 }), ["protected"])
+    assert.throws(() => pSeen.add(badTarget, null, { now: 200 }))
+  }
 
   for (let i = 0; i < MAX_PROFILE_TERMS - 1; i++) p.add(`Item${i}`, null, { now: 100 + i })
   assert.deepEqual(p.learn("r1", "run delta echo now", "run DeltaEcho now", { now: 5000 }), ["full"])
   assert.equal(p.list().length, MAX_PROFILE_TERMS)
+})
+
+test("failed async store.save does not poison queue and eraseAll still calls store.erase", async () => {
+  let erased = false
+  let saveCalls = 0
+  const store = {
+    async load() { return null },
+    async save() {
+      saveCalls++
+      throw new Error("/secret/local/path/disk-full")
+    },
+    async erase() { erased = true },
+  }
+  const p = await openTermProfile("err-recovery", store)
+  p.add("AlphaBeta", "alpha beta", { now: 100 })
+  await assert.rejects(() => p.flush(), (err) => {
+    assert.ok(err instanceof Error)
+    assert.ok(!err.message.includes("/secret/local/path"))
+    return true
+  })
+  assert.equal(saveCalls, 1)
+
+  // Queue must recover cleanly so eraseAll ALWAYS runs store.erase!
+  p.eraseAll()
+  await p.flush()
+  assert.equal(erased, true)
 })
