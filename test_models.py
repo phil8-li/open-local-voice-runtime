@@ -665,11 +665,20 @@ class ReadinessAndActivationTests(unittest.TestCase):
         activate_model(self.root, src, manifest)
         store_dir = model_path(self.root, "demo-asr", deep=True)
 
-        # Dot-prefixed OS metadata (e.g. .DS_Store) does not break verified readiness
+        # Exact .DS_Store OS metadata does not break verified readiness
         (store_dir / ".DS_Store").write_bytes(b"meta")
         ok_dot = model_readiness(self.root, "demo-asr", deep=True)
         self.assertEqual(ok_dot.state, "ready")
         self.assertTrue(ok_dot.hash_verified)
+
+        # Dotfiles matching wildcard weight globs (e.g. ._model.safetensors) MUST fail deep readiness!
+        dot_weight = store_dir / "._model.safetensors"
+        dot_weight.write_bytes(b"appledouble")
+        bad_dot = model_readiness(self.root, "demo-asr", deep=True)
+        self.assertEqual(bad_dot.state, "corrupt")
+        self.assertFalse(bad_dot.hash_verified)
+        self.assertEqual(bad_dot.mismatched_count, 1)
+        dot_weight.unlink()
 
         # An unlisted file (e.g. extra.safetensors) MUST fail deep readiness as corrupt!
         extra_file = store_dir / "extra.safetensors"

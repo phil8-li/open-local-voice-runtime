@@ -1042,7 +1042,8 @@ def _read_active_pointer(root: Path, model_id: str) -> tuple[str | None, str | N
 def _count_unlisted_store_entries(store_dir: Path, expected_paths: frozenset[str]) -> int:
     """Count unlisted files, symlinks, or non-regular entries inside ``store_dir``.
 
-    Skips root ``manifest.json`` and dot-prefixed metadata names (such as ``.DS_Store``).
+    Skips root ``manifest.json`` and exact ``.DS_Store`` metadata files. Other dotfiles
+    (such as ``._model.safetensors``) are flagged because wildcard globs match them.
     """
     expected_dirs: set[str] = set()
     for p in expected_paths:
@@ -1061,7 +1062,7 @@ def _count_unlisted_store_entries(store_dir: Path, expected_paths: frozenset[str
             return
         for entry in entries:
             name = entry.name
-            if name.startswith("."):
+            if name == ".DS_Store":
                 continue
             rel = f"{rel_prefix}/{name}" if rel_prefix else name
             if not rel_prefix and name == "manifest.json":
