@@ -304,7 +304,7 @@ class EvidenceReviewerTests(unittest.TestCase):
         code = (
             "import sys\n"
             "import local_voice_runtime.evidence\n"
-            "for mod in ('numpy', 'faster_whisper', 'sherpa_onnx', 'socket', 'urllib.request'):\n"
+            "for mod in ('numpy', 'faster_whisper', 'sherpa_onnx', 'socket', 'ssl', 'http.client', 'urllib.request'):\n"
             "    assert mod not in sys.modules, mod\n"
         )
         proc = subprocess.run(

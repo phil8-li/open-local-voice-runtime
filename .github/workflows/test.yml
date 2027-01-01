@@ -42,7 +42,7 @@ jobs:
           python requirements/wheel_hash.py "$TMPDIR"/*.whl > "$TMPDIR/wheel.txt"
           "$TMPDIR/venv/bin/python" -m pip install --no-deps --require-hashes -r "$TMPDIR/wheel.txt"
           mkdir -p "$TMPDIR/examples"
-          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py examples/review_live.py "$TMPDIR/examples/"
+          cp examples/cli_transcribe.py examples/headless_stream.py examples/fault_scenarios.py examples/live.py examples/review_live.py examples/full_flow.py "$TMPDIR/examples/"
           (
             cd "$TMPDIR"
             "$TMPDIR/venv/bin/local-voice" --help

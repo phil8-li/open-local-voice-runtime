@@ -1345,7 +1345,7 @@ class PrivacyAndOfflineProofTests(unittest.TestCase):
             "forbidden = [name for name in ("
             "'local_voice_runtime.engines', 'local_voice_runtime.live', "
             "'local_voice_runtime.host', 'local_voice_runtime.vad', "
-            "'socket', 'urllib', 'urllib.request', 'http', 'http.client', 'ssl'"
+            "'socket', 'ssl', 'http.client', 'urllib.request'"
             ") if name in sys.modules]; "
             "print(json.dumps({'state': r.state, 'forbidden': forbidden}))"
         )

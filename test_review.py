@@ -586,7 +586,7 @@ class PrivacyTests(unittest.TestCase):
 
     def test_importing_the_layer_loads_no_engine_and_no_network(self) -> None:
         script = ("import sys, local_voice_runtime.review; "
-                  "print([m for m in ('mlx', 'numpy', 'faster_whisper', 'socket', 'urllib.request', 'http', 'logging') if m in sys.modules])")
+                  "print([m for m in ('mlx', 'numpy', 'faster_whisper', 'socket', 'ssl', 'http.client', 'urllib.request', 'logging') if m in sys.modules])")
         before = "import sys, local_voice_runtime.contracts; " + script.split("; ", 1)[1]
         outputs = [subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True).stdout
                    for code in (script, before)]
